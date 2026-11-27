@@ -206,6 +206,7 @@ docs/_build/
 # Project build output
 docs/
 .claude/
+CLAUDE.md
 
 # PyBuilder
 .pybuilder/
