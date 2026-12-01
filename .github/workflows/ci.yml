@@ -73,6 +73,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[test,metrics]"
 
+      - name: Check the tracked test lists
+        # D106, D125: fails when a security-marked test disappears without a
+        # tests/retire.toml entry, when a test file has no triage entry, or when
+        # a list names an unknown decision; reports decisions with no marked test.
+        run: python tests/check_test_lists.py
+
       - name: Cache tiktoken encodings
         # RetrievalService loads cl100k_base (~1.7 MB), the only encoding the
         # code reaches. With an empty cache tiktoken downloads it from Azure
@@ -308,6 +314,20 @@ jobs:
 
       - name: Run Vitest security regression suite
         run: pnpm test
+
+      - name: Set up Python for the test-list check
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Check the tracked test lists (Vitest side)
+        # D106, D125: the security tree under frontend/tests/security/ against
+        # tests/security_inventory.toml and tests/retire.toml. Standard library only.
+        env:
+          VITEST_LIST: ${{ runner.temp }}/vitest-list.json
+        run: |
+          pnpm exec vitest list --json="$VITEST_LIST"
+          python ../tests/check_test_lists.py --vitest "$VITEST_LIST"
 
       - name: Production build (asserts no CSP carve-outs leak)
         run: pnpm build

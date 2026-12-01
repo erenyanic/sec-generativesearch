@@ -2500,6 +2500,7 @@ def test_ci_workflow_quality_gates_are_blocking(ci_workflow: str) -> None:
 
 
 @pytest.mark.security
+@pytest.mark.decision("D46")
 def test_ci_workflow_runs_on_main_and_development(ci_workflow: str) -> None:
     # All rebuild work lands on `development` (D46, WI-0.1): a workflow that
     # triggers on `main` only runs no gate on that work at all. Both the push
@@ -2515,6 +2516,28 @@ def test_ci_workflow_runs_on_main_and_development(ci_workflow: str) -> None:
             f"ci.yml `{event}` trigger must list both `main` and `development` "
             f"(got {branches!r}) — otherwise no gate runs on rebuild work"
         )
+
+
+@pytest.mark.security
+@pytest.mark.decision("D106", "D125")
+def test_ci_workflow_runs_the_tracked_test_list_check(ci_workflow: str) -> None:
+    # D106, D125 (WI-0.2): CI fails when a security-marked test disappears
+    # without a retire-list entry. The Python side runs in the `test` job, the
+    # Vitest side in the `frontend` job; both must be real `run:` steps.
+    jobs = yaml.safe_load(ci_workflow).get("jobs", {})
+
+    def runs(job: str) -> list[str]:
+        return [step["run"] for step in jobs.get(job, {}).get("steps", []) if "run" in step]
+
+    python_side = [r for r in runs("test") if "tests/check_test_lists.py" in r]
+    assert python_side and "--vitest" not in python_side[0], (
+        "ci.yml `test` job must run `python tests/check_test_lists.py` (Python side)"
+    )
+    vitest_side = [r for r in runs("frontend") if "check_test_lists.py --vitest" in r]
+    assert vitest_side and "vitest list --json" in vitest_side[0], (
+        "ci.yml `frontend` job must run `vitest list --json` and then "
+        "`check_test_lists.py --vitest` in one step"
+    )
 
 
 # ---------------------------------------------------------------------------

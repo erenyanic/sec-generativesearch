@@ -1,0 +1,837 @@
+# Test triage (D106, D125; WI-0.2): every test file is classed keep, rewrite or retire.
+#
+# keep    = the design it guards survives; it may still need small fixture changes.
+# rewrite = the design survives in a new shape; the named step rewrites the test.
+# retire  = a named decision removes the design; the file stays until that step,
+#           which deletes it and this entry. tests/retire.toml keeps the record.
+# A file with retired parts is classed rewrite, and its parts are in tests/retire.toml.
+# step = the build step(s) that change it; decisions = the decision IDs it relates to.
+# Checked by tests/check_test_lists.py: every test file on disk needs an entry.
+
+[files."frontend/tests/functional/catalogue-refresh.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D086"]
+reason = "Catalogue refresh UI; reworded at step 6a."
+
+[files."frontend/tests/functional/chat-render-count.test.tsx"]
+class = "keep"
+decisions = []
+reason = "Chat render count; convention."
+
+[files."frontend/tests/functional/chat-streaming.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D092"]
+reason = "Chat streaming; inline markers at step 6a."
+
+[files."frontend/tests/functional/citation-views.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D092"]
+reason = "Citation views; inline markers at step 6a."
+
+[files."frontend/tests/functional/filings-pagination.test.tsx"]
+class = "keep"
+decisions = []
+reason = "Filings page pagination; convention."
+
+[files."frontend/tests/functional/provider-workflow.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D084"]
+reason = "Provider key workflow; shared and per-person keys at WI-6a.2."
+
+[files."frontend/tests/functional/rag-streaming.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D092", "D094"]
+reason = "RAG streaming; reworded at step 6a."
+
+[files."frontend/tests/functional/use-batched-stream-text.test.ts"]
+class = "keep"
+decisions = []
+reason = "Batched stream text hook; convention."
+
+[files."frontend/tests/security/admin-proxy.test.ts"]
+class = "retire"
+step = "2"
+decisions = ["D001", "D031"]
+reason = "Next.js admin proxy; removed at WI-2.9."
+
+[files."frontend/tests/security/admin-session-route.test.ts"]
+class = "retire"
+step = "2"
+decisions = ["D001", "D031"]
+reason = "Admin-session route of the Next.js proxy; removed at WI-2.9."
+
+[files."frontend/tests/security/admin-session.test.ts"]
+class = "retire"
+step = "2"
+decisions = ["D001", "D031"]
+reason = "Server-side admin keystore of the Next.js proxy; removed at WI-2.9."
+
+[files."frontend/tests/security/api-client.test.ts"]
+class = "rewrite"
+step = "2, 6a"
+decisions = ["D031", "D084"]
+reason = "API client; direct routes at WI-2.9, key headers at WI-6a.2."
+
+[files."frontend/tests/security/aria-discipline.test.tsx"]
+class = "keep"
+decisions = []
+reason = "ARIA discipline; convention."
+
+[files."frontend/tests/security/chat-page.test.tsx"]
+class = "rewrite"
+step = "2, 6a"
+decisions = ["D010", "D094"]
+reason = "Chat page; the chat-history store at WI-2.7 and history in the prompt at step 6a."
+
+[files."frontend/tests/security/chat-reducer.test.ts"]
+class = "rewrite"
+step = "6a"
+decisions = ["D093"]
+reason = "Chat reducer cancel semantics; reworded at step 6a."
+
+[files."frontend/tests/security/csp.test.ts"]
+class = "rewrite"
+step = "6"
+decisions = ["D123"]
+reason = "Per-request nonce CSP (kept); one owner per header at WI-6.11."
+
+[files."frontend/tests/security/edgar-identity-card.test.tsx"]
+class = "rewrite"
+step = "2, 4"
+decisions = ["D002", "D018"]
+reason = "EDGAR identity card; reworded at WI-2.2 and WI-4.4."
+
+[files."frontend/tests/security/enrol-page.test.tsx"]
+class = "rewrite"
+step = "2"
+decisions = ["D011"]
+reason = "Enrol page; the data key at WI-2.6."
+
+[files."frontend/tests/security/error-boundary.test.tsx"]
+class = "keep"
+decisions = ["D095"]
+reason = "Error boundary renders name and digest only."
+
+[files."frontend/tests/security/eslint-rules.test.ts"]
+class = "rewrite"
+step = "2"
+decisions = ["D008"]
+reason = "ESLint hygiene rules; the one browser-database exception at WI-2.6."
+
+[files."frontend/tests/security/external-assets.test.ts"]
+class = "keep"
+decisions = []
+reason = "No external assets; convention."
+
+[files."frontend/tests/security/image-optimizer.test.ts"]
+class = "keep"
+decisions = []
+reason = "No next/image optimizer; convention."
+
+[files."frontend/tests/security/login-gate.test.tsx"]
+class = "rewrite"
+step = "2"
+decisions = ["D002", "D008"]
+reason = "Login gate; server-side sessions and the vault at step 2."
+
+[files."frontend/tests/security/middleware-matcher.test.ts"]
+class = "keep"
+decisions = []
+reason = "Middleware matcher; convention."
+
+[files."frontend/tests/security/middleware.test.ts"]
+class = "keep"
+decisions = ["D123"]
+reason = "Nonce middleware; convention."
+
+[files."frontend/tests/security/model-picker.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D084", "D086"]
+reason = "Model picker tiers and hints; reworded at step 6a."
+
+[files."frontend/tests/security/next-og.test.ts"]
+class = "keep"
+decisions = []
+reason = "No next/og; convention."
+
+[files."frontend/tests/security/pages.test.tsx"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D002"]
+reason = "Page-level gates; accounts and sessions at step 2."
+
+[files."frontend/tests/security/provider-keys.test.ts"]
+class = "rewrite"
+step = "2, 6a"
+decisions = ["D008", "D084"]
+reason = "Provider key cache over the vault; reworded at WI-2.6 and WI-6a.2."
+
+[files."frontend/tests/security/provider-settings.test.tsx"]
+class = "rewrite"
+step = "6a"
+decisions = ["D084"]
+reason = "Provider settings UI; reworded at WI-6a.2."
+
+[files."frontend/tests/security/rag-page.test.tsx"]
+class = "rewrite"
+step = "2, 6a"
+decisions = ["D031", "D092"]
+reason = "RAG page; direct routes at WI-2.9, the flow at step 6a."
+
+[files."frontend/tests/security/skeleton.test.tsx"]
+class = "keep"
+decisions = []
+reason = "One loading placeholder; convention."
+
+[files."frontend/tests/security/storage-discipline.test.ts"]
+class = "rewrite"
+step = "2"
+decisions = ["D008"]
+reason = "Browser storage ban; the one browser-database exception at WI-2.6."
+
+[files."frontend/tests/security/user-vault.test.ts"]
+class = "rewrite"
+step = "2"
+decisions = ["D008", "D011"]
+reason = "Browser vault; unlock across reloads and the data key at WI-2.6."
+
+[files."frontend/tests/security/welcome-gate.test.tsx"]
+class = "retire"
+step = "2"
+decisions = ["D001"]
+reason = "Shared-key welcome gate; removed at WI-2.9."
+
+[files."tests/api/test_access_log.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D083"]
+reason = "Access-log header masking; the masked header set changes when the shared-key and demo-reset headers go (WI-2.9, WI-2.10)."
+
+[files."tests/api/test_admin_users.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D003"]
+reason = "Admin user routes gated by the shared admin key; regated by the admin role (WI-2.1, WI-2.9)."
+
+[files."tests/api/test_auth_routes.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D002", "D008", "D011"]
+reason = "Sign-in and enrolment routes on in-memory sessions; rebuilt on server-side sessions and the vault (WI-2.2, WI-2.6); the EDGAR lockstep part moves at step 4 (D18)."
+
+[files."tests/api/test_auth_tiers.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D001"]
+reason = "Mixed: the shared-key tier classes retire at WI-2.9 (retire list); the secure_compare class moves to the core tests and stays."
+
+[files."tests/api/test_catalogue_refresh.py"]
+class = "rewrite"
+step = "2, 6a"
+decisions = ["D001", "D086"]
+reason = "Admin catalogue-refresh route: regated by role at WI-2.9; catalogue rules at step 6a."
+
+[files."tests/api/test_correlation_middleware.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D083"]
+reason = "Correlation-ID middleware; reworded as a target rule at step 6."
+
+[files."tests/api/test_demo_reset.py"]
+class = "retire"
+step = "2"
+decisions = ["D128"]
+reason = "Demo-reset route and token; today's demo mode retires at WI-2.10."
+
+[files."tests/api/test_dependencies.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D002"]
+reason = "Shared-key dependencies and the resolver chain; rebuilt on sessions and roles (WI-2.2, WI-2.9)."
+
+[files."tests/api/test_edgar_identity.py"]
+class = "rewrite"
+step = "2, 4"
+decisions = ["D002", "D018"]
+reason = "Session EDGAR-identity route; reworded at WI-2.2, moves to the job row at step 4."
+
+[files."tests/api/test_embedder_warm_up.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D020", "D076"]
+reason = "Embedder warm-up at boot; replaced by the embedding service and the health checks at step 6."
+
+[files."tests/api/test_filings.py"]
+class = "rewrite"
+step = "1"
+decisions = ["D126", "D128"]
+reason = "Filings routes on the SQLite registry; reworded at WI-1.4; the demo-mode test retires at WI-2.10 (retire list)."
+
+[files."tests/api/test_ingest.py"]
+class = "rewrite"
+step = "4"
+decisions = ["D003", "D016"]
+reason = "Ingest routes on the in-process TaskManager; rebuilt on the PostgreSQL queue at step 4."
+
+[files."tests/api/test_metrics.py"]
+class = "rewrite"
+step = "2, 6"
+decisions = ["D045", "D080"]
+reason = "Metrics route gated by the shared admin key; scoped token at WI-2.5, scrape point at step 6."
+
+[files."tests/api/test_middleware.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D025"]
+reason = "Middleware order and the per-IP limiter; the new order replaces it at WI-2.4."
+
+[files."tests/api/test_policies.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D025", "D028"]
+reason = "ROUTE_POLICIES; reworded with roles at WI-2.3 and WI-2.4."
+
+[files."tests/api/test_provider_health.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D073", "D084"]
+reason = "Provider health surface; gated by role from WI-2.9, rebuilt at step 6a."
+
+[files."tests/api/test_providers.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D084"]
+reason = "Provider routes and validate; rebuilt with the provider-key policy at step 6a."
+
+[files."tests/api/test_rag_error_consistency.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D073"]
+reason = "One provider-error ladder; reworded at step 6a."
+
+[files."tests/api/test_rag_plan.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D094", "D104"]
+reason = "RAG plan route; reworded at step 6a."
+
+[files."tests/api/test_rag_query.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D092", "D094"]
+reason = "RAG query route; reworded at step 6a."
+
+[files."tests/api/test_rag_stream.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D022", "D072", "D092"]
+reason = "RAG SSE stream; reworded at step 6a."
+
+[files."tests/api/test_resources.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D020"]
+reason = "GPU resource route on the in-process embedder; replaced by the embedding service at step 6."
+
+[files."tests/api/test_search.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D057", "D097"]
+reason = "Search route on ChromaDB; rebuilt on pgvector at step 5."
+
+[files."tests/api/test_security_cross_cutting.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D002", "D028"]
+reason = "Cross-cutting auth properties of shared keys and in-memory sessions; rebuilt around accounts at step 2."
+
+[files."tests/api/test_security_route_inventory.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D003", "D028"]
+reason = "Today's rule A locks; every one rewritten around roles at WI-2.3 (D28)."
+
+[files."tests/api/test_session.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D002"]
+reason = "In-memory session routes; rebuilt on server-side sessions at WI-2.2."
+
+[files."tests/api/test_task_manager.py"]
+class = "retire"
+step = "4"
+decisions = ["D016"]
+reason = "In-process TaskManager; replaced by the PostgreSQL queue at step 4."
+
+[files."tests/api/test_threadpool_dispatch.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D022"]
+reason = "Sync handlers on the thread pool; reworded as a target rule at step 6a."
+
+[files."tests/api/test_websocket.py"]
+class = "retire"
+step = "6"
+decisions = ["D032"]
+reason = "WebSocket progress route; replaced by server-sent events at step 6."
+
+[files."tests/cli/test_backup.py"]
+class = "retire"
+step = "1"
+decisions = ["D128"]
+reason = "CLI backup and restore; retire at WI-1.5."
+
+[files."tests/cli/test_errors.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D073"]
+reason = "CLI provider-error ladder mirror; reworded at step 6a."
+
+[files."tests/cli/test_evaluate.py"]
+class = "rewrite"
+step = "5a, 6b"
+decisions = ["D101"]
+reason = "CLI evaluate over the offline harnesses; replaced by the evaluation kit at steps 5a and 6b."
+
+[files."tests/cli/test_evict.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D063"]
+reason = "Retention eviction on ChromaDB; rebuilt at WI-5.8."
+
+[files."tests/cli/test_ingest.py"]
+class = "rewrite"
+step = "4"
+decisions = ["D016", "D133"]
+reason = "CLI ingest loop; becomes ingest --as through the queue at WI-4.10."
+
+[files."tests/cli/test_lazy_imports.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D056"]
+reason = "Lazy-import convention (kept); its ChromaDB entries go when ChromaDB is removed at step 5."
+
+[files."tests/cli/test_main.py"]
+class = "keep"
+decisions = []
+reason = "CLI entry exit codes; convention, unchanged by the rebuild."
+
+[files."tests/cli/test_manage.py"]
+class = "rewrite"
+step = "1, 2, 5"
+decisions = ["D029", "D056", "D126", "D128"]
+reason = "manage commands on SQLite and ChromaDB; reworded at steps 1 and 5; the demo-mode test retires at WI-2.10 (retire list)."
+
+[files."tests/cli/test_output_json.py"]
+class = "rewrite"
+step = "1, 5"
+decisions = ["D133"]
+reason = "JSON output shapes (rule L) over SQLite and ChromaDB statistics; reworded with the stores."
+
+[files."tests/cli/test_portable.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D069"]
+reason = "Portable import; reworded as a target rule at step 5."
+
+[files."tests/cli/test_provider.py"]
+class = "rewrite"
+step = "1, 2, 6a"
+decisions = ["D084", "D126", "D128"]
+reason = "provider commands; the SQLCipher hint goes at WI-1.5, the demo-mode test at WI-2.10 (retire list), the command at step 6a."
+
+[files."tests/cli/test_rag.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D094", "D133"]
+reason = "CLI rag; becomes rag --as with granted keys at WI-6a.14."
+
+[files."tests/cli/test_reindex.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D056"]
+reason = "manage reindex on ChromaDB; replaced by re-embedding into a generation at WI-5.7."
+
+[files."tests/cli/test_search.py"]
+class = "rewrite"
+step = "5, 6"
+decisions = ["D133"]
+reason = "CLI search on ChromaDB with its own embedder; through pgvector at step 5 and the embedding service at step 6."
+
+[files."tests/config/test_constants.py"]
+class = "keep"
+decisions = []
+reason = "Constants; unchanged by the rebuild."
+
+[files."tests/config/test_settings.py"]
+class = "rewrite"
+step = "1, 2, 3"
+decisions = ["D014", "D047", "D108"]
+reason = "Settings models; the SQLCipher and demo-reset settings retire at steps 1 and 2 (retire list); the catalogue replaces the reader rule at step 3."
+
+[files."tests/core/test_correlation.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D083"]
+reason = "Correlation-ID helpers; reworded as a target rule at step 6."
+
+[files."tests/core/test_credentials.py"]
+class = "rewrite"
+step = "2, 6a"
+decisions = ["D002", "D084"]
+reason = "Mixed: the in-memory session store classes retire at WI-2.2 (retire list); the resolver chain is rebuilt at step 6a."
+
+[files."tests/core/test_edgar_identity.py"]
+class = "rewrite"
+step = "2, 4"
+decisions = ["D002", "D018"]
+reason = "Mixed: the in-memory session store classes retire at WI-2.2 (retire list); the validators stay; the identity moves to the job row at step 4."
+
+[files."tests/core/test_exceptions.py"]
+class = "keep"
+decisions = []
+reason = "Exception hierarchy; convention."
+
+[files."tests/core/test_logging.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D083"]
+reason = "Logging, JSON format and redaction; rebuilt at step 6."
+
+[files."tests/core/test_metrics.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D080", "D081"]
+reason = "Metrics facade and labels; rebuilt at step 6."
+
+[files."tests/core/test_provider_health.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D073"]
+reason = "Observational provider health registry; the breaker arrives at step 6a."
+
+[files."tests/core/test_resilience.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D072", "D073"]
+reason = "resilient_call, retry policy and Retry-After; reworded at WI-6.8 and step 6a (the no-breaker class changes with D73)."
+
+[files."tests/core/test_security.py"]
+class = "keep"
+decisions = []
+reason = "mask_secret and secure_compare; convention, a target rule."
+
+[files."tests/core/test_types.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D086"]
+reason = "Domain types and the pricing tier; reworded at step 6a."
+
+[files."tests/core/test_user_auth.py"]
+class = "rewrite"
+step = "2"
+decisions = ["D011", "D061"]
+reason = "Password hashing and HMAC separators; versioned pepper at WI-2.6."
+
+[files."tests/database/test_backup.py"]
+class = "retire"
+step = "1"
+decisions = ["D128"]
+reason = "SQLite snapshot backup and restore; retire at WI-1.5."
+
+[files."tests/database/test_client.py"]
+class = "retire"
+step = "5"
+decisions = ["D056"]
+reason = "ChromaDB client; ChromaDB is removed at step 5."
+
+[files."tests/database/test_credentials.py"]
+class = "rewrite"
+step = "1"
+decisions = ["D006", "D061", "D126"]
+reason = "Mixed: the SQLCipher guard and SQLite migration classes retire at WI-1.4 (retire list); the store is rebuilt column-encrypted on PostgreSQL."
+
+[files."tests/database/test_metadata.py"]
+class = "rewrite"
+step = "1"
+decisions = ["D054", "D064", "D126"]
+reason = "Mixed: the SQLite pragma and SQLCipher key classes retire at WI-1.5 (retire list); the registry is rebuilt on PostgreSQL at WI-1.4."
+
+[files."tests/database/test_migrations.py"]
+class = "rewrite"
+step = "1"
+decisions = ["D054"]
+reason = "SQLite MIGRATIONS list; replaced by numbered SQL migrations at WI-1.2."
+
+[files."tests/database/test_portable.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D069"]
+reason = "Portable import service; reworded as a target rule at step 5."
+
+[files."tests/database/test_reindex.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D056"]
+reason = "ReindexService on ChromaDB; replaced by re-embedding into a generation at WI-5.7."
+
+[files."tests/database/test_sqlite_floor.py"]
+class = "retire"
+step = "1"
+decisions = ["D126"]
+reason = "SQLite 3.15.2 floor; SQLite is removed at WI-1.5."
+
+[files."tests/database/test_store.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D056", "D069"]
+reason = "FilingStore over SQLite and ChromaDB (rule W); rebuilt on PostgreSQL and pgvector at step 5."
+
+[files."tests/database/test_users.py"]
+class = "rewrite"
+step = "1, 2"
+decisions = ["D001", "D006", "D126"]
+reason = "User store on SQLCipher; the SQLCipher guard retires at WI-1.5 (retire list); accounts at WI-2.1."
+
+[files."tests/integration/test_citation_integrity_integration.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D092"]
+reason = "Citation integrity end to end; reworded at WI-6a.8."
+
+[files."tests/integration/test_comparative_fan_out_integration.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D094"]
+reason = "Comparative fan-out; reworded at step 6a."
+
+[files."tests/integration/test_ingestion_integration.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D056", "D098"]
+reason = "Ingestion on ChromaDB; rebuilt on pgvector at step 5."
+
+[files."tests/integration/test_retrieval_quality_integration.py"]
+class = "rewrite"
+step = "5a"
+decisions = ["D057", "D101"]
+reason = "Retrieval quality; replaced by the retrieval kit at step 5a."
+
+[files."tests/load/test_event_loop_stall.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D022"]
+reason = "Event-loop stall under blocking handlers; reworded at step 6a."
+
+[files."tests/load/test_ingestion_load.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D056", "D089"]
+reason = "Ingestion load on one PersistentClient; rebuilt at step 5, targets at step 7."
+
+[files."tests/load/test_retrieval_load.py"]
+class = "rewrite"
+step = "7"
+decisions = ["D089"]
+reason = "Retrieval load; replaced by the targets and the load test at WI-7.10."
+
+[files."tests/load/test_streaming_load.py"]
+class = "rewrite"
+step = "7"
+decisions = ["D089"]
+reason = "Streaming load; replaced by the targets and the load test at WI-7.10."
+
+[files."tests/ops/test_deployment_artifacts.py"]
+class = "rewrite"
+step = "0, 1, 2, 5, 6, 7"
+decisions = ["D037", "D038", "D046", "D049", "D116"]
+reason = "Mixed: the Cloud Run, Cloud Build and deploy.yml parts retire at WI-1.7, the admin-proxy route at WI-2.9, the ChromaDB lockers at step 5, the single-replica and WebSocket parts at step 6 (retire list); lockers rewritten at WI-0.3 and WI-0.5."
+
+[files."tests/ops/test_observability_dashboard.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D081"]
+reason = "Grafana dashboard and metric names; rebuilt at step 6."
+
+[files."tests/ops/test_test_lists.py"]
+class = "keep"
+decisions = ["D106", "D125"]
+reason = "The tracked test lists and their check (WI-0.2)."
+
+[files."tests/pipeline/test_chunk.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D098"]
+reason = "Chunker; tables split by rows and model tokens at step 5."
+
+[files."tests/pipeline/test_fetch.py"]
+class = "rewrite"
+step = "4"
+decisions = ["D016", "D018", "D019"]
+reason = "Fetcher and EDGAR identity under the TaskManager lock; rebuilt with the worker and the limiter at step 4."
+
+[files."tests/pipeline/test_orchestrator.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D098"]
+reason = "Pipeline orchestrator; reworded as a target rule at step 5."
+
+[files."tests/pipeline/test_parse.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D121"]
+reason = "Parser; doc2struct against doc2dict at WI-5.1."
+
+[files."tests/pipeline/test_prefetch.py"]
+class = "rewrite"
+step = "4"
+decisions = ["D016"]
+reason = "One-ahead prefetch inside the TaskManager; reworked with the worker at step 4."
+
+[files."tests/providers/test_anthropic.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/providers/test_base.py"]
+class = "keep"
+decisions = []
+reason = "Provider base contracts; convention."
+
+[files."tests/providers/test_catalogue.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D086"]
+reason = "Model catalogue; reworded at step 6a."
+
+[files."tests/providers/test_factory.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D084"]
+reason = "Factory and the environment key resolver; no environment fallback in server at step 6a."
+
+[files."tests/providers/test_gemini.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/providers/test_local.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D020", "D044"]
+reason = "In-process local embedder; replaced by the embedding service at step 6."
+
+[files."tests/providers/test_local_llm.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D039", "D079"]
+reason = "Local LLM adapter; rebuilt at WI-6a.6."
+
+[files."tests/providers/test_openai.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/providers/test_openai_compat.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/providers/test_openai_compat_vendors.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/providers/test_openrouter.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/providers/test_refresh.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D086"]
+reason = "Catalogue refresh; reworded at step 6a."
+
+[files."tests/providers/test_registry.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D084", "D086"]
+reason = "Curated registry (kept) and default models; reworded at step 6a."
+
+[files."tests/providers/test_vendor_behaviour.py"]
+class = "keep"
+decisions = ["D072", "D073"]
+reason = "Adapter behaviour survives; deadlines and the breaker adjust it at WI-6.8 and step 6a."
+
+[files."tests/rag/test_citations.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D092"]
+reason = "Citation envelope; inline markers only at WI-6a.8."
+
+[files."tests/rag/test_context.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D095", "D099"]
+reason = "Context assembly and sanitising; boundary ID and neighbours at step 6a."
+
+[files."tests/rag/test_evaluation.py"]
+class = "rewrite"
+step = "6b"
+decisions = ["D101"]
+reason = "Offline answer harness; replaced by the answer half of the kit at step 6b."
+
+[files."tests/rag/test_modes.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D104"]
+reason = "Answer modes; reworded at step 6a."
+
+[files."tests/rag/test_orchestrator.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D093", "D094"]
+reason = "RAG orchestrator; verification and history at step 6a."
+
+[files."tests/rag/test_orchestrator_metrics.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D081"]
+reason = "Orchestrator metrics; LLM metrics at WI-6a.15."
+
+[files."tests/rag/test_prompt_privacy.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D094", "D095"]
+reason = "Mixed: the prior-turn class retires at step 6a (retire list); the trust-boundary class is reworded."
+
+[files."tests/rag/test_prompts.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D095"]
+reason = "Prompt templates; the trust boundary at WI-6a.11."
+
+[files."tests/rag/test_query_understanding.py"]
+class = "rewrite"
+step = "6a"
+decisions = ["D104"]
+reason = "Planner; plan validation and the planning model at WI-6a.13."
+
+[files."tests/search/test_evaluation.py"]
+class = "rewrite"
+step = "5a"
+decisions = ["D101"]
+reason = "Offline retrieval harness; replaced by the retrieval kit at step 5a."
+
+[files."tests/search/test_retrieval.py"]
+class = "rewrite"
+step = "5"
+decisions = ["D057", "D097"]
+reason = "RetrievalService on ChromaDB; rebuilt on pgvector at step 5."

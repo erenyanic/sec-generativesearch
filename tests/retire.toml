@@ -1,0 +1,392 @@
+# Retire list (D106, D125; WI-0.2): each retired test and the decision that removes
+# its design. A retired test stays until the step that removes that design; that
+# step deletes the test and KEEPS its entry here.
+#
+# test = a test file, `file::Class` or `file::Class::test` (Python), or a Vitest
+#        file or `file > describe > name`. An entry covers everything below it.
+# A security-marked test that disappears without an entry here fails CI
+# (tests/check_test_lists.py).
+#
+# A security test that is moved or renamed, not retired, gets a [[moved]] row instead:
+#   [[moved]]
+#   from = "tests/api/test_auth_tiers.py::TestNonAsciiCredentialIsAPlainMismatch"
+#   to = "tests/core/test_security.py::TestNonAsciiCredentialIsAPlainMismatch"
+#   work_item = "WI-2.9"
+# The check accepts the old ID only while `to` is collected as a security test.
+# Inventory lines are never removed, so a removed line in a diff needs a reviewer.
+
+[[retire]]
+test = "tests/cli/test_backup.py"
+decision = "D128"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/config/test_settings.py::TestProviderCredentialPersistenceToggle::test_persist_true_without_sqlcipher_rejected"
+decision = "D126"
+step = "1"
+work_item = "WI-1.4"
+
+[[retire]]
+test = "tests/database/test_backup.py"
+decision = "D128"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/database/test_credentials.py::TestConstructionGuards"
+decision = "D126"
+step = "1"
+work_item = "WI-1.4"
+
+[[retire]]
+test = "tests/database/test_credentials.py::TestMigrationV2"
+decision = "D054"
+step = "1"
+work_item = "WI-1.4"
+
+[[retire]]
+test = "tests/database/test_metadata.py::TestConnectionPragmas"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/database/test_metadata.py::TestEncryptionKeyHandling"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/database/test_sqlite_floor.py"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/database/test_users.py::TestConstructionGuards"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_hf_cache_is_not_on_the_fuse_volume"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_ingress_is_internal"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_is_single_instance"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_local_embedder_is_warmed_with_a_secret_managed_token"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_never_scales_to_zero"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_persists_data_via_gcsfuse"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_secret_knobs_use_secret_manager"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_artifacts_exist"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_demo_reset_token_is_secret_managed_and_needs_demo_mode"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_frontend_is_keyless"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_frontend_is_public_gfe_tls"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_manifest_bakes_no_secret"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_reset_token_is_not_an_admin_credential"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_run_gpu_revision_builds_cuda_torch_and_pins_the_device"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloud_services_have_expected_kinds"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloudbuild_api_layer_cache_is_scoped_rotated_and_non_blocking"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloudbuild_bakes_no_secret"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloudbuild_buildkit_config_only_mirrors_docker_hub_via_google"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloudbuild_buildkit_executor_is_digest_pinned"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloudbuild_builds_both_images_with_correct_context"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_cloudbuild_pushes_commit_tagged_images"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_deploy_workflow_artifacts_exist"
+decision = "D116"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_deploy_workflow_derives_the_cache_epoch_from_the_clock"
+decision = "D116"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_deploy_workflow_is_gated_on_ci_success"
+decision = "D116"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_deploy_workflow_pins_image_digests"
+decision = "D116"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_deploy_workflow_uses_keyless_wif"
+decision = "D116"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_only_the_api_service_mounts_the_data_bucket"
+decision = "D049"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_only_the_deploy_workflow_touches_gcp"
+decision = "D116"
+step = "1"
+work_item = "WI-1.7"
+
+[[retire]]
+test = "frontend/tests/security/admin-proxy.test.ts"
+decision = "D031"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "frontend/tests/security/admin-session-route.test.ts"
+decision = "D031"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "frontend/tests/security/admin-session.test.ts"
+decision = "D031"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "frontend/tests/security/welcome-gate.test.tsx"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_auth_tiers.py::TestAdminRouteDependencies"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_auth_tiers.py::TestVerifyAdminKey"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_auth_tiers.py::TestVerifyApiKey"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_demo_reset.py"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/api/test_filings.py::TestClearAll::test_demo_mode_blocks_even_with_confirm"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/cli/test_manage.py::TestSecurity::test_cli_does_not_honour_api_demo_mode"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/cli/test_provider.py::TestProviderSecurity::test_provider_cli_does_not_honour_demo_mode"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/config/test_settings.py::TestDemoResetToken"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/core/test_credentials.py::TestInMemorySessionCredentialStore"
+decision = "D002"
+step = "2"
+work_item = "WI-2.2"
+
+[[retire]]
+test = "tests/core/test_credentials.py::TestInMemorySessionCredentialStoreGlobalSweep"
+decision = "D002"
+step = "2"
+work_item = "WI-2.2"
+
+[[retire]]
+test = "tests/core/test_credentials.py::TestInMemorySessionCredentialStoreTTL"
+decision = "D002"
+step = "2"
+work_item = "WI-2.2"
+
+[[retire]]
+test = "tests/core/test_credentials.py::TestSessionUserBinding"
+decision = "D002"
+step = "2"
+work_item = "WI-2.2"
+
+[[retire]]
+test = "tests/core/test_edgar_identity.py::TestEdgarIdentityStore"
+decision = "D002"
+step = "2"
+work_item = "WI-2.2"
+
+[[retire]]
+test = "tests/core/test_edgar_identity.py::TestInMemorySessionEdgarIdentityStoreGlobalSweep"
+decision = "D002"
+step = "2"
+work_item = "WI-2.2"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_nginx_admin_proxy_routes_to_frontend_before_api"
+decision = "D031"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_task_manager.py"
+decision = "D016"
+step = "4"
+
+[[retire]]
+test = "tests/database/test_client.py"
+decision = "D056"
+step = "5"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_chromadb_usage_stays_embedded_only"
+decision = "D056"
+step = "5"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_the_chromadb_scan_actually_finds_planted_violations"
+decision = "D056"
+step = "5"
+
+[[retire]]
+test = "tests/api/test_websocket.py"
+decision = "D032"
+step = "6"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_compose_api_is_single_replica"
+decision = "D038"
+step = "6"
+
+[[retire]]
+test = "tests/ops/test_deployment_artifacts.py::test_nginx_websocket_upgrade_to_api"
+decision = "D032"
+step = "6"
+
+[[retire]]
+test = "tests/rag/test_prompt_privacy.py::TestPriorTurnContextNeverEntersPrompt"
+decision = "D094"
+step = "6a"

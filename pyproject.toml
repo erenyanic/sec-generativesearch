@@ -181,6 +181,7 @@ markers = [
     "integration: marks integration tests requiring external services",
     "security: marks security-focused test cases",
     "load: marks load / throughput tests (opt-in; deselected by default, run with '-m load')",
+    "decision(*ids): the decision IDs a test locks, e.g. decision(\"D106\"); checked against tests/decision_ids.toml",
 ]
 
 # ---------------------------------------------------------------------------
