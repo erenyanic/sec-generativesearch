@@ -2499,6 +2499,24 @@ def test_ci_workflow_quality_gates_are_blocking(ci_workflow: str) -> None:
     )
 
 
+@pytest.mark.security
+def test_ci_workflow_runs_on_main_and_development(ci_workflow: str) -> None:
+    # All rebuild work lands on `development` (D46, WI-0.1): a workflow that
+    # triggers on `main` only runs no gate on that work at all. Both the push
+    # and the pull_request triggers must list both branches.
+    triggers = _workflow_triggers(ci_workflow)
+    assert isinstance(triggers, dict), "ci.yml declares no triggers"
+    for event in ("push", "pull_request"):
+        trigger = triggers.get(event)
+        assert isinstance(trigger, dict), f"ci.yml has no `{event}` trigger mapping"
+        branches = trigger.get("branches")
+        assert isinstance(branches, list), f"ci.yml `{event}` trigger lists no branches"
+        assert {"main", "development"} <= set(branches), (
+            f"ci.yml `{event}` trigger must list both `main` and `development` "
+            f"(got {branches!r}) — otherwise no gate runs on rebuild work"
+        )
+
+
 # ---------------------------------------------------------------------------
 # ChromaDB attack-surface lockers
 # ---------------------------------------------------------------------------
