@@ -30,8 +30,8 @@
 # CUDA torch is the default: the embedder is meant to run on a GPU (on a CPU it
 # is too slow for real use), and EMBEDDING_DEVICE=auto only picks CUDA when the
 # installed torch was built with it — a CPU-torch image would silently embed on
-# the CPU even on a GPU host. cu126 serves the same torch release as the CPU
-# index and runs on any driver for CUDA >= 12.6 (Cloud Run L4: driver 580 /
+# the CPU even on a GPU host. cu126's newest torch is the 2.14.1 pinned
+# below (the CPU index goes further) and it runs on any driver for CUDA >= 12.6 (Cloud Run L4: driver 580 /
 # CUDA 13.0); older CUDA indexes stop early (cu124's newest torch is 2.6.0), so
 # check a candidate index's /torch/ listing before switching. For a CPU-only
 # host (smaller, faster to build) opt out explicitly:
@@ -41,8 +41,8 @@
 # Digest-pinned base (supply-chain hardening). Resolve a fresh digest with:
 #   docker buildx imagetools inspect python:3.12-slim-bookworm \
 #     --format '{{.Manifest.Digest}}'
-# Current pin: python 3.12.13-slim-bookworm.
-ARG PYTHON_BASE=python:3.12-slim-bookworm@sha256:93ab4b7fa528b25124c97bcc755415e60eb671a86b4dbe0328df2fe2d1c1193d
+# Current pin: python 3.12.16-slim-bookworm.
+ARG PYTHON_BASE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 # --------------------------------------------------------------------------
 # Builder stage
@@ -73,19 +73,20 @@ ENV PATH="/opt/venv/bin:${PATH}"
 # hash-pinned lock below: its wheel index is a build-arg, so no single set of
 # hashes fits every variant. The lock is compiled against CPU torch with torch
 # omitted, which keeps it variant-agnostic: the accelerator payload (nvidia-*,
-# triton) arrives only from this step, never from the lock. Keep the
-# specifier in lockstep with pyproject.toml's [local-embeddings] extra.
+# triton) arrives only from this step, never from the lock. The version is exact
+# and equals ci.yml's: 2.14.1 is the newest release on both the CUDA 12.6 and the
+# CPU index (the CPU index goes further, cu126 does not).
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126
 RUN pip install --upgrade pip \
-    && pip install "torch>=2.2" --index-url "${TORCH_INDEX_URL}"
+    && pip install "torch==2.14.1" --index-url "${TORCH_INDEX_URL}"
 
 # Every other third-party package comes from the compiled lock (F26), and the
 # lock is the ONLY file this stage takes from the build context — so a source
 # edit can never bust this layer. --require-hashes: every downloaded artefact
 # must match a sha256 recorded in the lock. --no-deps: install exactly the
 # pinned set and resolve nothing outside it. pip check then fails the build if
-# the lock and the index-resolved torch disagree. Regenerate the lock with the
-# command in its header whenever pyproject.toml's dependencies change.
+# the lock and the index-resolved torch disagree. Regenerate the lock with
+# deploy/compile-locks.sh whenever pyproject.toml's dependencies change.
 COPY deploy/requirements.txt /tmp/requirements.txt
 RUN pip install --require-hashes --no-deps -r /tmp/requirements.txt \
     && pip check \

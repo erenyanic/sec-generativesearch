@@ -503,6 +503,9 @@ def test_dockerfile_never_bakes_a_wildcard_trusted_proxy_set(dockerfile: str) ->
 
 _API_LOCK = _REPO_ROOT / "deploy" / "requirements.txt"
 _API_LOCK_IN_CONTEXT = "deploy/requirements.txt"
+_DEV_LOCK = _REPO_ROOT / "deploy" / "requirements-dev.txt"
+_DEV_INPUT = _REPO_ROOT / "deploy" / "requirements-dev.in"
+_LOCK_REFRESH_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "lock-refresh.yml"
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
 # The extras Dockerfile.api bakes — the lock is compiled from exactly these.
 _IMAGE_EXTRAS = ("encryption", "metrics", "local-embeddings")
@@ -512,7 +515,7 @@ _INDEX_RESOLVED_PACKAGES = frozenset({"torch"})
 # The image's marker environment (python:3.12-slim-bookworm, x86_64).
 _IMAGE_MARKER_ENV = {
     "python_version": "3.12",
-    "python_full_version": "3.12.13",
+    "python_full_version": "3.12.16",
     "sys_platform": "linux",
     "platform_system": "Linux",
     "platform_machine": "x86_64",
@@ -659,6 +662,7 @@ def test_api_dependency_layers_are_independent_of_the_source_tree(dockerfile: st
 
 
 @pytest.mark.security
+@pytest.mark.decision("D46")
 def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfile: str) -> None:
     # Supply-chain lock: the ONLY sanctioned pip invocations are the installer
     # self-upgrade, torch from the TORCH_INDEX_URL build-arg, the hash-pinned
@@ -708,7 +712,7 @@ def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfil
                 sequence[name].append("lock")
             elif positionals == ["pip"] and set(options) == {"--upgrade"}:
                 sequence[name].append("self-upgrade")
-            elif len(positionals) == 1 and re.match(r"^torch\b", positionals[0]):
+            elif len(positionals) == 1 and re.match(r"^torch==[0-9.]+$", positionals[0]):
                 assert options == {"--index-url": "${TORCH_INDEX_URL}"}, (
                     f"{where}: torch must come from the TORCH_INDEX_URL build-arg alone"
                 )
@@ -733,6 +737,7 @@ def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfil
 
 
 @pytest.mark.security
+@pytest.mark.decision("D46")
 def test_api_lock_is_fully_pinned_hashed_and_pypi_only(api_lock: str) -> None:
     lines = _lock_requirement_lines(api_lock)
     assert lines, f"{_API_LOCK_IN_CONTEXT} is empty"
@@ -765,6 +770,7 @@ def test_api_lock_is_fully_pinned_hashed_and_pypi_only(api_lock: str) -> None:
 
 
 @pytest.mark.security
+@pytest.mark.decision("D46")
 def test_api_lock_satisfies_every_dependency_the_image_declares(
     api_lock: str, dockerfile: str
 ) -> None:
@@ -796,8 +802,8 @@ def test_api_lock_satisfies_every_dependency_the_image_declares(
         "Recompile it with the command in its header, in the same commit"
     )
 
-    # torch is the one declared dependency outside the lock: the Dockerfile's
-    # index-resolved install must carry pyproject.toml's specifier verbatim.
+    # torch is the one declared dependency outside the lock: the Dockerfile pins it
+    # by exact version, which must satisfy pyproject.toml's specifier.
     declared_torch = {r.specifier for r in declared if canonicalize_name(r.name) == "torch"}
     installed_torch = {
         Requirement(positional).specifier
@@ -805,13 +811,96 @@ def test_api_lock_satisfies_every_dependency_the_image_declares(
         for positional in _parse_pip(command)[2]
         if re.match(r"^torch\b", positional)
     }
-    assert declared_torch and installed_torch == declared_torch, (
-        f"Dockerfile installs torch{sorted(map(str, installed_torch))} but pyproject.toml "
-        f"declares torch{sorted(map(str, declared_torch))} — keep them in lockstep"
+    assert len(installed_torch) == 1 and declared_torch, "Dockerfile.api must install torch once"
+    (pin,) = installed_torch
+    match = re.fullmatch(r"==([0-9.]+)", str(pin))
+    assert match, f"Dockerfile.api must pin torch by exact version, not {pin}"
+    assert all(spec.contains(match.group(1)) for spec in declared_torch), (
+        f"Dockerfile.api pins torch {pin}, outside pyproject.toml's {declared_torch}"
     )
 
 
-@pytest.mark.parametrize("path", [_API_LOCK_IN_CONTEXT, "deploy/buildkitd.toml"])
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_dev_lock_is_hashed_and_agrees_with_the_image_lock(api_lock: str) -> None:
+    lock = _DEV_LOCK.read_text(encoding="utf-8")
+    lines = _lock_requirement_lines(lock)
+    assert lines
+    for line in lines:
+        assert _LOCK_PIN_RE.match(line) and _LOCK_HASH_RE.search(line), line[:80]
+        assert "://" not in line and " @ " not in line, line[:80]
+    image, dev = _lock_pins(api_lock), _lock_pins(lock)
+    assert {n: dev[n] for n in image.keys() & dev.keys()} == {
+        n: image[n] for n in image.keys() & dev.keys()
+    }, "the two locks disagree: run deploy/compile-locks.sh"
+
+    # The input file repeats pyproject's `dev` and `test` extras, and the lock meets them.
+    extras = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"][
+        "optional-dependencies"
+    ]
+    declared = {str(Requirement(spec)) for extra in ("dev", "test") for spec in extras[extra]}
+    listed = {
+        str(Requirement(line.strip()))
+        for line in _DEV_INPUT.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.startswith("#")
+    }
+    assert listed == declared, "deploy/requirements-dev.in must equal the dev and test extras"
+    for requirement in map(Requirement, declared):
+        pinned = dev[canonicalize_name(requirement.name)]
+        assert requirement.specifier.contains(Version(pinned)), f"{requirement}: {pinned}"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46", "D127")
+def test_python_is_one_exact_version_everywhere(dockerfile: str) -> None:
+    version = _IMAGE_MARKER_ENV["python_full_version"]
+    assert f"# Current pin: python {version}-slim-bookworm." in dockerfile
+    compile_script = (_REPO_ROOT / "deploy" / "compile-locks.sh").read_text(encoding="utf-8")
+    assert f"python_version={version}\n" in compile_script
+    for lock in (_API_LOCK, _DEV_LOCK):
+        assert f"--python-version {version} " in lock.read_text(encoding="utf-8")
+    seen = 0
+    for workflow in _WORKFLOW_FILES:
+        for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values():
+            for step in job.get("steps", []):
+                if "actions/setup-python@" in step.get("uses", ""):
+                    seen += 1
+                    assert step["with"]["python-version"] == version, workflow.name
+    assert seen >= 6
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_lock_refresh_keeps_the_write_token_away_from_third_party_code() -> None:
+    text = _LOCK_REFRESH_WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(text)
+    assert workflow["name"] != "CI"
+    assert set(_workflow_triggers(text)) == {"schedule", "workflow_dispatch"}
+    assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert set(jobs) == {"compile", "pull-request"}
+    # The job that runs uv has the read-only token and leaves no credential on disk.
+    assert "permissions" not in jobs["compile"]
+    assert jobs["compile"]["steps"][0]["with"]["persist-credentials"] is False
+    # The job that can write runs git, gh and GitHub's own actions, nothing else.
+    writer = jobs["pull-request"]
+    assert writer["permissions"] == {"contents": "write", "pull-requests": "write"}
+    runs = "\n".join(step.get("run", "") for step in writer["steps"])
+    script = re.sub(r"\\\n\s*", " ", runs)
+    lines = [line.split() for line in script.splitlines() if line.strip()]
+    heads = {" ".join(line[:2]) if line[0] == "if" else line[0] for line in lines}
+    assert heads == {"if git", "if [", "git", "gh", "echo", "exit", "fi"}
+    assert re.findall(r"\$\((\w+)|`|\||&&", script) == ["gh"], "an unreviewed sub-command"
+    assert all(s["uses"].startswith("actions/") for s in writer["steps"] if "uses" in s)
+    # It pushes to its own branch only.
+    assert re.findall(r"git push.*", text) == [
+        "git push --force origin HEAD:refs/heads/bot/lock-refresh"
+    ]
+
+
+@pytest.mark.parametrize(
+    "path", [_API_LOCK_IN_CONTEXT, "deploy/requirements-dev.txt", "deploy/buildkitd.toml"]
+)
 def test_committed_build_inputs_are_not_git_ignored(path: str) -> None:
     # `gcloud builds submit` derives its upload set from .gitignore (the repo has
     # no .gcloudignore), so an ignored build input never reaches Cloud Build —
@@ -1952,7 +2041,7 @@ def test_workflow_lockers_see_every_workflow() -> None:
     # The parametrised lockers below iterate this glob; if it ever matched
     # nothing they would silently pass on an empty set.
     names = {path.name for path in _WORKFLOW_FILES}
-    assert {"ci.yml", "deploy.yml", "dependency-audit.yml"} <= names, names
+    assert {"ci.yml", "deploy.yml", "dependency-audit.yml", "lock-refresh.yml"} <= names, names
 
 
 @pytest.mark.security
@@ -2333,23 +2422,48 @@ def test_ci_workflow_carries_supply_chain_scan_gates(ci_workflow: str) -> None:
 
 
 @pytest.mark.security
-def test_ci_workflow_torch_is_cpu_only(ci_workflow: str) -> None:
-    # A CUDA torch wheel index has no place in CI: the test job never exercises a
-    # real model load or a GPU. The CUDA build belongs to the deployment images
-    # (deploy/Dockerfile.api `TORCH_INDEX_URL`, default …/whl/cu126), never CI.
-    assert "download.pytorch.org/whl/cu" not in ci_workflow, (
-        "ci.yml references a CUDA torch wheel index (…/whl/cu…) — CI must stay "
-        "CPU-only; the GPU wheel belongs to the deployment image, never a CI dependency"
-    )
-    # Forward guard: plain `pip install torch` on Linux resolves the default-index
-    # CUDA build. If a future change installs the heavy [local-embeddings] extra
-    # in CI, it MUST force the explicit CPU wheel index.
-    if "local-embeddings" in ci_workflow:
-        assert "download.pytorch.org/whl/cpu" in ci_workflow, (
-            "ci.yml installs the [local-embeddings] extra (torch) without forcing "
-            "the CPU wheel index (…/whl/cpu) — the default PyPI torch wheel is the "
-            "CUDA build; pin --index-url …/whl/cpu to keep CI CPU-only"
-        )
+@pytest.mark.decision("D46")
+def test_ci_workflow_torch_is_cpu_only(ci_workflow: str, dockerfile: str) -> None:
+    # CI has no GPU: the CUDA build belongs to the deployment images. CI installs the
+    # CPU build, from torch's own index, at the exact version the image pins.
+    assert "download.pytorch.org/whl/cu" not in ci_workflow, "ci.yml uses a CUDA torch index"
+    pinned = re.findall(r'pip install "(torch==[0-9.]+)"', dockerfile)
+    assert len(pinned) == 1, "Dockerfile.api must pin torch by exact version, once"
+    installs = [
+        line.strip()
+        for command in _workflow_run_commands(ci_workflow)
+        for line in command.splitlines()
+        if "pip install" in line and "torch" in line
+    ]
+    assert installs == [
+        f'python -m pip install --no-deps "{pinned[0]}" '
+        "--index-url https://download.pytorch.org/whl/cpu"
+    ]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_ci_tests_run_on_the_image_lock(ci_workflow: str) -> None:
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    test_runs = [step["run"] for step in jobs["test"]["steps"] if "run" in step]
+    installs = [
+        line.strip()
+        for run in test_runs
+        for line in run.splitlines()
+        if "pip install" in line and "torch==" not in line
+    ]
+    # Everything third-party is hash-checked and nothing resolves outside the locks.
+    assert installs == [
+        'python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"',
+        "python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt",
+        "python -m pip install --no-deps -e .",
+    ]
+    assert any('tests/locked_env.py filter > "$IMAGE_LOCK"' in run for run in test_runs)
+    check = test_runs.index("python tests/locked_env.py check")
+    assert check < next(i for i, run in enumerate(test_runs) if run.startswith("pytest "))
+    assert "python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt" in [
+        step.get("run") for step in jobs["lint"]["steps"]
+    ]
 
 
 def test_ci_workflow_caches_the_tiktoken_encodings(ci_workflow: str) -> None:
@@ -2537,6 +2651,34 @@ def test_ci_workflow_runs_the_tracked_test_list_check(ci_workflow: str) -> None:
     assert vitest_side and "vitest list --json" in vitest_side[0], (
         "ci.yml `frontend` job must run `vitest list --json` and then "
         "`check_test_lists.py --vitest` in one step"
+    )
+
+
+@pytest.mark.security
+@pytest.mark.decision("D106", "D125")
+def test_ci_workflow_compares_the_test_inventory_with_the_base_commit(ci_workflow: str) -> None:
+    # A test deleted together with its inventory line is visible only against an
+    # earlier commit: the pull request's base, or the commit before the push.
+    workflow = yaml.safe_load(ci_workflow)
+    base_ref = (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha "
+        "|| github.event.before }}"
+    )
+    for job in ("test", "frontend"):
+        steps = workflow["jobs"][job]["steps"]
+        checks = [s for s in steps if "check_test_lists.py" in s.get("run", "")]
+        assert len(checks) == 1, f"ci.yml `{job}` must run the test-list check once"
+        assert '--base-ref "$BASE_REF"' in checks[0]["run"]
+        assert checks[0]["env"]["BASE_REF"] == base_ref
+        assert "if" not in checks[0] and "continue-on-error" not in checks[0]
+        checkout = next(s for s in steps if "actions/checkout@" in s.get("uses", ""))
+        assert checkout["with"]["fetch-depth"] == 0, f"ci.yml `{job}` needs the full history"
+    # One group per branch and pushed commit: a shared group would cancel a running or pending
+    # push, and the next push would then be compared with the unchecked one.
+    assert workflow["concurrency"]["group"] == (
+        "${{ github.workflow }}-"
+        "${{ github.event_name == 'pull_request' && github.ref "
+        "|| format('{0}@{1}', github.ref, github.sha) }}"
     )
 
 
@@ -2780,31 +2922,26 @@ def test_no_workflow_suppresses_an_unreviewed_cve(workflow: Path) -> None:
 
 
 @pytest.mark.security
+@pytest.mark.decision("D46")
 def test_ci_workflow_audits_the_api_image_lock(ci_workflow: str) -> None:
-    """The release image's exact dependency set is CVE-audited on every PR (F26).
+    """Both locks are CVE-audited on every change (F26).
 
-    The resolved-environment audit above never contains the SQLCipher or
-    on-device-embedder extras (CI installs neither), so without this step the
-    packages the API image actually ships — pysqlcipher3, sentence-transformers,
-    transformers and their trees — would go unaudited. It is also the
-    compensating control for pinning: a stale lock carrying a newly-advised
-    version turns CI red instead of shipping quietly.
+    They are what the image and CI install. The audit is also the compensating control
+    for pinning: a pin with a new advisory turns CI red instead of shipping quietly.
     """
     steps = yaml.safe_load(ci_workflow)["jobs"]["dependency-scan"]["steps"]
-    audits = [
-        str(step.get("run", ""))
-        for step in steps
-        if "pip_audit" in str(step.get("run", ""))
-        and _API_LOCK_IN_CONTEXT in str(step.get("run", ""))
-    ]
-    assert len(audits) == 1, (
-        f"the dependency-scan job must run exactly one pip-audit over {_API_LOCK_IN_CONTEXT}"
+    audits = [str(s["run"]) for s in steps if "pip_audit" in str(s.get("run", ""))]
+    by_lock = {
+        lock: [a for a in audits if re.search(rf"-r {re.escape(lock)}(\s|$)", a)]
+        for lock in (_API_LOCK_IN_CONTEXT, "deploy/requirements-dev.txt")
+    }
+    assert len(audits) == 2 and all(len(found) == 1 for found in by_lock.values()), by_lock
+    assert all("--disable-pip" in command for command in audits), (
+        "a lock audit must be a pure pinned-version lookup (--disable-pip)"
     )
-    (command,) = audits
-    assert "--disable-pip" in command, (
-        "the lock audit must be a pure pinned-version lookup (--disable-pip): resolving "
-        "it would pull the default-index CUDA torch and compile pysqlcipher3 in CI"
-    )
-    assert set(_IGNORE_VULN_RE.findall(command)) == _EXPECTED_PIP_AUDIT_IGNORES, (
+    (image,) = by_lock[_API_LOCK_IN_CONTEXT]
+    (dev,) = by_lock["deploy/requirements-dev.txt"]
+    assert set(_IGNORE_VULN_RE.findall(image)) == _EXPECTED_PIP_AUDIT_IGNORES, (
         "the lock audit must carry exactly the reviewed chromadb ignore set"
     )
+    assert not _IGNORE_VULN_RE.findall(dev)

@@ -1,0 +1,11 @@
+# Test and lint tools for development and CI: the `dev` and `test` extras of
+# pyproject.toml, without the project's own dependencies (those come from the
+# image lock, requirements.txt). Compiled into requirements-dev.txt by
+# compile-locks.sh. tests/ops/test_deployment_artifacts.py keeps the two equal.
+ruff>=0.11
+pre-commit>=4.3
+pytest>=8.0
+pytest-cov>=7.0
+pytest-asyncio>=1.0
+pytest-xdist>=3.6
+coverage[toml]>=7.10

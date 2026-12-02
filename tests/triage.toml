@@ -653,6 +653,12 @@ step = "0, 1, 2, 5, 6, 7"
 decisions = ["D037", "D038", "D046", "D049", "D116"]
 reason = "Mixed: the Cloud Run, Cloud Build and deploy.yml parts retire at WI-1.7, the admin-proxy route at WI-2.9, the ChromaDB lockers at step 5, the single-replica and WebSocket parts at step 6 (retire list); lockers rewritten at WI-0.3 and WI-0.5."
 
+[files."tests/ops/test_locked_env.py"]
+class = "rewrite"
+step = "1, 6"
+decisions = ["D046"]
+reason = "CI on the image lock (WI-0.3). The pysqlcipher3 exception goes at WI-1.5; torch joins a lock at step 6."
+
 [files."tests/ops/test_observability_dashboard.py"]
 class = "rewrite"
 step = "6"

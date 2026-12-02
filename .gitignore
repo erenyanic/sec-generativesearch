@@ -43,6 +43,8 @@ data/
 # `gcloud builds submit` (no .gcloudignore) derives its upload set from this
 # file — without the carve-out Cloud Build never receives the lock.
 !deploy/requirements.txt
+# The hash-pinned test and lint tools that CI and development add to it.
+!deploy/requirements-dev.txt
 
 # Track the vendored model-metadata/pricing catalogue even though *.json is
 # ignored above. This is reviewed, secret-scanned package data, not runtime

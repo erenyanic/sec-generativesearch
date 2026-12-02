@@ -71,9 +71,17 @@ cd SEC-GenerativeSearch
 uv venv .venv --python 3.12
 source .venv/bin/activate
 
-# Install with the extras you need (local embedder is in [local-embeddings])
-uv pip install -e ".[dev,test,local-embeddings]"
+# Install the hash-pinned locks: the versions the API image ships and CI tests.
+# CPU torch shown; for a GPU use https://download.pytorch.org/whl/cu126.
+python tests/locked_env.py filter > /tmp/image-lock.txt
+uv pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
+uv pip install --require-hashes --no-deps -r /tmp/image-lock.txt
+uv pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
+uv pip install --no-deps -e .
+python tests/locked_env.py check
 ```
+
+The lock leaves out `pysqlcipher3`, which needs a system library. For a quick install with your own choice of extras and unpinned versions, use the table below.
 
 ### Optional extras
 
@@ -84,7 +92,7 @@ uv pip install -e ".[dev,test,local-embeddings]"
 | `[metrics]`          | `prometheus-client`              | The admin-gated `GET /api/metrics` OpenMetrics endpoint.             |
 
 ```bash
-# Everything
+# Everything, newest versions (not the tested set)
 uv pip install -e ".[dev,test,encryption,local-embeddings,metrics]"
 ```
 
@@ -270,7 +278,7 @@ docker run --rm -p 8000:8000 --gpus all \
 
 The image ships CUDA torch because the on-device embedder is meant to run on a GPU; `--gpus all` needs the NVIDIA Container Toolkit. Without a GPU the container still starts but embeds on the CPU, which is slow. For a CPU-only host, build with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu` (smaller image) and use `deploy/docker-compose.cpu.yml` with Compose. `HF_TOKEN` is needed because the default embedding model is gated.
 
-All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`, recompiled whenever `pyproject.toml` dependencies change), the Compose + nginx stack (`docker-compose.yml`, `nginx/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
+All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
 
 ---
 
@@ -315,7 +323,7 @@ pnpm build
 pnpm audit:ci
 ```
 
-**Backend:** 3063 tests, of which 1231 are security-regression locks (`@pytest.mark.security`). **Frontend:** 313 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3103 tests, of which 1264 are security-regression locks (`@pytest.mark.security`). **Frontend:** 313 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

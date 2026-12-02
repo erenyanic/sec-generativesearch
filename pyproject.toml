@@ -15,11 +15,11 @@ readme = "README.md"
 
 # Core runtime dependencies — every deployment needs these.
 #
-# Lower bounds only (no upper caps) — we track the latest stable releases
-# to pick up security patches and provider-SDK updates promptly.  The
-# minimums document the oldest version known to work; CI always installs
-# the newest compatible release and is the authoritative compatibility
-# check.  Resolved versions are captured in the lockfile for reproducibility.
+# The specifiers here are the inputs of the hash-pinned locks, which decide the
+# versions: deploy/requirements.txt (the API image) and deploy/requirements-dev.txt
+# (test and lint tools).  The image, CI and development all install from them.
+# After changing a dependency run deploy/compile-locks.sh; --upgrade moves every
+# pin to its current release.
 dependencies = [
     # Configuration and validation
     "pydantic>=2.11",
