@@ -5,20 +5,24 @@ Run from the repository root:
     python tests/check_test_lists.py                     # Python side (CI job "test")
     python tests/check_test_lists.py --vitest list.json  # Vitest side (CI job "frontend")
     python tests/check_test_lists.py --update [...]      # add new security tests to the inventory
-    python tests/check_test_lists.py --base-ref SHA      # also check that commit's inventory (CI)
 
 The Vitest JSON comes from ``pnpm exec vitest list --json=<file>`` in ``frontend/``.
 
 Fails when:
-- a security test in ``tests/security_inventory.toml`` is no longer collected as a
-  security test (deleted, renamed or relabelled) and no ``tests/retire.toml`` entry
-  covers it: a ``[[retire]]`` row (its design is removed) or a ``[[moved]]`` row whose
-  ``to`` is collected as a security test now;
-- with ``--base-ref``, the same holds for every test that commit's inventory lists, so
-  deleting a test together with its inventory line fails too;
+- a security test that any version of ``tests/security_inventory.toml`` in the history
+  of HEAD lists is no longer collected as a security test (deleted, renamed or
+  relabelled) and no ``tests/retire.toml`` entry covers it: a ``[[retire]]`` row (its
+  design is removed) or a ``[[moved]]`` row whose ``to`` is collected as a security test
+  now. Deleting a test together with its inventory line therefore fails too, in that
+  commit and in every later one (owner, 2026-12-03);
 - a collected security test is missing from the inventory (``--update`` adds it);
 - a test file has no ``tests/triage.toml`` entry, or an entry names a missing file;
-- a list or a ``decision`` marker names an unknown decision ID.
+- a list or a ``decision`` marker names an unknown decision ID;
+- the history cannot be read: a shallow clone, or a version of the inventory that does
+  not parse.
+
+An ID listed by mistake stays in the history, so from then on only a retire entry
+excuses it. Moving the inventory file would lose its history: the check reads one path.
 
 Reports, without failing, the decisions in ``tests/decision_ids.toml`` that have a
 test layer but no test carrying their marker (``@pytest.mark.decision("D71")`` in
@@ -59,8 +63,6 @@ VT_SEP = " > "
 
 _DECISION_ID = re.compile(r"^D(\d{1,3})$")
 _VITEST_MARKER = re.compile(r"\[D(\d{1,3})\]")
-_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
-_NO_COMMIT = "0" * 40  # GitHub's `before` on the first push of a branch
 
 
 class ListError(ValueError):
@@ -230,40 +232,41 @@ def _git(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def load_base_inventory(sha: str) -> dict[str, list[str]] | None:
-    """The inventory as committed at ``sha``, or ``None`` when there is none to compare.
+def load_history_inventory() -> dict[str, set[str]]:
+    """Every ID that any version of the inventory in the history of HEAD lists.
 
-    ``None`` only for a new branch (all-zero SHA) and for a commit that predates the
-    inventory. A commit that cannot be read raises: an unreadable baseline never passes.
+    Merge commits count (``--full-history -m``), so a version that lived only on a merged
+    branch counts too. A commit that deleted the file adds nothing.
     """
-    if not _COMMIT_SHA.fullmatch(sha):
-        raise ListError("--base-ref must be a full 40-character commit SHA")
-    if sha == _NO_COMMIT:
-        print("base inventory: new branch, nothing to compare with")
-        return None
-    if _git("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
-        # After a force push the old tip is in no branch, so the checkout lacks it.
-        _git("fetch", "--no-tags", "--quiet", "origin", sha)
-        if _git("cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
-            raise ListError(
-                f"base commit {sha} is not available (force push, or a shallow checkout); "
-                "compare its tests/security_inventory.toml by hand"
-            )
+    shallow = _git("rev-parse", "--is-shallow-repository")
+    if shallow.returncode != 0:
+        raise ListError("not a git work tree: the inventory's history cannot be read")
+    if shallow.stdout.strip() != "false":
+        raise ListError(
+            "shallow clone: the inventory's history is incomplete (fetch the full history, "
+            "e.g. `git fetch --unshallow`, or `fetch-depth: 0` in CI)"
+        )
     name = INVENTORY.relative_to(REPO).as_posix()
-    listed = _git("ls-tree", "--name-only", sha, "--", name)
-    if listed.returncode != 0:
-        raise ListError(f"cannot list {name} at base commit {sha}")
-    if not listed.stdout.strip():
-        print(f"base inventory: {sha} has no {name}, nothing to compare with")
-        return None
-    shown = _git("show", f"{sha}:{name}")
-    if shown.returncode != 0:
-        raise ListError(f"cannot read {name} at base commit {sha}")
-    try:
-        data = tomllib.loads(shown.stdout)
-    except tomllib.TOMLDecodeError as exc:
-        raise ListError(f"{name} at base commit {sha} is not valid TOML: {exc}") from exc
-    return parse_inventory(data, f"{name} at {sha}")
+    log = _git("log", "--full-history", "-m", "--format=%H", "HEAD", "--", name)
+    if log.returncode != 0:
+        raise ListError(f"cannot read the history of {name}")
+    union: dict[str, set[str]] = {"python": set(), "vitest": set()}
+    for sha in dict.fromkeys(log.stdout.split()):
+        listed = _git("ls-tree", "--name-only", sha, "--", name)
+        if listed.returncode != 0:
+            raise ListError(f"cannot list {name} at commit {sha}")
+        if not listed.stdout.strip():
+            continue  # the commit deleted the file
+        shown = _git("show", f"{sha}:{name}")
+        if shown.returncode != 0:
+            raise ListError(f"cannot read {name} at commit {sha}")
+        try:
+            data = tomllib.loads(shown.stdout)
+        except tomllib.TOMLDecodeError as exc:
+            raise ListError(f"{name} at commit {sha} is not valid TOML: {exc}") from exc
+        for kind, ids in parse_inventory(data, f"{name} at {sha}").items():
+            union[kind].update(ids)
+    return union
 
 
 def write_inventory(path: Path, inventory: dict[str, list[str]]) -> None:
@@ -307,14 +310,17 @@ def check_inventory(
     retire: Iterable[str],
     sep: str,
     moved: dict[str, str] | None = None,
-    base: Iterable[str] = (),
+    history: Iterable[str] = (),
 ) -> list[str]:
-    """``base``: the IDs an earlier commit listed; a line dropped since is still checked."""
+    """``history``: every ID the inventory ever listed; a line dropped since still counts.
+
+    "Missing from the inventory" compares with the current inventory only.
+    """
     retire = list(retire)
     moved = moved or {}
     inventory = set(inventory)
     errors: list[str] = []
-    for tid in sorted((inventory | set(base)) - collected_security):
+    for tid in sorted((inventory | set(history)) - collected_security):
         if covered(tid, retire, sep):
             continue
         target = moved_to(tid, moved, sep)
@@ -486,9 +492,7 @@ def files_on_disk(scope: str) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-def run(
-    vitest_json: Path | None, update: bool, inventory_path: Path, base_ref: str | None = None
-) -> int:
+def run(vitest_json: Path | None, update: bool, inventory_path: Path) -> int:
     decisions = load_decisions(_load_toml(DECISIONS))
     known = set(decisions)
     retire_data = _load_toml(RETIRE)
@@ -497,7 +501,7 @@ def run(
     triage = load_triage(_load_toml(TRIAGE), known)
     inventory = load_inventory(inventory_path)
     retire_ids = [e.test for e in retire]
-    base = load_base_inventory(base_ref) if base_ref is not None else None
+    history = load_history_inventory()
 
     errors: list[str] = []
     if vitest_json is None:
@@ -521,9 +525,7 @@ def run(
         inventory[kind] = sorted(set(inventory[kind]) | security)
         write_inventory(inventory_path, inventory)
         print(f"{inventory_path.name}: {kind} now lists {len(inventory[kind])} IDs")
-    errors += check_inventory(
-        security, inventory[kind], retire_ids, sep, moved, base[kind] if base else ()
-    )
+    errors += check_inventory(security, inventory[kind], retire_ids, sep, moved, history[kind])
 
     if kind == "python":
         missing = untested_decisions(decisions, used | frontend_markers())
@@ -554,17 +556,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--update", action="store_true", help="add new security tests to the inventory"
     )
-    parser.add_argument(
-        "--base-ref",
-        metavar="SHA",
-        help="also check every test listed in the inventory of this commit",
-    )
     parser.add_argument("--inventory", type=Path, default=INVENTORY, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.update and args.base_ref is not None:
-        parser.error("--update and --base-ref exclude each other")
     try:
-        return run(args.vitest, args.update, args.inventory, args.base_ref)
+        return run(args.vitest, args.update, args.inventory)
     except ListError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

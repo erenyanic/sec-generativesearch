@@ -109,8 +109,8 @@ class TestInventoryCheck:
         assert len(errors) == 1 and "--update" in errors[0]
 
 
-class TestBaseInventory:
-    """A test deleted together with its inventory line is caught by the base commit's list."""
+class TestHistoryInventory:
+    """A test deleted together with its inventory line is caught by the inventory's history."""
 
     KEPT = "tests/t/test_a.py::test_one"
     GONE = "tests/t/test_a.py::TestK::test_two"
@@ -128,11 +128,11 @@ class TestBaseInventory:
             retire,
             ctl.PY_SEP,
             moved,
-            base=(self.KEPT, self.GONE),
+            history=(self.KEPT, self.GONE),
         )
 
     def test_test_and_line_deleted_together_fails(self) -> None:
-        # Without the base the same input passes: the gap this closes.
+        # Against the current inventory alone the same input passes: the gap this closes.
         assert ctl.check_inventory({self.KEPT}, {self.KEPT}, [], ctl.PY_SEP) == []
         errors = self._check()
         assert len(errors) == 1 and "disappeared" in errors[0] and self.GONE in errors[0]
@@ -149,7 +149,9 @@ class TestBaseInventory:
         assert len(errors) == 1 and "--update" in errors[0] and self.GONE in errors[0]
 
 
-class TestBaseInventoryFromGit:
+class TestHistoryFromGit:
+    """``load_history_inventory`` on temporary repositories with real commits."""
+
     @pytest.fixture
     def repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         # Ignore the caller's git environment, configuration and hooks.
@@ -157,51 +159,120 @@ class TestBaseInventoryFromGit:
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", "/dev/null")
         monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
-        monkeypatch.setattr(ctl, "REPO", tmp_path)
-        monkeypatch.setattr(ctl, "INVENTORY", tmp_path / "tests" / "security_inventory.toml")
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+        work = tmp_path / "repo"
+        (work / "tests").mkdir(parents=True)
+        self._point_at(monkeypatch, work)
         assert ctl._git("init", "--quiet").returncode == 0
-        return tmp_path
+        return work
 
     @staticmethod
-    def _commit() -> str:
-        assert ctl._git("add", "-A").returncode == 0
-        identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid")
-        done = ctl._git(*identity, "commit", "--quiet", "--allow-empty", "-m", "x")
+    def _point_at(monkeypatch: pytest.MonkeyPatch, work: Path) -> None:
+        monkeypatch.setattr(ctl, "REPO", work)
+        monkeypatch.setattr(ctl, "INVENTORY", work / "tests" / "security_inventory.toml")
+
+    @staticmethod
+    def _git_ok(*args: str) -> str:
+        done = ctl._git(*args)
         assert done.returncode == 0, done.stderr
-        return ctl._git("rev-parse", "HEAD").stdout.strip()
+        return done.stdout.strip()
+
+    def _commit(self, python: list[str] | None = None, vitest: list[str] | None = None) -> str:
+        """Commit the inventory with these IDs (``None``: leave the file as it is)."""
+        if python is not None or vitest is not None:
+            ctl.write_inventory(ctl.INVENTORY, {"python": python or [], "vitest": vitest or []})
+        self._git_ok("add", "-A")
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid")
+        self._git_ok(*identity, "commit", "--quiet", "--allow-empty", "-m", "x")
+        return self._git_ok("rev-parse", "HEAD")
 
     def test_reads_the_committed_inventory_not_the_working_tree(self, repo: Path) -> None:
-        (repo / "tests").mkdir()
-        ctl.write_inventory(ctl.INVENTORY, {"python": ["tests/a.py::test_x"], "vitest": []})
-        sha = self._commit()
-        ctl.write_inventory(ctl.INVENTORY, {"python": [], "vitest": []})
-        assert ctl.load_base_inventory(sha) == {"python": ["tests/a.py::test_x"], "vitest": []}
+        self._commit(["tests/a.py::test_x"])
+        ctl.write_inventory(ctl.INVENTORY, {"python": ["tests/a.py::test_y"], "vitest": []})
+        assert ctl.load_history_inventory() == {"python": {"tests/a.py::test_x"}, "vitest": set()}
 
     def test_a_commit_before_the_inventory_has_nothing_to_compare(self, repo: Path) -> None:
-        assert ctl.load_base_inventory(self._commit()) is None
-
-    def test_a_new_branch_has_nothing_to_compare(self, repo: Path) -> None:
-        assert ctl.load_base_inventory("0" * 40) is None
-
-    def test_an_unavailable_commit_fails_closed(self, repo: Path) -> None:
-        with pytest.raises(ctl.ListError, match="not available"):
-            ctl.load_base_inventory("1" * 40)
+        self._commit()
+        assert ctl.load_history_inventory() == {"python": set(), "vitest": set()}
 
     def test_a_malformed_base_inventory_fails_closed(self, repo: Path) -> None:
-        (repo / "tests").mkdir()
+        # A historical version that does not parse is an error naming its commit.
         ctl.INVENTORY.write_text("python = [", encoding="utf-8")
-        with pytest.raises(ctl.ListError, match="not valid TOML"):
-            ctl.load_base_inventory(self._commit())
+        bad = self._commit()
+        self._commit(["tests/a.py::test_x"])
+        with pytest.raises(ctl.ListError, match=f"at commit {bad} is not valid TOML"):
+            ctl.load_history_inventory()
 
-    @pytest.mark.parametrize("raw", ["", "HEAD", "--output=x", "a" * 39, "a" * 40 + "\n"])
-    def test_anything_but_a_full_sha_is_refused(self, raw: str) -> None:
-        with pytest.raises(ctl.ListError, match="40-character"):
-            ctl.load_base_inventory(raw)
+    @pytest.mark.parametrize("kind", ["python", "vitest"])
+    def test_deleted_together_then_an_empty_commit_fails(self, repo: Path, kind: str) -> None:
+        sep = ctl.PY_SEP if kind == "python" else ctl.VT_SEP
+        kept, gone = f"tests/a{sep}keep", f"tests/a{sep}gone"
+        self._commit(**{kind: [kept, gone]})
+        self._commit(**{kind: [kept]})  # the test and its line go in one commit
+        self._commit()  # and a later commit, as a second push would add
+        history = ctl.load_history_inventory()[kind]
+        assert ctl.check_inventory({kept}, {kept}, [], sep, history=history) == [
+            f"security test disappeared without a tests/retire.toml entry: {gone}"
+        ]
+        assert ctl.check_inventory({kept}, {kept}, [gone], sep, history=history) == []
 
-    def test_update_and_base_ref_exclude_each_other(self) -> None:
-        with pytest.raises(SystemExit) as caught:
-            ctl.main(["--update", "--base-ref", "0" * 40])
-        assert caught.value.code == 2
+    def test_a_line_listed_only_in_an_earlier_version_counts(self, repo: Path) -> None:
+        self._commit(["tests/a.py::test_old"])
+        self._commit(["tests/a.py::test_new"])
+        self._commit(["tests/a.py::test_newer"])
+        assert ctl.load_history_inventory()["python"] == {
+            "tests/a.py::test_old",
+            "tests/a.py::test_new",
+            "tests/a.py::test_newer",
+        }
+
+    def test_a_version_that_lived_only_on_a_merged_branch_counts(self, repo: Path) -> None:
+        self._commit(["tests/a.py::test_base"])
+        trunk = self._git_ok("rev-parse", "--abbrev-ref", "HEAD")
+        self._git_ok("checkout", "--quiet", "-b", "side")
+        self._commit(["tests/a.py::test_base", "tests/a.py::test_side"])
+        self._commit(["tests/a.py::test_base"])  # gone again before the merge
+        self._git_ok("checkout", "--quiet", trunk)
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid")
+        self._git_ok(*identity, "merge", "--quiet", "--no-ff", "-m", "merge", "side")
+        # The merge's tree equals the trunk's, so a simplified history would skip the side
+        # branch; `--full-history` keeps it.
+        assert "tests/a.py::test_side" in ctl.load_history_inventory()["python"]
+
+    def test_a_deletion_arriving_through_a_merge_still_counts(self, repo: Path) -> None:
+        self._commit(["tests/a.py::test_keep", "tests/a.py::test_gone"])
+        trunk = self._git_ok("rev-parse", "--abbrev-ref", "HEAD")
+        self._git_ok("checkout", "--quiet", "-b", "side")
+        self._commit(["tests/a.py::test_keep"])
+        self._git_ok("checkout", "--quiet", trunk)
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.invalid")
+        self._git_ok(*identity, "merge", "--quiet", "--no-ff", "-m", "merge", "side")
+        assert "tests/a.py::test_gone" in ctl.load_history_inventory()["python"]
+
+    def test_a_commit_that_deleted_the_file_loses_nothing(self, repo: Path) -> None:
+        self._commit(["tests/a.py::test_x"])
+        ctl.INVENTORY.unlink()
+        self._commit()
+        assert ctl.load_history_inventory()["python"] == {"tests/a.py::test_x"}
+
+    def test_a_shallow_clone_is_refused(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._commit(["tests/a.py::test_x"])
+        self._commit(["tests/a.py::test_y"])
+        clone = tmp_path / "shallow"
+        self._git_ok("clone", "--quiet", "--depth", "1", repo.as_uri(), str(clone))
+        self._point_at(monkeypatch, clone)
+        with pytest.raises(ctl.ListError, match="shallow clone"):
+            ctl.load_history_inventory()
+
+    def test_outside_a_git_work_tree_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+        self._point_at(monkeypatch, tmp_path)
+        with pytest.raises(ctl.ListError, match="not a git work tree"):
+            ctl.load_history_inventory()
 
 
 class TestMovedSecurityTests:
@@ -399,11 +470,18 @@ class TestScriptEndToEnd:
         listing = tmp_path / "vitest.json"
         listing.write_text(json.dumps(_vitest_rows(kept)), encoding="utf-8")
         trimmed = tmp_path / "inventory.toml"
-        ctl.write_inventory(trimmed, {**inventory, "vitest": kept})
+        trimmed_ids = {**inventory, "vitest": kept}
+        ctl.write_inventory(trimmed, trimmed_ids)
         argv = ["--vitest", str(listing), "--inventory", str(trimmed)]
-        assert ctl.main(argv) == 0  # the gap, without a base
-        monkeypatch.setattr(ctl, "load_base_inventory", lambda sha: inventory)
-        assert ctl.main([*argv, "--base-ref", "a" * 40]) == 1
+        # Against the current inventory alone this passes: the gap the history closes.
+        monkeypatch.setattr(
+            ctl, "load_history_inventory", lambda: {k: set(v) for k, v in trimmed_ids.items()}
+        )
+        assert ctl.main(argv) == 0
+        monkeypatch.setattr(
+            ctl, "load_history_inventory", lambda: {k: set(v) for k, v in inventory.items()}
+        )
+        assert ctl.main(argv) == 1
         assert "disappeared" in capsys.readouterr().err
 
     def test_python_side_fails_on_a_deleted_security_test(self, tmp_path: Path) -> None:

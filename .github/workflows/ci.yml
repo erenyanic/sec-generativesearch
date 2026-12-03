@@ -15,11 +15,9 @@ on:
   pull_request:
     branches: [main, development]
 
-# Cancel stale runs of one pull request. Every push gets its own group and always
-# runs to the end: the test-list check compares a push with the commit before it, so
-# a push whose run was cancelled by the next one would never be checked (D106).
+# Cancel stale runs on new pushes to the same ref.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}@{1}', github.ref, github.sha) }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Default permissions: least privilege.  Jobs opt in to more as needed.
@@ -56,7 +54,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
-          # Full history: the test-list check reads the base commit's inventory.
+          # Full history: the test-list check reads every version of the inventory.
           fetch-depth: 0
 
       - name: Set up Python
@@ -86,11 +84,9 @@ jobs:
         # D106, D125: fails when a security-marked test disappears without a
         # tests/retire.toml entry, when a test file has no triage entry, or when
         # a list names an unknown decision; reports decisions with no marked test.
-        # BASE_REF: the pull request's base, or the commit before a push. Its inventory
-        # is checked too, so a test cannot vanish together with its inventory line.
-        env:
-          BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: python tests/check_test_lists.py --base-ref "$BASE_REF"
+        # Every version of the inventory in the history counts, so a test cannot vanish
+        # together with its inventory line.
+        run: python tests/check_test_lists.py
 
       - name: Cache tiktoken encodings
         # RetrievalService loads cl100k_base (~1.7 MB), the only encoding the
@@ -261,7 +257,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
-          # Full history: the test-list check reads the base commit's inventory.
+          # Full history: the test-list check reads every version of the inventory.
           fetch-depth: 0
 
       - name: Set up Node.js
@@ -302,10 +298,9 @@ jobs:
         # tests/security_inventory.toml and tests/retire.toml. Standard library only.
         env:
           VITEST_LIST: ${{ runner.temp }}/vitest-list.json
-          BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           pnpm exec vitest list --json="$VITEST_LIST"
-          python ../tests/check_test_lists.py --vitest "$VITEST_LIST" --base-ref "$BASE_REF"
+          python ../tests/check_test_lists.py --vitest "$VITEST_LIST"
 
       - name: Production build (asserts no CSP carve-outs leak)
         run: pnpm build

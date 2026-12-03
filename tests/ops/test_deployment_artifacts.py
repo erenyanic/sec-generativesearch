@@ -2656,30 +2656,18 @@ def test_ci_workflow_runs_the_tracked_test_list_check(ci_workflow: str) -> None:
 
 @pytest.mark.security
 @pytest.mark.decision("D106", "D125")
-def test_ci_workflow_compares_the_test_inventory_with_the_base_commit(ci_workflow: str) -> None:
-    # A test deleted together with its inventory line is visible only against an
-    # earlier commit: the pull request's base, or the commit before the push.
+def test_ci_workflow_runs_the_test_list_check_on_the_full_history(ci_workflow: str) -> None:
+    # The check reads every version of the inventory (owner, 2026-12-03), so each job that
+    # runs it needs the whole history; a shallow checkout makes the check fail.
     workflow = yaml.safe_load(ci_workflow)
-    base_ref = (
-        "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha "
-        "|| github.event.before }}"
-    )
     for job in ("test", "frontend"):
         steps = workflow["jobs"][job]["steps"]
         checks = [s for s in steps if "check_test_lists.py" in s.get("run", "")]
         assert len(checks) == 1, f"ci.yml `{job}` must run the test-list check once"
-        assert '--base-ref "$BASE_REF"' in checks[0]["run"]
-        assert checks[0]["env"]["BASE_REF"] == base_ref
         assert "if" not in checks[0] and "continue-on-error" not in checks[0]
+        assert "--base-ref" not in checks[0]["run"], "the base comparison was replaced"
         checkout = next(s for s in steps if "actions/checkout@" in s.get("uses", ""))
         assert checkout["with"]["fetch-depth"] == 0, f"ci.yml `{job}` needs the full history"
-    # One group per branch and pushed commit: a shared group would cancel a running or pending
-    # push, and the next push would then be compared with the unchecked one.
-    assert workflow["concurrency"]["group"] == (
-        "${{ github.workflow }}-"
-        "${{ github.event_name == 'pull_request' && github.ref "
-        "|| format('{0}@{1}', github.ref, github.sha) }}"
-    )
 
 
 # ---------------------------------------------------------------------------

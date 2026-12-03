@@ -390,3 +390,52 @@ step = "6"
 test = "tests/rag/test_prompt_privacy.py::TestPriorTurnContextNeverEntersPrompt"
 decision = "D094"
 step = "6a"
+
+[[retire]]
+test = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_a_new_branch_has_nothing_to_compare"
+decision = "D106"
+step = "0"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03: the history check replaces --base-ref)"
+
+[[retire]]
+test = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_an_unavailable_commit_fails_closed"
+decision = "D106"
+step = "0"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03: the history check replaces --base-ref)"
+
+[[retire]]
+test = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_anything_but_a_full_sha_is_refused"
+decision = "D106"
+step = "0"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03: the history check replaces --base-ref)"
+
+[[retire]]
+test = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_update_and_base_ref_exclude_each_other"
+decision = "D106"
+step = "0"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03: the history check replaces --base-ref)"
+
+[[moved]]
+from = "tests/ops/test_test_lists.py::TestBaseInventory"
+to = "tests/ops/test_test_lists.py::TestHistoryInventory"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
+
+[[moved]]
+from = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_reads_the_committed_inventory_not_the_working_tree"
+to = "tests/ops/test_test_lists.py::TestHistoryFromGit::test_reads_the_committed_inventory_not_the_working_tree"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
+
+[[moved]]
+from = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_a_commit_before_the_inventory_has_nothing_to_compare"
+to = "tests/ops/test_test_lists.py::TestHistoryFromGit::test_a_commit_before_the_inventory_has_nothing_to_compare"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
+
+[[moved]]
+from = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_a_malformed_base_inventory_fails_closed"
+to = "tests/ops/test_test_lists.py::TestHistoryFromGit::test_a_malformed_base_inventory_fails_closed"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
+
+[[moved]]
+from = "tests/ops/test_deployment_artifacts.py::test_ci_workflow_compares_the_test_inventory_with_the_base_commit"
+to = "tests/ops/test_deployment_artifacts.py::test_ci_workflow_runs_the_test_list_check_on_the_full_history"
+work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
