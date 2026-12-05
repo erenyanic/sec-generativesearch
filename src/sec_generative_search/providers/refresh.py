@@ -276,12 +276,12 @@ def normalise_models_dev(payload: Any, known: set[str]) -> dict[str, dict[str, d
                 "streaming": True,
                 "tool_use": bool(mdata.get("tool_call", False)),
                 "structured_output": bool(mdata.get("structured_output", False)),
-                "prompt_caching": cost.get("cache_read") is not None,
+                "prompt_caching": cost.get("cache_read") is not None,  # type: ignore[union-attr]
                 "vision": vision,
-                "context_window_tokens": _coerce_int(limit.get("context")),
-                "max_output_tokens": _coerce_int(limit.get("output")),
-                "input_cost_per_mtok": _coerce_cost(cost.get("input"), scale=1.0),
-                "output_cost_per_mtok": _coerce_cost(cost.get("output"), scale=1.0),
+                "context_window_tokens": _coerce_int(limit.get("context")),  # type: ignore[union-attr]
+                "max_output_tokens": _coerce_int(limit.get("output")),  # type: ignore[union-attr]
+                "input_cost_per_mtok": _coerce_cost(cost.get("input"), scale=1.0),  # type: ignore[union-attr]
+                "output_cost_per_mtok": _coerce_cost(cost.get("output"), scale=1.0),  # type: ignore[union-attr]
             }
         if not rows:
             continue

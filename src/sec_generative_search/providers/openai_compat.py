@@ -246,7 +246,7 @@ class OpenAICompatibleLLMProvider(_OpenAIClientMixin, BaseLLMProvider):
         def call() -> Any:
             return self._client.chat.completions.create(
                 model=request.model or self.default_model,
-                messages=messages,
+                messages=messages,  # type: ignore[arg-type]
                 temperature=request.temperature,
                 max_tokens=request.max_output_tokens,
                 stream=False,
@@ -292,7 +292,7 @@ class OpenAICompatibleLLMProvider(_OpenAIClientMixin, BaseLLMProvider):
         extra = self._extra_request_kwargs(request)
 
         def call() -> Any:
-            return self._client.chat.completions.create(
+            return self._client.chat.completions.create(  # type: ignore[call-overload]
                 model=request.model or self.default_model,
                 messages=messages,
                 temperature=request.temperature,

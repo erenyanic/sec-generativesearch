@@ -3,7 +3,7 @@ name: CI
 # Continuous integration gates for SEC-GenerativeSearch.
 #
 # Design principles:
-#   - Parallel jobs (lint + test) so failures are surfaced independently.
+#   - Parallel jobs so failures are surfaced independently.
 #   - No GCP credentials here — deployment lives in a separate workflow.
 #   - Actions pinned by full commit SHA (supply-chain hardening).
 #   - No ``${{ github.event.* }}`` interpolation inside ``run:`` blocks
@@ -106,6 +106,141 @@ jobs:
         env:
           TIKTOKEN_CACHE_DIR: ${{ runner.temp }}/tiktoken-cache
         run: pytest -n auto --cov=sec_generative_search --cov-report=term-missing
+
+  mypy:
+    # D115 d (WI-0.5): blocking. Strict on the security-critical modules, gradual
+    # elsewhere; the configuration and the strict list are in pyproject.toml.
+    name: mypy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12.16"
+          cache: pip
+
+      - name: Install the image lock and the locked test tools
+        # The same install as the test job: the image lock's versions, CPU torch.
+        env:
+          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
+        run: |
+          python tests/locked_env.py filter > "$IMAGE_LOCK"
+          python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
+          python -m pip install --no-deps -e .
+          python -m pip check
+
+      - name: Type-check
+        run: mypy
+
+  postgres:
+    # D109, D55 (WI-0.5): CI's PostgreSQL service, on 18 and 19. Nothing uses it
+    # yet beyond this check; step 1 runs the database tests against it. Images by
+    # digest. The password is a throwaway for this job's own container.
+    name: PostgreSQL ${{ matrix.postgres }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: "18"
+            image: postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+          - postgres: "19"
+            image: postgres:19.0-bookworm@sha256:f8b826440669ad283328d2ac8326682539eddd91867904ad5abf4ec19269d241
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_PASSWORD: ci-throwaway  # pragma: allowlist secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - name: Connect and check the server's major version
+        # Over TCP with a password, as the app will connect. A server of another
+        # major version fails the job.
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: postgres
+          PGPASSWORD: ci-throwaway  # pragma: allowlist secret
+          PGDATABASE: postgres
+          EXPECTED_MAJOR: ${{ matrix.postgres }}
+        run: |
+          version="$(psql -X -v ON_ERROR_STOP=1 -tAc 'SHOW server_version_num')"
+          echo "server_version_num=$version"
+          test "$((version / 10000))" -eq "$EXPECTED_MAJOR"
+
+  embedder:
+    # D129 (WI-0.5): the real embedder with the product's own model on CPU, at the
+    # revision tests/ci_embedder.py pins. The Hugging Face token is the HF_TOKEN
+    # Actions secret, written to a file for the one step that downloads. The model
+    # lives under runner.temp: never in a CI cache or an artefact. GitHub passes no
+    # secrets to a fork's pull request, so the job skips there; it runs on every
+    # push, and a missing secret on a push fails it.
+    name: Real embedder (CPU)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12.16"
+          cache: pip
+
+      - name: Install the image lock and the locked test tools
+        # The same install as the test job: the image lock's versions, CPU torch.
+        env:
+          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
+        run: |
+          python tests/locked_env.py filter > "$IMAGE_LOCK"
+          python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
+          python -m pip install --no-deps -e .
+          python -m pip check
+
+      - name: Write the Hugging Face token to a file
+        env:
+          HF_TOKEN_SECRET: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_FILE: ${{ runner.temp }}/hf-token
+        run: |
+          umask 077
+          printf '%s' "$HF_TOKEN_SECRET" > "$HF_TOKEN_FILE"
+
+      - name: Fetch the pinned model
+        # Deletes the token file. Without a token: a skip on a fork's pull request,
+        # a failure on any other run.
+        id: fetch
+        env:
+          HF_TOKEN_FILE: ${{ runner.temp }}/hf-token
+          HF_HOME: ${{ runner.temp }}/hf-home
+          HF_HUB_DISABLE_PROGRESS_BARS: "1"
+          HF_HUB_DISABLE_TELEMETRY: "1"
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: python tests/ci_embedder.py fetch
+
+      - name: Run the real-embedder tests
+        # Offline: the product's own loader reads the pinned files, with no token.
+        if: steps.fetch.outputs.fetched == 'true'
+        env:
+          HF_HOME: ${{ runner.temp }}/hf-home
+          HF_HUB_OFFLINE: "1"
+          SEC_GS_TEST_REAL_EMBEDDER: "1"
+        run: pytest tests/providers/test_local_real_model.py
 
   dependency-scan:
     # Scan the two hash-pinned locks for known CVEs.

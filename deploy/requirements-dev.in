@@ -3,6 +3,7 @@
 # image lock, requirements.txt). Compiled into requirements-dev.txt by
 # compile-locks.sh. tests/ops/test_deployment_artifacts.py keeps the two equal.
 ruff>=0.11
+mypy>=2.4
 pre-commit>=4.3
 pytest>=8.0
 pytest-cov>=7.0

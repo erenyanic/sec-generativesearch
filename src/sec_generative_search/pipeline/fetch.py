@@ -573,7 +573,7 @@ class FilingFetcher:
         # avoiding materialising the entire filing list from EDGAR.
         # When a base form is requested, amendments are filtered out so
         # they do not displace the original via the UNIQUE constraint.
-        result = []
+        result = []  # type: ignore[var-annotated]
         for filing in filings:
             if len(result) >= count:
                 break

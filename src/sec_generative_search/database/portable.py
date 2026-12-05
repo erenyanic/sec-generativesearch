@@ -404,7 +404,7 @@ class PortableExportService:
                     try:
                         result = collection.get(
                             where={
-                                "accession_number": {"$in": batch_accessions},
+                                "accession_number": {"$in": batch_accessions},  # type: ignore[dict-item]
                             },
                             include=["documents", "metadatas"],
                         )
@@ -422,7 +422,7 @@ class PortableExportService:
                         ids, documents, metadatas, strict=False
                     ):
                         accession = metadata.get("accession_number")
-                        record = filings_by_accession.get(accession)
+                        record = filings_by_accession.get(accession)  # type: ignore[arg-type]
                         if record is None:
                             # Defensive: a chunk whose accession is
                             # not in the resolved filing set means the
@@ -432,7 +432,7 @@ class PortableExportService:
                         row = self._build_jsonl_row(
                             chunk_id=chunk_id,
                             document=document,
-                            metadata=metadata,
+                            metadata=metadata,  # type: ignore[arg-type]
                         )
                         fh.write(json.dumps(row, ensure_ascii=False))
                         fh.write("\n")
@@ -637,7 +637,7 @@ class PortableImportService:
             # back without any ChromaDB write.  See
             # :class:`FilingStore` for the full rationale.
             stored = self._store.store_filing(
-                processed,
+                processed,  # type: ignore[arg-type]
                 register_if_new=True,
             )
 
@@ -844,7 +844,7 @@ class PortableImportService:
         # Sort by chunk_index so the export's order survives round-trip.
         rows_sorted = sorted(
             rows,
-            key=lambda r: r.get("chunk_index") if isinstance(r.get("chunk_index"), int) else 0,
+            key=lambda r: r.get("chunk_index") if isinstance(r.get("chunk_index"), int) else 0,  # type: ignore[arg-type, return-value]
         )
 
         chunks: list[Chunk] = []

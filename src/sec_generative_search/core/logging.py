@@ -185,7 +185,7 @@ class JsonFormatter(logging.Formatter):
             # ``exc_text`` may already have been rendered *and scrubbed*
             # by :class:`AccessionRedactionFilter`; re-formatting from
             # ``exc_info`` here would undo that.
-            payload["exc"] = record.exc_text or self.formatException(record.exc_info)
+            payload["exc"] = record.exc_text or self.formatException(record.exc_info)  # type: ignore[arg-type]
         return json.dumps(payload, ensure_ascii=False)
 
 
@@ -278,7 +278,7 @@ def configure_logging(
         handler.setFormatter(logging.Formatter("%(message)s"))
     else:
         # Standard handler for non-interactive environments
-        handler = logging.StreamHandler(sys.stderr)
+        handler = logging.StreamHandler(sys.stderr)  # type: ignore[assignment]
         handler.setFormatter(_make_formatter(log_format))
 
     handler.setLevel(log_level)

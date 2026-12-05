@@ -94,9 +94,10 @@ metrics = [
     "prometheus-client>=0.20",
 ]
 
-# Development tools — linting, formatting, pre-commit hooks.
+# Development tools — linting, formatting, type checking, pre-commit hooks.
 dev = [
     "ruff>=0.11",
+    "mypy>=2.4",
     "pre-commit>=4.3",
 ]
 
@@ -159,6 +160,55 @@ ignore = [
 
 [tool.ruff.lint.isort]
 known-first-party = ["sec_generative_search"]
+
+# ---------------------------------------------------------------------------
+# mypy — a blocking CI job (D115 d, WI-0.5)
+# ---------------------------------------------------------------------------
+# Gradual on the whole package; strict on the security-critical modules below.
+# Every `# type: ignore` names its error code, and an ignore that no longer
+# matches an error fails the check, so each one goes when its code is fixed or
+# deleted. The strict list grows with each work item that adds a
+# security-critical module (identity, keys, vault server side, ledger, audit,
+# queue lease, settings catalogue).
+[tool.mypy]
+python_version = "3.12"
+files = ["src/sec_generative_search"]
+mypy_path = "src"
+explicit_package_bases = true
+plugins = ["pydantic.mypy"]
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+enable_error_code = ["ignore-without-code"]
+
+[[tool.mypy.overrides]]
+# Installed without type information (doc2dict), or not installed until WI-1.5
+# deletes it (pysqlcipher3).
+module = ["doc2dict", "pysqlcipher3"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# The security-critical modules: mypy's strict flags, set per module because
+# `strict` itself is global-only. tests/ops/test_mypy.py keeps this list.
+module = [
+    "sec_generative_search.core.security",
+    "sec_generative_search.core.user_auth",
+    "sec_generative_search.core.credentials",
+    "sec_generative_search.config.settings",
+    "sec_generative_search.database.credentials",
+    "sec_generative_search.database.users",
+]
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+disallow_untyped_calls = true
+disallow_untyped_decorators = true
+disallow_any_generics = true
+disallow_subclassing_any = true
+check_untyped_defs = true
+warn_return_any = true
+implicit_reexport = false
+strict_equality = true
+extra_checks = true
 
 # ---------------------------------------------------------------------------
 # pytest configuration

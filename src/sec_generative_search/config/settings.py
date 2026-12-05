@@ -16,6 +16,7 @@ Environment variable mapping (examples):
 
 from ipaddress import ip_address
 from pathlib import Path
+from typing import cast
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
@@ -845,7 +846,7 @@ class SearchSettings(BaseSettings):
     def _validate_diversity_cap(cls, value: int, info: ValidationInfo) -> int:
         """Reject negative caps — only ``0`` (disabled) or a positive cap."""
         if value < 0:
-            env_var = f"SEARCH_{info.field_name.upper()}"
+            env_var = f"SEARCH_{cast('str', info.field_name).upper()}"
             raise ValueError(f"{env_var} must be >= 0; got {value}. Use 0 to disable the cap.")
         return value
 

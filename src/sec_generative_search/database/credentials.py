@@ -49,8 +49,10 @@ Design notes:
 
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import cast
 
 from sec_generative_search.config.settings import (
     DatabaseSettings,
@@ -171,7 +173,7 @@ class EncryptedCredentialStore:
             ) from exc
         if row is None:
             return None
-        return row["api_key"]
+        return cast("str", row["api_key"])
 
     def set(self, key_id: str, provider: str, api_key: str) -> None:
         """Upsert the credential for ``(key_id, provider)``.
@@ -230,7 +232,7 @@ class EncryptedCredentialStore:
         try:
             with self._lock, self._conn:
                 cursor = self._conn.execute(sql, (key_id, provider))
-                removed = cursor.rowcount > 0
+                removed: bool = cursor.rowcount > 0
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to delete provider credential",
@@ -248,7 +250,7 @@ class EncryptedCredentialStore:
             )
         return removed
 
-    def list_providers(self, key_id: str) -> set[str]:
+    def list_providers(self, key_id: str) -> builtins.set[str]:
         sql = (
             f"SELECT provider FROM {self._TABLE} "  # noqa: S608 — table name is a constant
             "WHERE user_id = ?"
@@ -271,7 +273,7 @@ class EncryptedCredentialStore:
         try:
             with self._lock, self._conn:
                 cursor = self._conn.execute(sql, (key_id,))
-                removed = cursor.rowcount
+                removed: int = cursor.rowcount
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to clear stored credentials",
@@ -304,7 +306,7 @@ class EncryptedCredentialStore:
         try:
             with self._lock:
                 row = self._conn.execute(sql).fetchone()
-            return row[0]
+            return cast("int", row[0])
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to count provider credentials",

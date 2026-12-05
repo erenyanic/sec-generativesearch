@@ -183,7 +183,7 @@ class ChromaDBClient:
             # already applied the stamp on actual create; this branch
             # only triggers when we opened an empty pre-existing
             # collection imported from an older code path.
-            self._set_collection_metadata(self._stamp.to_metadata())
+            self._set_collection_metadata(self._stamp.to_metadata())  # type: ignore[arg-type]
             logger.info(
                 "Stamped previously unstamped empty collection with embedder %s/%s dim=%d",
                 self._stamp.provider,
@@ -257,14 +257,14 @@ class ChromaDBClient:
             ids_to_update: list[str] = []
             metas_to_update: list[dict] = []
 
-            for doc_id, meta in zip(batch["ids"], batch["metadatas"], strict=True):
+            for doc_id, meta in zip(batch["ids"], batch["metadatas"], strict=True):  # type: ignore[arg-type]
                 if "filing_date_int" not in meta and "filing_date" in meta:
-                    meta["filing_date_int"] = int(meta["filing_date"].replace("-", ""))
+                    meta["filing_date_int"] = int(meta["filing_date"].replace("-", ""))  # type: ignore[index, union-attr]
                     ids_to_update.append(doc_id)
-                    metas_to_update.append(meta)
+                    metas_to_update.append(meta)  # type: ignore[arg-type]
 
             if ids_to_update:
-                self._collection.update(ids=ids_to_update, metadatas=metas_to_update)
+                self._collection.update(ids=ids_to_update, metadatas=metas_to_update)  # type: ignore[arg-type]
                 migrated += len(ids_to_update)
 
         if migrated > 0:
@@ -330,7 +330,7 @@ class ChromaDBClient:
                     ids=ids[start:end],
                     embeddings=embeddings[start:end],
                     documents=documents[start:end],
-                    metadatas=metadatas[start:end],
+                    metadatas=metadatas[start:end],  # type: ignore[arg-type]
                 )
                 written = min(end, len(ids))
             logger.info(
@@ -392,7 +392,7 @@ class ChromaDBClient:
 
         try:
             self._collection.delete(
-                where={"accession_number": {"$in": accession_numbers}},
+                where={"accession_number": {"$in": accession_numbers}},  # type: ignore[dict-item]
             )
             logger.info(
                 "Batch-deleted chunks from ChromaDB for %d filing(s)",
@@ -478,7 +478,7 @@ class ChromaDBClient:
 
         try:
             results = self._collection.query(
-                query_embeddings=query_embeddings,
+                query_embeddings=query_embeddings,  # type: ignore[arg-type]
                 n_results=n_results,
                 where=where_filter,
                 include=["documents", "metadatas", "distances"],
@@ -489,9 +489,9 @@ class ChromaDBClient:
                 for i in range(len(results["ids"][0])):
                     search_results.append(
                         SearchResult.from_chromadb_result(
-                            document=results["documents"][0][i],
-                            metadata=results["metadatas"][0][i],
-                            distance=results["distances"][0][i],
+                            document=results["documents"][0][i],  # type: ignore[index]
+                            metadata=results["metadatas"][0][i],  # type: ignore[arg-type, index]
+                            distance=results["distances"][0][i],  # type: ignore[index]
                             chunk_id=results["ids"][0][i],
                         )
                     )

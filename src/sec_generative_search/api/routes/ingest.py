@@ -177,7 +177,7 @@ def _create_task(
             status_code=429,
             error="queue_full",
             message=str(exc),
-            details=details,
+            details=details,  # type: ignore[arg-type]
             hint="Wait for existing tasks to complete before submitting new ones.",
         ) from exc
     except IngestPausedError as exc:

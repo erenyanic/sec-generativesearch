@@ -318,7 +318,7 @@ class ReindexService:
 
     def _open_source_collection(
         self,
-    ) -> tuple[chromadb.api.models.Collection.Collection, EmbedderStamp]:
+    ) -> tuple[chromadb.api.models.Collection.Collection, EmbedderStamp]:  # type: ignore[name-defined]
         """Return the live collection and its parsed source stamp.
 
         Raises :class:`DatabaseError` when the collection is missing,
@@ -371,8 +371,8 @@ class ReindexService:
     def _embed_into_staging(
         self,
         *,
-        source_collection: chromadb.api.models.Collection.Collection,
-        staging: chromadb.api.models.Collection.Collection,
+        source_collection: chromadb.api.models.Collection.Collection,  # type: ignore[name-defined]
+        staging: chromadb.api.models.Collection.Collection,  # type: ignore[name-defined]
         embedder: BaseEmbeddingProvider,
         total: int,
         progress_callback: Callable[[str, int, int], None] | None,
@@ -438,7 +438,7 @@ class ReindexService:
     def _swap_collections(
         self,
         *,
-        staging: chromadb.api.models.Collection.Collection,
+        staging: chromadb.api.models.Collection.Collection,  # type: ignore[name-defined]
         target_stamp: EmbedderStamp,
         progress_callback: Callable[[str, int, int], None] | None,
         total: int,

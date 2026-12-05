@@ -621,4 +621,4 @@ async def update_vault(
 # fires.  (Used implicitly via core.logging.audit_log timestamp
 # discipline; no runtime import-loop.)
 _ = datetime
-_ = UTC
+_ = UTC  # type: ignore[assignment, misc]

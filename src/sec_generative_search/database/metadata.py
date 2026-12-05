@@ -89,7 +89,7 @@ def _get_sqlite_module(encryption_key: str | None) -> types.ModuleType:
     """
     if encryption_key:
         try:
-            from pysqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+            from pysqlcipher3 import dbapi2 as sqlcipher
 
             logger.info("SQLCipher driver loaded — database encryption enabled")
             return sqlcipher

@@ -111,7 +111,7 @@ class LocalLLMProvider(OpenAICompatibleLLMProvider):
         # attribute deliberately stays the shipped ``"llama3.2"`` so the
         # registry's credential-free, class-level capability probe is
         # unaffected (it reads the class, never an instance).
-        self.default_model = resolved_model
+        self.default_model = resolved_model  # type: ignore[misc]
 
     @classmethod
     def _resolve_endpoint(cls) -> tuple[str, str]:

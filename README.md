@@ -314,6 +314,9 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 .venv/bin/python -m ruff check .
 .venv/bin/python -m ruff format --check .
 
+# Type check (strict on the security-critical modules; configuration in pyproject.toml)
+.venv/bin/python -m mypy
+
 # Frontend
 cd frontend
 pnpm test        # Vitest
@@ -323,7 +326,7 @@ pnpm build
 pnpm audit:ci
 ```
 
-**Backend:** 3103 tests, of which 1264 are security-regression locks (`@pytest.mark.security`). **Frontend:** 313 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3138 tests, of which 1284 are security-regression locks (`@pytest.mark.security`). **Frontend:** 313 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

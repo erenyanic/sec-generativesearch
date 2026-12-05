@@ -197,7 +197,7 @@ def _coerce_mode(value: str | None) -> AnswerMode | None:
 # ---------------------------------------------------------------------------
 
 
-def _build_api_key_resolver(registry: MetadataRegistry):  # type: ignore[no-untyped-def]
+def _build_api_key_resolver(registry: MetadataRegistry):
     """Compose the operator-scope resolver chain.
 
     The CLI uses ``encrypted-user (ADMIN_USER_ID="__admin__") →
@@ -316,7 +316,7 @@ def _build_retrieval(
     return RetrievalService(embedder=embedder, chroma_client=chroma), registry
 
 
-def _build_llm(  # type: ignore[no-untyped-def]
+def _build_llm(
     registry: MetadataRegistry,
     provider_name: str,
     *,

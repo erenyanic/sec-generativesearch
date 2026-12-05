@@ -647,10 +647,16 @@ step = "7"
 decisions = ["D089"]
 reason = "Streaming load; replaced by the targets and the load test at WI-7.10."
 
+[files."tests/ops/test_ci_embedder.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D129"]
+reason = "CI's fetch of the real embedder model (WI-0.5); moves with the model to the embedding service at step 6."
+
 [files."tests/ops/test_deployment_artifacts.py"]
 class = "rewrite"
 step = "0, 1, 2, 5, 6, 7"
-decisions = ["D037", "D038", "D046", "D049", "D116"]
+decisions = ["D037", "D038", "D046", "D049", "D055", "D109", "D115", "D116", "D129"]
 reason = "Mixed: the Cloud Run, Cloud Build and deploy.yml parts retire at WI-1.7, the admin-proxy route at WI-2.9, the ChromaDB lockers at step 5, the single-replica and WebSocket parts at step 6 (retire list); lockers rewritten at WI-0.3 and WI-0.5."
 
 [files."tests/ops/test_locked_env.py"]
@@ -658,6 +664,11 @@ class = "rewrite"
 step = "1, 6"
 decisions = ["D046"]
 reason = "CI on the image lock (WI-0.3). The pysqlcipher3 exception goes at WI-1.5; torch joins a lock at step 6."
+
+[files."tests/ops/test_mypy.py"]
+class = "keep"
+decisions = ["D115"]
+reason = "mypy's configuration and its negative tests (WI-0.5); each later work item that adds a security-critical module extends the strict list."
 
 [files."tests/ops/test_observability_dashboard.py"]
 class = "rewrite"
@@ -738,6 +749,12 @@ class = "rewrite"
 step = "6a"
 decisions = ["D039", "D079"]
 reason = "Local LLM adapter; rebuilt at WI-6a.6."
+
+[files."tests/providers/test_local_real_model.py"]
+class = "rewrite"
+step = "6"
+decisions = ["D129"]
+reason = "The real embedder with the product's model in CI (WI-0.5); loads through the embedding service at step 6."
 
 [files."tests/providers/test_openai.py"]
 class = "keep"

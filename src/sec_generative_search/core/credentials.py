@@ -53,6 +53,7 @@ contract is enforced by every write site, not by this module.
 
 from __future__ import annotations
 
+import builtins
 import threading
 import time
 from collections.abc import Callable
@@ -111,7 +112,7 @@ class CredentialStore(Protocol):
     def delete(self, key_id: str, provider: str) -> bool:
         """Remove the stored credential.  Returns ``True`` iff one was removed."""
 
-    def list_providers(self, key_id: str) -> set[str]:
+    def list_providers(self, key_id: str) -> builtins.set[str]:
         """Return the provider names for which ``key_id`` has a stored credential."""
 
     def clear(self, key_id: str) -> int:
@@ -342,7 +343,7 @@ class InMemorySessionCredentialStore:
             )
         return removed
 
-    def list_providers(self, key_id: str) -> set[str]:
+    def list_providers(self, key_id: str) -> builtins.set[str]:
         with self._lock:
             self._maybe_sweep_locked()
             self._evict_if_expired(key_id)

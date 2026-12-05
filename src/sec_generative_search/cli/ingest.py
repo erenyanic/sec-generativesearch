@@ -225,7 +225,7 @@ def _ingest_one_form(
     multi = count is None or count > 1
 
     progress.update(
-        step_task_id,
+        step_task_id,  # type: ignore[arg-type]
         description=f"Fetching {ticker} {form_type}{form_label}...",
     )
     try:
@@ -256,9 +256,9 @@ def _ingest_one_form(
         return 0, 0, 0
 
     if filing_task_id is not None:
-        progress.update(filing_task_id, total=len(filings))
+        progress.update(filing_task_id, total=len(filings))  # type: ignore[arg-type]
 
-    progress.advance(step_task_id)
+    progress.advance(step_task_id)  # type: ignore[arg-type]
 
     # Single SQL batch in place of N per-accession lookups.
     existing = registry.get_existing_accessions([fi.accession_number for fi in filings])
@@ -320,7 +320,7 @@ def _ingest_listed_form(
                 )
                 break
             # Reset step bar between filings.
-            progress.update(step_task_id, completed=1)
+            progress.update(step_task_id, completed=1)  # type: ignore[arg-type]
 
         if filing_id.accession_number in existing:
             line = (
@@ -338,7 +338,7 @@ def _ingest_listed_form(
                 )
             skipped += 1
             if filing_task_id is not None:
-                progress.advance(filing_task_id)
+                progress.advance(filing_task_id)  # type: ignore[arg-type]
             continue
 
         try:
@@ -358,7 +358,7 @@ def _ingest_listed_form(
                 )
             failed += 1
             if filing_task_id is not None:
-                progress.advance(filing_task_id)
+                progress.advance(filing_task_id)  # type: ignore[arg-type]
             continue
 
         # Fetch the next new filing while this one is processed (F21).
@@ -372,10 +372,10 @@ def _ingest_listed_form(
         ) -> None:
             if step != "Complete":
                 progress.update(
-                    step_task_id,
+                    step_task_id,  # type: ignore[arg-type]
                     description=f"{step} {ticker} {form_type}{form_label}{_fnum}...",
                 )
-                progress.advance(step_task_id)
+                progress.advance(step_task_id)  # type: ignore[arg-type]
 
         try:
             result = orchestrator.process_filing(
@@ -398,11 +398,11 @@ def _ingest_listed_form(
                 )
             failed += 1
             if filing_task_id is not None:
-                progress.advance(filing_task_id)
+                progress.advance(filing_task_id)  # type: ignore[arg-type]
             continue
 
         progress.update(
-            step_task_id,
+            step_task_id,  # type: ignore[arg-type]
             description=f"Storing {ticker} {form_type}{form_label}{filing_num}...",
         )
         try:
@@ -421,10 +421,10 @@ def _ingest_listed_form(
                 )
             failed += 1
             if filing_task_id is not None:
-                progress.advance(filing_task_id)
+                progress.advance(filing_task_id)  # type: ignore[arg-type]
             continue
 
-        progress.advance(step_task_id)
+        progress.advance(step_task_id)  # type: ignore[arg-type]
 
         stats = result.ingest_result
         if multi:
@@ -445,7 +445,7 @@ def _ingest_listed_form(
             )
         succeeded += 1
         if filing_task_id is not None:
-            progress.advance(filing_task_id)
+            progress.advance(filing_task_id)  # type: ignore[arg-type]
 
     return succeeded, skipped, failed
 

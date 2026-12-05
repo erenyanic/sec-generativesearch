@@ -392,7 +392,7 @@ class TaskQueueFullError(SECGenerativeSearchError):
     def __init__(self, active: int, maximum: int) -> None:
         super().__init__(
             f"Task queue is full ({active}/{maximum} active).",
-            details={"active": active, "maximum": maximum},
+            details={"active": active, "maximum": maximum},  # type: ignore[arg-type]
         )
 
 
@@ -402,7 +402,7 @@ class IngestActiveError(SECGenerativeSearchError):
     def __init__(self, active: int) -> None:
         super().__init__(
             "An ingest task is in progress; retry once it has finished.",
-            details={"active": active},
+            details={"active": active},  # type: ignore[arg-type]
         )
 
 

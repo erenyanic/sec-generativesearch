@@ -750,7 +750,7 @@ class EmbedderStamp:
                 "collection metadata is corrupt."
             )
         try:
-            dimension = int(raw_dimension)  # type: ignore[arg-type]
+            dimension = int(raw_dimension)  # type: ignore[call-overload]
         except (TypeError, ValueError) as cause:
             raise ValueError(
                 f"EmbedderStamp metadata has non-integer dimension "

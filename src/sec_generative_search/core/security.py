@@ -33,6 +33,7 @@ from __future__ import annotations
 import hmac
 import re
 from enum import Enum
+from typing import cast
 
 __all__ = [
     "DataTier",
@@ -152,8 +153,8 @@ def secure_compare(a: str | bytes | None, b: str | bytes | None) -> bool:
         return False
     if isinstance(a, str):
         # ``b`` has the same type at this point.
-        return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
-    return hmac.compare_digest(a, b)
+        return hmac.compare_digest(a.encode("utf-8"), cast("str", b).encode("utf-8"))
+    return hmac.compare_digest(a, cast("bytes", b))
 
 
 # ---------------------------------------------------------------------------

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 from sec_generative_search.config.settings import (
     ApiSettings,
@@ -255,7 +256,7 @@ class UserStore:
                 row = self._conn.execute(
                     f"SELECT COUNT(*) FROM {self._TABLE}"  # noqa: S608 — constant table
                 ).fetchone()
-            return row[0]
+            return cast("int", row[0])
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to count users",
@@ -373,7 +374,7 @@ class UserStore:
         try:
             with self._lock, self._conn:
                 cursor = self._conn.execute(sql, (user_id,))
-                removed = cursor.rowcount > 0
+                removed: bool = cursor.rowcount > 0
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to delete user",
@@ -521,7 +522,7 @@ class UserStore:
         try:
             with self._lock, self._conn:
                 cursor = self._conn.execute(sql, (user_id,))
-                cleared = cursor.rowcount > 0
+                cleared: bool = cursor.rowcount > 0
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to unlock user",
@@ -556,7 +557,7 @@ class UserStore:
         try:
             with self._lock, self._conn:
                 cursor = self._conn.execute(sql, (ciphertext_vault, vault_iv, user_id))
-                updated = cursor.rowcount > 0
+                updated: bool = cursor.rowcount > 0
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to update vault",
@@ -610,7 +611,7 @@ class UserStore:
                         user_id,
                     ),
                 )
-                updated = cursor.rowcount > 0
+                updated: bool = cursor.rowcount > 0
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to update password",
@@ -672,7 +673,7 @@ class UserStore:
         try:
             with self._lock, self._conn:
                 cursor = self._conn.execute(sql, (user_id, nonce))
-                consumed = cursor.rowcount > 0
+                consumed: bool = cursor.rowcount > 0
         except self._db_error as exc:
             raise DatabaseError(
                 "Failed to consume enrolment nonce",

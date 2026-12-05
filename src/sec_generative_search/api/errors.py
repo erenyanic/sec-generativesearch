@@ -217,7 +217,7 @@ def install_error_handlers(app: FastAPI) -> None:
     paths) flow through :func:`_http_exception_handler` so the response
     shape stays uniform regardless of which layer originated the error.
     """
-    app.add_exception_handler(HTTPException, _http_exception_handler)
-    app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
-    app.add_exception_handler(RequestValidationError, _validation_exception_handler)
+    app.add_exception_handler(HTTPException, _http_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RequestValidationError, _validation_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, _unhandled_exception_handler)

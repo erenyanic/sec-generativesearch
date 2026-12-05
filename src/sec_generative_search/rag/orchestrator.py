@@ -654,7 +654,7 @@ class RAGOrchestrator:
             return self._retrieval.retrieve(
                 plan.query_en,
                 context_token_budget=chunks_token_budget,
-                **tuning,
+                **tuning,  # type: ignore[arg-type]
                 **merged_filters,
             )
 
@@ -677,7 +677,7 @@ class RAGOrchestrator:
                 plan.query_en,
                 context_token_budget=per_ticker_budget,
                 query_embedding=query_vector,
-                **tuning,
+                **tuning,  # type: ignore[arg-type]
                 **per_filters,
             )
             for hit in results:

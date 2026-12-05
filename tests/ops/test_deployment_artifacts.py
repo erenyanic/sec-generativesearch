@@ -2409,56 +2409,76 @@ def test_deploy_workflow_derives_the_cache_epoch_from_the_clock(deploy_workflow:
 @pytest.mark.security
 def test_ci_workflow_carries_supply_chain_scan_gates(ci_workflow: str) -> None:
     # The three dependency/secret scan gates are load-bearing PR blockers; a
-    # silent removal would reopen the known-CVE / committed-secret surface.
+    # silent removal would reopen the known-CVE / committed-secret surface. Matched
+    # in the run steps' commands (WI-0.5), so a comment cannot stand in for a gate.
+    commands = [
+        line
+        for command in _workflow_run_commands(ci_workflow)
+        for line in command.splitlines()
+        if not line.strip().startswith("#")
+    ]
     for needle, gate in (
         ("pip_audit", "pip-audit (Python dependency CVE scan)"),
         ("detect-secrets-hook", "detect-secrets (committed-secret scan)"),
         ("audit:ci", "pnpm audit (frontend runtime-dependency CVE scan)"),
     ):
-        assert needle in ci_workflow, (
+        assert any(needle in line for line in commands), (
             f"ci.yml no longer runs the {gate} gate ({needle!r} missing) — the "
             "supply-chain scan gates are non-negotiable PR blockers"
         )
 
 
+# The jobs that install the project on the image lock's versions (WI-0.3, WI-0.5).
+_LOCKED_INSTALL_JOBS = ("test", "mypy", "embedder")
+
+
+def _job_install_lines(job: dict[str, Any]) -> list[str]:
+    return [
+        line.strip()
+        for step in job.get("steps", [])
+        for line in str(step.get("run", "")).splitlines()
+        if "pip install" in line
+    ]
+
+
 @pytest.mark.security
 @pytest.mark.decision("D46")
 def test_ci_workflow_torch_is_cpu_only(ci_workflow: str, dockerfile: str) -> None:
-    # CI has no GPU: the CUDA build belongs to the deployment images. CI installs the
-    # CPU build, from torch's own index, at the exact version the image pins.
-    assert "download.pytorch.org/whl/cu" not in ci_workflow, "ci.yml uses a CUDA torch index"
+    # CI has no GPU: the CUDA build belongs to the deployment images. Each job that
+    # needs torch installs the CPU build, from torch's own index, at the exact version
+    # the image pins. Parsed from the run steps, so a comment cannot trip or satisfy it.
     pinned = re.findall(r'pip install "(torch==[0-9.]+)"', dockerfile)
     assert len(pinned) == 1, "Dockerfile.api must pin torch by exact version, once"
-    installs = [
-        line.strip()
-        for command in _workflow_run_commands(ci_workflow)
-        for line in command.splitlines()
-        if "pip install" in line and "torch" in line
-    ]
-    assert installs == [
+    expected = (
         f'python -m pip install --no-deps "{pinned[0]}" '
         "--index-url https://download.pytorch.org/whl/cpu"
-    ]
+    )
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    by_job = {
+        name: [line for line in _job_install_lines(job) if "torch" in line]
+        for name, job in jobs.items()
+    }
+    assert {name: lines for name, lines in by_job.items() if lines} == {
+        name: [expected] for name in _LOCKED_INSTALL_JOBS
+    }
 
 
 @pytest.mark.security
 @pytest.mark.decision("D46")
 def test_ci_tests_run_on_the_image_lock(ci_workflow: str) -> None:
     jobs = yaml.safe_load(ci_workflow)["jobs"]
+    # Everything third-party is hash-checked and nothing resolves outside the locks, in
+    # every job that installs the project: the tests, mypy and the real embedder.
+    for name in _LOCKED_INSTALL_JOBS:
+        runs = [step["run"] for step in jobs[name]["steps"] if "run" in step]
+        installs = [line for line in _job_install_lines(jobs[name]) if "torch==" not in line]
+        assert installs == [
+            'python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"',
+            "python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt",
+            "python -m pip install --no-deps -e .",
+        ], name
+        assert any('tests/locked_env.py filter > "$IMAGE_LOCK"' in run for run in runs), name
     test_runs = [step["run"] for step in jobs["test"]["steps"] if "run" in step]
-    installs = [
-        line.strip()
-        for run in test_runs
-        for line in run.splitlines()
-        if "pip install" in line and "torch==" not in line
-    ]
-    # Everything third-party is hash-checked and nothing resolves outside the locks.
-    assert installs == [
-        'python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"',
-        "python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt",
-        "python -m pip install --no-deps -e .",
-    ]
-    assert any('tests/locked_env.py filter > "$IMAGE_LOCK"' in run for run in test_runs)
     check = test_runs.index("python tests/locked_env.py check")
     assert check < next(i for i, run in enumerate(test_runs) if run.startswith("pytest "))
     assert "python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt" in [
@@ -2553,6 +2573,7 @@ def test_ci_workflow_carries_core_quality_gates(ci_workflow: str) -> None:
         ("ruff check", "Ruff lint"),
         ("ruff format --check", "Ruff format check"),
         ("pytest", "pytest backend suite"),
+        ("mypy", "mypy type check"),
         ("pnpm test", "Vitest frontend suite (pnpm test)"),
         ("pnpm build", "Next.js production build (pnpm build)"),
     ):
@@ -2671,6 +2692,172 @@ def test_ci_workflow_runs_the_test_list_check_on_the_full_history(ci_workflow: s
 
 
 # ---------------------------------------------------------------------------
+# CI on PostgreSQL, the real embedder and mypy (D109, D55, D129, D115; WI-0.5)
+#
+#   - POSTGRESQL. A service on 18 and 19, each image by digest; the job connects
+#     over TCP and fails on a server of another major version. Step 1 runs the
+#     database tests against it.
+#   - REAL EMBEDDER. The product's own model, fetched at a pinned revision with
+#     the HF_TOKEN secret delivered as a file, kept out of every CI cache and
+#     artefact, loaded offline by the product's own loader. Skips only on a fork's
+#     pull request (GitHub passes no secrets there); a missing secret on any other
+#     run fails (tests/ops/test_ci_embedder.py).
+#   - MYPY. A blocking job; the configuration is locked by tests/ops/test_mypy.py.
+#   - NO HOSTED LLM. The only secret CI reads is the Hugging Face token.
+# ---------------------------------------------------------------------------
+
+_DIGEST_PINNED_IMAGE_RE = re.compile(r"^[\w.\-/]+:[\w.\-]+@sha256:[0-9a-f]{64}$")
+_MATRIX_EXPR_RE = re.compile(r"^\$\{\{\s*matrix\.(\w+)\s*\}\}$")
+_FORK_SKIP = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name == github.repository"
+)
+
+
+def _job_images(job: dict[str, Any]) -> list[str]:
+    """Every service and container image of *job*, matrix references resolved."""
+    raw: list[str] = [str(svc.get("image", "")) for svc in (job.get("services") or {}).values()]
+    container = job.get("container")
+    if container:
+        raw.append(str(container.get("image", "") if isinstance(container, dict) else container))
+    include = ((job.get("strategy") or {}).get("matrix") or {}).get("include") or []
+    images: list[str] = []
+    for image in raw:
+        match = _MATRIX_EXPR_RE.match(image)
+        if match:
+            images.extend(str(row[match.group(1)]) for row in include)
+        else:
+            images.append(image)
+    return images
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+@pytest.mark.parametrize("workflow", _WORKFLOW_FILES, ids=lambda path: path.name)
+def test_every_workflow_pins_service_and_container_images_by_digest(workflow: Path) -> None:
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8")).get("jobs", {})
+    for name, job in jobs.items():
+        for image in _job_images(job):
+            assert _DIGEST_PINNED_IMAGE_RE.match(image), (
+                f"{workflow.name} job {name!r} runs image {image!r} without a digest"
+            )
+
+
+@pytest.mark.decision("D109", "D055")
+def test_ci_runs_a_postgres_service_on_18_and_19(ci_workflow: str) -> None:
+    job = yaml.safe_load(ci_workflow)["jobs"]["postgres"]
+    include = job["strategy"]["matrix"]["include"]
+    assert job["strategy"].get("fail-fast") is False, "one major's failure must not hide the other"
+    assert sorted(row["postgres"] for row in include) == ["18", "19"]
+    for row in include:
+        assert re.match(rf"^postgres:{row['postgres']}\.\d+-[a-z]+@sha256:", row["image"]), row
+    assert job["services"]["postgres"]["image"] == "${{ matrix.image }}"
+    assert "pg_isready" in job["services"]["postgres"]["options"]
+    # The check connects over TCP with a password and compares the server's major
+    # version with the matrix entry, so a wrong image cannot pass.
+    (step,) = [s for s in job["steps"] if "run" in s]
+    assert step["env"]["PGHOST"] == "localhost" and "PGPASSWORD" in step["env"]
+    assert step["env"]["EXPECTED_MAJOR"] == "${{ matrix.postgres }}"
+    assert "SHOW server_version_num" in step["run"] and "$EXPECTED_MAJOR" in step["run"]
+    assert "if" not in step and "if" not in job
+    assert "POSTGRES_HOST_AUTH_METHOD" not in str(job["services"]), "no trust authentication"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D115")
+def test_ci_runs_mypy_as_a_blocking_job(ci_workflow: str) -> None:
+    job = yaml.safe_load(ci_workflow)["jobs"]["mypy"]
+    assert "if" not in job
+    (step,) = [s for s in job["steps"] if s.get("run") == "mypy"]
+    # Bare `mypy`: the files and the strict list come from pyproject.toml only.
+    assert "if" not in step and "continue-on-error" not in step
+
+
+@pytest.fixture(scope="module")
+def embedder_job(ci_workflow: str) -> dict[str, Any]:
+    return yaml.safe_load(ci_workflow)["jobs"]["embedder"]
+
+
+def _step(job: dict[str, Any], name: str) -> dict[str, Any]:
+    (step,) = [s for s in job["steps"] if s.get("name") == name]
+    return step
+
+
+@pytest.mark.security
+@pytest.mark.decision("D129")
+def test_ci_embedder_job_skips_only_on_a_forks_pull_request(
+    embedder_job: dict[str, Any],
+) -> None:
+    # The job-level condition is the one place it may skip; on every push it runs.
+    assert embedder_job["if"] == _FORK_SKIP
+    fetch = _step(embedder_job, "Fetch the pinned model")
+    assert fetch["id"] == "fetch" and "if" not in fetch
+    assert fetch["run"] == "python tests/ci_embedder.py fetch"
+    tests = _step(embedder_job, "Run the real-embedder tests")
+    # Only the fetch's own verdict (a fork without a token) may skip the tests.
+    assert tests["if"] == "steps.fetch.outputs.fetched == 'true'"
+    assert tests["run"] == "pytest tests/providers/test_local_real_model.py"
+    assert tests["env"]["SEC_GS_TEST_REAL_EMBEDDER"] == "1"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D129")
+def test_ci_embedder_token_is_a_file_for_the_download_only(
+    ci_workflow: str, embedder_job: dict[str, Any]
+) -> None:
+    write = _step(embedder_job, "Write the Hugging Face token to a file")
+    assert write["env"]["HF_TOKEN_SECRET"] == "${{ secrets.HF_TOKEN }}"
+    assert "umask 077" in write["run"]
+    token_file = write["env"]["HF_TOKEN_FILE"]
+    assert token_file.startswith("${{ runner.temp }}/")
+    fetch = _step(embedder_job, "Fetch the pinned model")
+    assert fetch["env"]["HF_TOKEN_FILE"] == token_file
+    # The secret is in exactly one step's environment; the tests run without a token.
+    assert re.findall(r"\$\{\{\s*secrets\.(\w+)", ci_workflow) == ["HF_TOKEN"], (
+        "CI reads one secret, the Hugging Face token; no hosted-LLM key (D129)"
+    )
+    tests = _step(embedder_job, "Run the real-embedder tests")
+    assert not {"HF_TOKEN", "HF_TOKEN_FILE", "HF_TOKEN_SECRET"} & set(tests["env"])
+
+
+@pytest.mark.security
+@pytest.mark.decision("D129")
+def test_ci_never_caches_or_uploads_the_model(
+    ci_workflow: str, embedder_job: dict[str, Any]
+) -> None:
+    # The weights are gated under the Gemma licence: a pull request can restore caches
+    # made on a branch, and an artefact is downloadable.
+    hf_home = _step(embedder_job, "Fetch the pinned model")["env"]["HF_HOME"]
+    assert hf_home.startswith("${{ runner.temp }}/")
+    tests = _step(embedder_job, "Run the real-embedder tests")
+    assert tests["env"]["HF_HOME"] == hf_home
+    assert tests["env"]["HF_HUB_OFFLINE"] == "1", "the tests load the fetched files only"
+    for step in embedder_job["steps"]:
+        uses = str(step.get("uses", ""))
+        assert not uses.startswith(("actions/cache", "actions/upload-artifact")), uses
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    for name, job in jobs.items():
+        for step in job.get("steps", []):
+            if str(step.get("uses", "")).startswith("actions/cache"):
+                path = str(step.get("with", {}).get("path", ""))
+                assert "hf" not in path.lower() and "huggingface" not in path.lower(), name
+
+
+@pytest.mark.decision("D129")
+def test_only_the_embedder_job_asks_for_the_real_model(ci_workflow: str) -> None:
+    # Elsewhere the real-model tests skip; in the embedder job a missing model fails.
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    asking = {
+        name
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "SEC_GS_TEST_REAL_EMBEDDER" in (step.get("env") or {})
+    }
+    assert asking == {"embedder"}
+    assert "SEC_GS_TEST_REAL_EMBEDDER" not in str(jobs["embedder"].get("env", {}))
+
+
+# ---------------------------------------------------------------------------
 # ChromaDB attack-surface lockers
 # ---------------------------------------------------------------------------
 #
@@ -2707,6 +2894,16 @@ _EXPECTED_PIP_AUDIT_IGNORES = frozenset(
 )
 
 _IGNORE_VULN_RE = re.compile(r"--ignore-vuln\s+(\S+)")
+
+
+def _ignored_vulns(command: str) -> set[str]:
+    """The ``--ignore-vuln`` tokens a run script passes, its shell comments skipped."""
+    return {
+        token
+        for line in command.splitlines()
+        if not line.strip().startswith("#")
+        for token in _IGNORE_VULN_RE.findall(line)
+    }
 
 
 def _dotted_name(node: ast.AST) -> str:
@@ -2876,7 +3073,13 @@ def test_ci_pip_audit_ignore_set_is_exactly_the_reviewed_cves(ci_workflow: str) 
     Appending one quietly is exactly the failure mode this pins shut —
     the same posture as the route-inventory allow-lists.
     """
-    found = set(_IGNORE_VULN_RE.findall(ci_workflow))
+    # Parsed from the run steps (WI-0.5): a comment naming a CVE neither adds a
+    # suppression nor stands in for one the audit dropped.
+    found = {
+        token
+        for command in _workflow_run_commands(ci_workflow)
+        for token in _ignored_vulns(command)
+    }
 
     unreviewed = found - _EXPECTED_PIP_AUDIT_IGNORES
     assert not unreviewed, (
@@ -2929,7 +3132,7 @@ def test_ci_workflow_audits_the_api_image_lock(ci_workflow: str) -> None:
     )
     (image,) = by_lock[_API_LOCK_IN_CONTEXT]
     (dev,) = by_lock["deploy/requirements-dev.txt"]
-    assert set(_IGNORE_VULN_RE.findall(image)) == _EXPECTED_PIP_AUDIT_IGNORES, (
+    assert _ignored_vulns(image) == _EXPECTED_PIP_AUDIT_IGNORES, (
         "the lock audit must carry exactly the reviewed chromadb ignore set"
     )
-    assert not _IGNORE_VULN_RE.findall(dev)
+    assert not _ignored_vulns(dev)

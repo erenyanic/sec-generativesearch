@@ -104,7 +104,7 @@ def demo_reset(
             status_code=409,
             error="ingest_in_progress",
             message="An ingest task is in progress; the demo was not reset.",
-            details=exc.details,
+            details=exc.details,  # type: ignore[arg-type]
             hint="Retry once the ingest finishes (configure a scheduler retry).",
         ) from exc
     except DatabaseError as exc:

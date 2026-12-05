@@ -123,7 +123,7 @@ def reindex(
         )
         raise typer.Exit(code=1) from None
 
-    resolved_model = model or provider_cls.default_model
+    resolved_model = model or provider_cls.default_model  # type: ignore[attr-defined]
 
     # Resolve the target dimension (O(1), no network).
     try:
