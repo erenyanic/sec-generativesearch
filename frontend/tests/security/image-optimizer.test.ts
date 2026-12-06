@@ -11,6 +11,10 @@
 //   3. The middleware matcher does not exclude `/_next/image`: with the
 //      optimizer off, that path renders the HTML not-found page, which must
 //      carry the CSP + security-header set like every other page.
+//   4. `next.config.ts` keeps sharp and its native libvips out of the
+//      standalone trace (SV-F1 residual): nothing loads them with the
+//      optimizer off. Verified on a standalone build (2026-12-06): only two
+//      dangling links named `sharp` remain, no package files.
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -69,5 +73,17 @@ describe("image optimizer stays disabled", () => {
     // hashed static asset is not.
     expect(matcherCovers("/dashboard")).toBe(true);
     expect(matcherCovers("/_next/static/chunks/app.js")).toBe(false);
+  });
+
+  it("[D46] next.config.ts keeps sharp and libvips out of the standalone trace", () => {
+    const excludes = nextConfig.outputFileTracingExcludes?.["*"] ?? [];
+    for (const pattern of [
+      "node_modules/sharp/**",
+      "node_modules/@img/**",
+      "node_modules/.pnpm/sharp@*/**",
+      "node_modules/.pnpm/@img+sharp-*/**",
+    ]) {
+      expect(excludes).toContain(pattern);
+    }
   });
 });

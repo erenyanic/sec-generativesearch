@@ -182,9 +182,15 @@ describe("ProviderSettingsPage", () => {
       screen.getAllByRole("button", { name: /validate/i })[0]!,
     );
 
-    await waitFor(() => {
-      expect(screen.getByText(/Validated/)).toBeInTheDocument();
-    });
+    // Save → validate → re-render takes ~250–330 ms alone and once took
+    // 1279 ms under the parallel run, past waitFor's 1 s default: give the
+    // chain an explicit budget instead of racing the default.
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Validated/)).toBeInTheDocument();
+      },
+      { timeout: 3000 },
+    );
     const validateCall = fetchMock.mock.calls.find((call) =>
       String((call as unknown[])[0]).endsWith("/providers/validate"),
     ) as unknown as [string, RequestInit] | undefined;

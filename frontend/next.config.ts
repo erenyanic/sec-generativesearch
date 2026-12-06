@@ -21,10 +21,19 @@ const config: NextConfig = {
   // path). `unoptimized` unregisters the route (404). Locked by
   // tests/security/image-optimizer.test.ts together with a no-`next/image` scan.
   images: { unoptimized: true },
-  experimental: {
-    // Trusted Types is enabled via the CSP header in middleware; this flag
-    // tells Next to opt its hydration sinks into a default policy at build.
-    // See src/app/layout.tsx for the client-side default policy installer.
+  // With the optimizer off nothing loads sharp, yet Next still traced it and
+  // its native libvips into `.next/standalone/` (SV-F1 residual). Keep the
+  // unreachable native code out of the runtime image. Locked by
+  // tests/security/image-optimizer.test.ts.
+  outputFileTracingExcludes: {
+    "*": [
+      "node_modules/sharp/**",
+      "node_modules/@img/**",
+      "node_modules/.pnpm/sharp@*/**",
+      "node_modules/.pnpm/@img+sharp-*/**",
+      "node_modules/.pnpm/node_modules/sharp/**",
+      "node_modules/.pnpm/node_modules/@img/**",
+    ],
   },
 };
 

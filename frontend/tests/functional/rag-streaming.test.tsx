@@ -154,6 +154,37 @@ describe("RagPage — streaming mechanics", () => {
     pending.release([finalFrame(partial)]);
   });
 
+  // Convention (AGENT.md, frontend): the streaming answer region is
+  // aria-live="polite" with aria-atomic="false", so a screen reader
+  // announces only the appended text, never the whole answer per delta.
+  // No decision covers it, so the test carries no decision marker.
+  it("the streaming answer sits in a polite, non-atomic live region", async () => {
+    const partial = "Apple discloses AI risk";
+    const pending = pendingStreamingResponse();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/admin/rag/plan") {
+        return planResponse();
+      }
+      if (url === "/api/admin/providers/") {
+        return emptyProvidersResponse();
+      }
+      return pending.response;
+    }) as unknown as typeof fetch;
+
+    render(<RagPage />);
+    const user = userEvent.setup();
+    await planThenGenerate(user);
+    pending.release([sseFrame("delta", { text: partial })]);
+
+    const text = await screen.findByText(partial);
+    const region = text.closest('[aria-live="polite"]');
+    expect(region).not.toBeNull();
+    expect(region?.getAttribute("aria-atomic")).toBe("false");
+
+    pending.release([finalFrame(partial)]);
+  });
+
   it("renders the refusal notice when the orchestrator refuses (final.refused)", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();

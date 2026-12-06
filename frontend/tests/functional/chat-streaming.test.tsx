@@ -100,4 +100,42 @@ describe("ChatPage — streaming mechanics", () => {
       expect(screen.getAllByText(partial).length).toBeGreaterThan(0);
     });
   });
+
+  // Convention (AGENT.md, frontend): the streaming answer region is
+  // aria-live="polite" with aria-atomic="false", so a screen reader
+  // announces only the appended text, never the whole answer per delta.
+  // No decision covers it, so the test carries no decision marker.
+  it("the streaming answer sits in a polite, non-atomic live region", async () => {
+    const partial = "Apple discloses AI risk";
+    const pending = pendingStreamingResponse();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/admin/rag/plan") {
+        return new Response(
+          JSON.stringify({ plan: SAMPLE_PLAN, provider: "openai", model: "gpt-test" }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/admin/providers/") {
+        return emptyProvidersResponse();
+      }
+      return pending.response;
+    }) as unknown as typeof fetch;
+
+    render(<ChatPage />);
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/your message/i), "tell me about AAPL");
+    await user.click(screen.getByRole("button", { name: /^Send$/i }));
+    pending.release([sseFrame("delta", { text: partial })]);
+
+    const text = await screen.findByText(partial);
+    const region = text.closest('[aria-live="polite"]');
+    expect(region).not.toBeNull();
+    expect(region?.getAttribute("aria-atomic")).toBe("false");
+
+    pending.release([finalFrame(partial)]);
+    await waitFor(() => {
+      expect(screen.getAllByText(partial).length).toBeGreaterThan(0);
+    });
+  });
 });

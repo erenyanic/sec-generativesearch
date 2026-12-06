@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import type { JSX, ReactNode } from "react";
-import Script from "next/script";
 
 import "./globals.css";
 
@@ -15,42 +14,23 @@ export const metadata: Metadata = {
   },
 };
 
-// Inlined as a non-blocking script with the per-request nonce.
-//
-// Trusted Types default policy — installs BEFORE any hydration sink so
-// React / Next.js DOM writes go through a sanctioned policy instead of
-// being rejected outright. The policy is the minimum that satisfies Next's
-// hydration; we deliberately do NOT add a `createScriptURL` escape hatch
-// because the SPA never loads cross-origin scripts.
-const TRUSTED_TYPES_POLICY_SCRIPT = `
-if (window.trustedTypes && window.trustedTypes.createPolicy && !window.trustedTypes.defaultPolicy) {
-  window.trustedTypes.createPolicy('default', {
-    createHTML: (s) => s,
-    createScript: (s) => s,
-    createScriptURL: (s) => s,
-  });
-}
-`.trim();
+// No Trusted Types `default` policy (SV-F8). The CSP keeps
+// `require-trusted-types-for 'script'` (src/lib/security-headers.ts), so a
+// string reaching a DOM sink is refused outright. A pass-through default
+// policy would turn that enforcement into a no-op; nothing here needs one.
+// Locked by tests/security/trusted-types.test.ts.
 
 export default async function RootLayout({
   children,
 }: {
   children: ReactNode;
 }): Promise<JSX.Element> {
-  const headerList = await headers();
-  const nonce = headerList.get("x-nonce") ?? undefined;
+  // Reading the request headers keeps every page dynamically rendered, so
+  // Next stamps the per-request CSP nonce (middleware.ts) on its own scripts.
+  await headers();
 
   return (
     <html lang="en">
-      <head>
-        <Script
-          id="trusted-types-default-policy"
-          strategy="beforeInteractive"
-          nonce={nonce}
-        >
-          {TRUSTED_TYPES_POLICY_SCRIPT}
-        </Script>
-      </head>
       <body className="min-h-screen bg-slate-50 text-slate-900 antialiased">
         {children}
       </body>

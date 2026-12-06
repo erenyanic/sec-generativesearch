@@ -14,12 +14,10 @@
 //     leak server-internal paths). We surface a generic operator-facing
 //     message and a Reset affordance instead.
 //
-// Why a route-group boundary (not root): the root `app/layout.tsx`
-// installs the Trusted Types policy via a nonced inline script — if
-// the boundary lived there, the policy would re-install on every
-// crash-recover cycle, which is unnecessary and complicates the CSP
-// invariant tests. Scoping the boundary to `(app)` keeps the
-// authenticated tree resilient without touching the root layout.
+// Why a route-group boundary (not root): the fallback renders inside the
+// `(app)` chrome, so navigation stays reachable after a crash, and the
+// root `app/layout.tsx` stays untouched. Scoping the boundary to `(app)`
+// keeps the authenticated tree resilient on its own.
 
 import type { JSX } from "react";
 

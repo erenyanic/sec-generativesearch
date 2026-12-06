@@ -130,8 +130,8 @@ reason = "No external assets; convention."
 
 [files."frontend/tests/security/image-optimizer.test.ts"]
 class = "keep"
-decisions = []
-reason = "No next/image optimizer; convention."
+decisions = ["D046"]
+reason = "No next/image optimizer, and sharp kept out of the standalone trace; convention, D46."
 
 [files."frontend/tests/security/login-gate.test.tsx"]
 class = "rewrite"
@@ -159,6 +159,11 @@ reason = "Model picker tiers and hints; reworded at step 6a."
 class = "keep"
 decisions = []
 reason = "No next/og; convention."
+
+[files."frontend/tests/security/not-found.test.tsx"]
+class = "keep"
+decisions = ["D123"]
+reason = "The not-found page renders without inline styles, under the page CSP (WI-0.6)."
 
 [files."frontend/tests/security/pages.test.tsx"]
 class = "rewrite"
@@ -194,6 +199,11 @@ class = "rewrite"
 step = "2"
 decisions = ["D008"]
 reason = "Browser storage ban; the one browser-database exception at WI-2.6."
+
+[files."frontend/tests/security/trusted-types.test.ts"]
+class = "keep"
+decisions = ["D123"]
+reason = "No Trusted Types default policy; pages stay dynamic for the nonce (SV-F8, WI-0.6)."
 
 [files."frontend/tests/security/user-vault.test.ts"]
 class = "rewrite"
