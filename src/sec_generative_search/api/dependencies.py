@@ -173,7 +173,7 @@ def client_ip(connection: HTTPConnection) -> str:
     address (older test clients, certain proxies); ``"unknown"`` keeps the
     audit-line shape stable.  It is ``scope["client"]`` — the value
     uvicorn's ``ProxyHeadersMiddleware`` sets from a *trusted*
-    ``X-Forwarded-For`` only (DEPLOYMENT §4.20.1), the same key the rate
+    ``X-Forwarded-For`` only (D42), the same key the rate
     limiter uses.
     """
     return connection.client.host if connection.client else "unknown"

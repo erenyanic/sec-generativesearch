@@ -1,4 +1,4 @@
-// Filings page pagination (functional, OPTIMIZATIONS.md F17).
+// Filings page pagination (functional, F17).
 //
 // The backend returns the whole `DB_MAX_FILINGS`-bounded registry when
 // `limit` is omitted (10 000 rows in B/C), so the page must always ask

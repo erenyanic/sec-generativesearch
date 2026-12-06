@@ -185,7 +185,7 @@ def build_embedder(
         # Hosted adapters never receive them (the settings validator rejects
         # them for a hosted provider). ``idle_timeout_minutes`` is safe to
         # honour because an unload now refuses while an encode is in flight
-        # (OPTIMIZATIONS.md F15).
+        # (F15).
         return provider_cls(
             api_key,
             model=settings.model_name,

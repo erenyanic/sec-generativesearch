@@ -363,7 +363,7 @@ def _wait_for_state(
     in ``finally``, dropping the EDGAR resolver and idle-unload — so a test
     asserting on any of those right after the state flips races the worker.
     Serially that window is microseconds; under ``pytest -n auto`` CPU
-    contention it failed ~1 run in 10 (OPTIMIZATIONS.md F31).
+    contention it failed ~1 run in 10 (F31).
     """
     targets = target if isinstance(target, set) else {target}
     deadline = time.monotonic() + timeout

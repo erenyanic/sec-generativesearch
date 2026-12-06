@@ -419,7 +419,7 @@ def test_tiktoken_prefetch_covers_exactly_the_encodings_the_code_reaches() -> No
     # scan can see it. ``encoding_for_model`` maps a *model slug* to an
     # encoding at runtime — the per-adapter ``count_tokens`` did that for
     # every catalogued slug (reaching o200k_base) and was removed as dead
-    # code (OPTIMIZATIONS F34). Reintroducing it means walking the catalogue
+    # code (F34). Reintroducing it means walking the catalogue
     # here again and extending the prefetch.
     src = _REPO_ROOT / "src" / "sec_generative_search"
     reached: set[str] = set()
@@ -1187,7 +1187,7 @@ def _api_forwarded_allow_ips(compose: dict[str, Any]) -> str:
     assert value, (
         "api must set FORWARDED_ALLOW_IPS. Unset, uvicorn falls back to 127.0.0.1 "
         "and every client collapses onto nginx's address — safe, but per-IP rate "
-        "limiting stops discriminating between tenants (DEPLOYMENT.md 4.20.1)"
+        "limiting stops discriminating between tenants (D42)"
     )
     return str(value).strip()
 
@@ -1331,7 +1331,7 @@ def test_compose_api_persists_data_on_a_volume(compose: dict[str, Any]) -> None:
             targets.append(vol.get("target"))
     assert "/app/data" in targets, (
         "api must mount a durable volume at /app/data — task_history is the only "
-        "crash-durable ingest record (§4.7.quinquies)"
+        "crash-durable ingest record (until D16's queue)"
     )
 
 
@@ -1439,7 +1439,7 @@ def test_nginx_websocket_upgrade_to_api(nginx_conf: str) -> None:
 
 @pytest.mark.security
 def test_nginx_refuses_the_next_image_optimizer(nginx_conf: str) -> None:
-    # SECURITY VULNERABILITIES F1: the SPA has no image optimizer
+    # SV-F1: the SPA has no image optimizer
     # (next.config.ts `images.unoptimized`, Vitest-locked). The edge refuses
     # /_next/image as well, so the unauthenticated sharp -> libvips / libheif
     # decode path stays unreachable through nginx even if Next registers it again.
@@ -1557,7 +1557,7 @@ def test_cloud_api_is_single_instance(cloud_api: dict[str, Any]) -> None:
 @pytest.mark.security
 def test_cloud_api_never_scales_to_zero(cloud_api: dict[str, Any]) -> None:
     # Scale-to-zero or CPU-throttling between requests kills the daemon-thread
-    # ingest workers mid-flight (DEPLOYMENT §4.7.quinquies).
+    # ingest workers mid-flight (retired at WI-1.7: D49, D116).
     ann = _template_annotations(cloud_api)
     min_scale = ann.get("autoscaling.knative.dev/minScale")
     assert min_scale is not None and int(min_scale) >= 1, (
@@ -1630,7 +1630,7 @@ def test_cloud_api_persists_data_via_gcsfuse(cloud_api: dict[str, Any]) -> None:
     mounts = {m.get("mountPath") for m in (container.get("volumeMounts") or [])}
     assert "/app/data" in mounts, (
         "api must mount a durable volume at /app/data — task_history is the only "
-        "crash-durable ingest record (§4.7.quinquies)"
+        "crash-durable ingest record (until D16's queue)"
     )
     volumes = cloud_api["spec"]["template"]["spec"].get("volumes") or []
     drivers = {v.get("csi", {}).get("driver") for v in volumes}

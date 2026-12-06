@@ -1,4 +1,4 @@
-// Chat page render cost while a turn streams (functional, OPTIMIZATIONS.md F30).
+// Chat page render cost while a turn streams (functional, F30).
 //
 // Every batched `STREAM_DELTA` flush re-renders the page. Pins:
 //

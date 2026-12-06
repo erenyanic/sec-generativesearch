@@ -2,12 +2,12 @@
 
 ``cli/rag.py`` wrote the ladder out four times (query understanding,
 generation, the chat REPL's plan step and its streaming classifier) and
-``cli/provider.py`` twice (OPTIMIZATIONS F32) — a security-relevant table
+``cli/provider.py`` twice (F32) — a security-relevant table
 (it decides whether the operator is told to rotate a key) kept in lockstep
 by hand.  It now lives here once.
 
 It deliberately **mirrors, never imports**, the API's
-``api.routes.rag._PROVIDER_ERROR_LADDER`` (AGENT.md §CLI): the operator
+``api.routes.rag._PROVIDER_ERROR_LADDER`` (D73): the operator
 sees the same label, wording and hint as an API client for the same
 failure, while the CLI and API layers stay decoupled.  Ordering is
 load-bearing — subclasses before the :class:`ProviderError` base, and

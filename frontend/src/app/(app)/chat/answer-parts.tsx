@@ -4,7 +4,7 @@
 // A sibling module (like `./reducer.ts`) rather than local functions in
 // `page.tsx`: a Next page file may only export its route surface, and this
 // boundary lets tests observe how often a committed turn's answer
-// re-renders while a later turn streams (OPTIMIZATIONS.md F30).
+// re-renders while a later turn streams (F30).
 
 import { useMemo, type JSX } from "react";
 

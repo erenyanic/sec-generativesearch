@@ -23,7 +23,7 @@ def _restore_settings_singleton() -> Iterator[None]:
     ``DB_MAX_FILINGS=1`` from ``tests/api/test_task_manager.py`` — into the
     next test.  Serially the alphabetical file order hid it; under
     ``pytest -n auto`` a worker ran ``tests/database`` straight after and
-    failed (OPTIMIZATIONS.md F31).  Restoring the pre-test object instead
+    failed (F31).  Restoring the pre-test object instead
     of rebuilding costs nothing per test.
     """
     from sec_generative_search.config import settings as settings_module

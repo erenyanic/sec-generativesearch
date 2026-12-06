@@ -617,7 +617,7 @@ class TestUserTierDisabled:
 class TestEdgarIdentityLockstep:
     """The user-tier router must clear EDGAR identity with the session.
 
-    Documented invariant (AGENT.md §API, DEPLOYMENT.md §4.4): *session
+    Documented invariant (D2, D18): *session
     rotation and logout MUST clear EDGAR identity in lockstep with
     credentials*.  ``api/routes/session.py`` honoured this on both its
     seams; the parallel user-tier router in ``api/routes/auth.py`` did

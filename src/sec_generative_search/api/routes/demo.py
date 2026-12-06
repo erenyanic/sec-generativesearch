@@ -1,6 +1,6 @@
 """``POST /api/admin/demo-reset`` — the scheduled demo-corpus reset, in-process.
 
-Why this route exists (OPTIMIZATIONS F27): the public demo (Scenario C) keeps
+Why this route exists (F27): the public demo (Scenario C) keeps
 SQLite + ChromaDB on a Cloud Storage FUSE volume, which "does not provide
 concurrency control for multiple writes (file locking) to the same file".
 The nightly reset used to be a Cloud Run *Job* running ``sec-rag manage

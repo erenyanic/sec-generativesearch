@@ -715,7 +715,7 @@ class TestForwardedForRateLimitKeying:
     The pair below is a differential test: identical traffic, the only
     variable being the trusted-proxy set. It also acts as an upgrade
     tripwire — if a future uvicorn changes its XFF selection semantics,
-    the deployment posture in DEPLOYMENT.md §4.20.1 needs re-review and
+    the trusted-proxy posture (D42) needs re-review and
     these go red.
     """
 

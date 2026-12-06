@@ -6,7 +6,7 @@
 // `form_type` query). Destructive tier: `DELETE /api/filings/{accession}`
 // (admin-gated; needs the admin key the operator submitted at login).
 //
-// Paginated (OPTIMIZATIONS.md F17): the backend returns the whole
+// Paginated (F17): the backend returns the whole
 // `DB_MAX_FILINGS`-bounded registry when `limit` is omitted (10 000 rows
 // in B/C), so this page always sends `limit` + `offset`. The server
 // resolves sort + page in SQL with a stable tie-breaker, so pages never

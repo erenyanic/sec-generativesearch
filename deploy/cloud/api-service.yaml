@@ -19,7 +19,7 @@
 #     in-process TaskManager mints ingest task IDs in-process and runs the
 #     workers as daemon threads. A second instance orphans task IDs (task-404s);
 #     scale-to-zero or CPU-throttling between requests kills in-flight workers
-#     (DEPLOYMENT §4.7.quinquies).
+#     (retired at WI-1.7: D49, D116).
 #   - NO BAKED SECRET. Every secret-bearing knob arrives from Secret Manager via
 #     `valueFrom.secretKeyRef` — never an inline `value:`. The cleartext never
 #     lands in the manifest, the image, or `git`.

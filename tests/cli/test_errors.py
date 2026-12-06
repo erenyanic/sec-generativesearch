@@ -1,5 +1,5 @@
 """Tests for the CLI's shared helpers — :mod:`sec_generative_search.cli._errors`
-and :mod:`sec_generative_search.cli._common` (OPTIMIZATIONS F32).
+and :mod:`sec_generative_search.cli._common` (F32).
 
 The provider ladder decides whether an operator is told to rotate a key, so
 it is security-relevant: it used to be written out six times across

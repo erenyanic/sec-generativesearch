@@ -1,4 +1,4 @@
-// Image-optimizer lock (SECURITY VULNERABILITIES F1).
+// Image-optimizer lock (SV-F1).
 //
 // The SPA renders no `next/image`, so Next's `/_next/image` optimizer has
 // no caller. Left enabled it is a live, unauthenticated route that fetches

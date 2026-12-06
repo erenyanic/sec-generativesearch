@@ -503,7 +503,7 @@ class LLMSettings(BaseSettings):
     ``ProviderSettings``; this class covers model behaviour.  The sampling
     temperature is not a setting: ``GenerationRequest.temperature`` (0.1)
     is the single source (an ``LLM_TEMPERATURE`` field existed but nothing
-    read it — OPTIMIZATIONS.md F35).
+    read it — F35).
     """
 
     default_provider: str = "openai"  # provider key registered in ProviderRegistry

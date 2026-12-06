@@ -1,4 +1,4 @@
-"""Tests for ``POST /api/admin/demo-reset`` (OPTIMIZATIONS F27).
+"""Tests for ``POST /api/admin/demo-reset`` (F27).
 
 The scheduled demo-corpus reset moved from a second process (a Cloud Run
 Job running ``sec-rag manage clear -y`` on the shared Cloud Storage FUSE

@@ -1,9 +1,9 @@
-// `next/og` lock (SECURITY VULNERABILITIES F7).
+// `next/og` lock (SV-F7).
 //
 // GHSA-vcvr-r3jv-pc5j (Critical, `next >=16.2.0 <16.3.6`) is a remote code
 // execution in the Node.js `ImageResponse` from `next/og` when attacker-
 // controlled values reach the rendered SVG. The fix is the `next` bump, but
-// the SPA never generates images, so — like the image optimizer (F1) — the
+// the SPA never generates images, so — like the image optimizer (SV-F1) — the
 // render surface should stay unused rather than merely patched. Two checks:
 //   1. No module under `src/` (or `middleware.ts`) imports `next/og` or its
 //      upstream `@vercel/og`.

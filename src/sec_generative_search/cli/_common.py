@@ -1,6 +1,6 @@
 """Helpers shared by the ``sec-rag`` sub-command modules.
 
-One copy each (OPTIMIZATIONS F32) of what every sub-command module used to
+One copy each (F32) of what every sub-command module used to
 carry: the operator error renderer (ten copies in two variants), the
 ``YYYY-MM-DD`` flag validator (four) and the embedder-stamp resolution
 (eight, some with a stale hint).

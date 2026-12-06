@@ -531,7 +531,7 @@ export default function ChatPage(): JSX.Element {
 // keeps every earlier object) and its index only changes on Clear, so while
 // a later turn streams — one page render per animation frame — committed
 // cards skip reconciliation instead of costing O(turns) per frame
-// (OPTIMIZATIONS.md F30).
+// (F30).
 const TurnCard = memo(function TurnCard({
   turn,
   index,

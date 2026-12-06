@@ -203,10 +203,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # UserStore is gated on SQLCipher (the table holds ``auth_hash`` +
     # the ciphertext vault; plaintext is unacceptable) and on the
-    # pepper-required-when-non-empty contract. Construction refuses
-    # loudly when either invariant is violated; we surface the refusal
-    # at startup so an operator who rotates the pepper without
-    # realising loses the API process, not their users' next login.
+    # pepper-required-when-non-empty contract. When construction refuses
+    # (for example, users are enrolled but the pepper is unset), startup
+    # logs the error and the API keeps running with the user tier off:
+    # every user-tier route then answers 503 ``user_tier_disabled``.
     user_store: UserStore | None = None
     if registry.encrypted:
         try:

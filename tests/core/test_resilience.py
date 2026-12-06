@@ -565,7 +565,7 @@ class TestRetryJitter:
         assert all(0.0 <= d <= 4.0 for d in draws)
 
     def test_callers_failing_together_do_not_retry_together(self) -> None:
-        """§5 plan: 100 callers hitting one 429 storm get spread delays."""
+        """F16 validation: 100 callers hitting one 429 storm get spread delays."""
         sleeps: list[float] = []
 
         def fn() -> str:

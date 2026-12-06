@@ -1,4 +1,4 @@
-// Middleware-matcher lock (SECURITY VULNERABILITIES F6).
+// Middleware-matcher lock (SV-F6).
 //
 // The middleware is the only place the CSP nonce and the static security-
 // header set are written. Any path it skips that Next does not serve as a
