@@ -328,6 +328,11 @@ jobs:
       - name: Audit the locked test and lint tools
         run: python -m pip_audit -r deploy/requirements-dev.txt --disable-pip
 
+      - name: Audit the image's locked build backends
+        # hatchling (the wheel's backend) and setuptools (pysqlcipher3's, until
+        # WI-1.5), installed by hash so the image builds without isolation (D46).
+        run: python -m pip_audit -r deploy/requirements-build.txt -r deploy/requirements-sdist.txt --disable-pip
+
   secret-scan:
     # Scan the working tree for accidentally-committed
     # credentials.  Uses ``detect-secrets`` (pure Python, installed from

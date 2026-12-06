@@ -50,3 +50,7 @@ jobs:
             --ignore-vuln CVE-2026-45830 \
             --ignore-vuln CVE-2026-45831 \
             --ignore-vuln CVE-2026-45833
+
+      - name: Audit the image's locked build backends
+        # Same command as the ci.yml step: hatchling and setuptools, by hash (D46).
+        run: python -m pip_audit -r deploy/requirements-build.txt -r deploy/requirements-sdist.txt --disable-pip

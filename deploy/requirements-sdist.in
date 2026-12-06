@@ -1,0 +1,5 @@
+# The build backend of the image lock's one source-only package, pysqlcipher3,
+# for Dockerfile.api's builder stage, which installs the lock with
+# --no-build-isolation so pip fetches nothing unhashed (D46). Held to the image
+# lock's own pin. Deleted with pysqlcipher3 at WI-1.5.
+setuptools

@@ -57,6 +57,8 @@ jobs:
           path: |
             deploy/requirements.txt
             deploy/requirements-dev.txt
+            deploy/requirements-build.txt
+            deploy/requirements-sdist.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -83,14 +85,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet -- deploy/requirements.txt deploy/requirements-dev.txt; then
+          if git diff --quiet -- deploy/requirements.txt deploy/requirements-dev.txt deploy/requirements-build.txt deploy/requirements-sdist.txt; then
             echo "The locks are current."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --quiet -m "chore(deps): refresh the hash-pinned locks" \
-            -- deploy/requirements.txt deploy/requirements-dev.txt
+            -- deploy/requirements.txt deploy/requirements-dev.txt deploy/requirements-build.txt deploy/requirements-sdist.txt
           git push --force origin HEAD:refs/heads/bot/lock-refresh
           if [ "$(gh pr list --head bot/lock-refresh --base development --state open --json number --jq length)" = "0" ]; then
             gh pr create --base development --head bot/lock-refresh \

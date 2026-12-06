@@ -68,6 +68,17 @@ RUN apt-get update \
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}"
 
+# pip itself is the base image's, pinned by the digest above: never upgraded
+# from an index. The lock below holds one source-only package (pysqlcipher3,
+# until WI-1.5), and pip's build isolation would fetch its build backend
+# unhashed. Instead setuptools comes first from its own hash-pinned lock, held
+# to the image lock's pin, and the lock installs with --no-build-isolation.
+# It goes before torch, which depends on setuptools and would otherwise bring
+# it unhashed from its own index.
+COPY deploy/requirements-sdist.txt /tmp/requirements-sdist.txt
+RUN pip install --require-hashes --no-deps -r /tmp/requirements-sdist.txt \
+    && rm /tmp/requirements-sdist.txt
+
 # Torch wheel index. Default = CUDA 12.6 (see the header); override with
 # --build-arg for a CPU-only image. torch is the ONE dependency outside the
 # hash-pinned lock below: its wheel index is a build-arg, so no single set of
@@ -77,18 +88,17 @@ ENV PATH="/opt/venv/bin:${PATH}"
 # and equals ci.yml's: 2.14.1 is the newest release on both the CUDA 12.6 and the
 # CPU index (the CPU index goes further, cu126 does not).
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126
-RUN pip install --upgrade pip \
-    && pip install "torch==2.14.1" --index-url "${TORCH_INDEX_URL}"
+RUN pip install "torch==2.14.1" --index-url "${TORCH_INDEX_URL}"
 
-# Every other third-party package comes from the compiled lock (F26), and the
-# lock is the ONLY file this stage takes from the build context — so a source
+# Every other third-party package comes from the compiled lock (F26). The
+# locks are the ONLY files this stage takes from the build context — so a source
 # edit can never bust this layer. --require-hashes: every downloaded artefact
 # must match a sha256 recorded in the lock. --no-deps: install exactly the
 # pinned set and resolve nothing outside it. pip check then fails the build if
 # the lock and the index-resolved torch disagree. Regenerate the lock with
 # deploy/compile-locks.sh whenever pyproject.toml's dependencies change.
 COPY deploy/requirements.txt /tmp/requirements.txt
-RUN pip install --require-hashes --no-deps -r /tmp/requirements.txt \
+RUN pip install --require-hashes --no-deps --no-build-isolation -r /tmp/requirements.txt \
     && pip check \
     && rm /tmp/requirements.txt
 
@@ -124,9 +134,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_ROOT_USER_ACTION=ignore
 
 WORKDIR /build
+# The wheel's build backend (hatchling) from its hash-pinned lock, then the
+# wheel built with --no-build-isolation, so pip fetches nothing unhashed. The
+# stage is discarded: only /wheels reaches the runtime.
+COPY deploy/requirements-build.txt /tmp/requirements-build.txt
+RUN pip install --require-hashes --no-deps -r /tmp/requirements-build.txt \
+    && rm /tmp/requirements-build.txt
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip wheel --no-deps --wheel-dir /wheels .
+RUN pip wheel --no-deps --no-build-isolation --wheel-dir /wheels .
 
 # --------------------------------------------------------------------------
 # Runtime stage

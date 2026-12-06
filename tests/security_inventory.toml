@@ -775,6 +775,7 @@ python = [
     "tests/ops/test_deployment_artifacts.py::test_api_image_installs_third_party_code_only_from_the_hashed_lock",
     "tests/ops/test_deployment_artifacts.py::test_api_lock_is_fully_pinned_hashed_and_pypi_only",
     "tests/ops/test_deployment_artifacts.py::test_api_lock_satisfies_every_dependency_the_image_declares",
+    "tests/ops/test_deployment_artifacts.py::test_build_backend_locks_are_hashed_and_agree_with_the_image_lock",
     "tests/ops/test_deployment_artifacts.py::test_chromadb_usage_stays_embedded_only",
     "tests/ops/test_deployment_artifacts.py::test_ci_embedder_job_skips_only_on_a_forks_pull_request",
     "tests/ops/test_deployment_artifacts.py::test_ci_embedder_token_is_a_file_for_the_download_only",

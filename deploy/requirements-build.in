@@ -1,0 +1,4 @@
+# The application wheel's build backend (pyproject.toml [build-system]), for
+# Dockerfile.api's project stage, which builds the wheel with
+# --no-build-isolation so pip fetches nothing unhashed (D46).
+hatchling
