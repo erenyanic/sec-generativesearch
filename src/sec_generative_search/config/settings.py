@@ -12,17 +12,24 @@ Environment variable mapping (examples):
     RAG_CONTEXT_TOKEN_BUDGET -> settings.rag.context_token_budget
     DB_ENCRYPTION_KEY       -> settings.database.encryption_key
     API_KEY                 -> settings.api.key
+
+Defaults, environment prefixes, bounds and cross-checks come from the
+settings catalogue (:mod:`config.settings_catalogue`, D108).  Each model's
+last validator, ``_validate_from_catalogue``, validates it from there; the
+validators left here resolve values (secret files, profile defaults, empty
+strings) or check form (paths, URLs, the CORS wildcard).
 """
 
-from ipaddress import ip_address
+import os
 from pathlib import Path
-from typing import cast
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from sec_generative_search.config import settings_catalogue as cat
+from sec_generative_search.config.settings_catalogue import provider_key, validate_section
 from sec_generative_search.core.types import DeploymentProfile
 
 # Load .env into os.environ BEFORE nested BaseSettings classes are
@@ -46,106 +53,54 @@ class EdgarSettings(BaseSettings):
     ``EDGAR_RATE_LIMIT_PER_SEC`` env var that edgartools reads directly).
     """
 
-    identity_name: str | None = None
-    identity_email: str | None = None
+    identity_name: str | None = cat.EDGAR_IDENTITY_NAME.default
+    identity_email: str | None = cat.EDGAR_IDENTITY_EMAIL.default
 
-    model_config = SettingsConfigDict(env_prefix="EDGAR_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["edgar"], hide_input_in_errors=True
+    )
+
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "EdgarSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("edgar", self)
+        return self
 
 
 class EmbeddingSettings(BaseSettings):
     """Embedding model configuration.
 
-    ``provider`` selects the embedding backend and is validated against
-    :class:`~sec_generative_search.providers.registry.ProviderRegistry` so
-    typos surface at settings load rather than at first embed call.  The
+    ``provider`` selects the embedding backend; the catalogue checks it
+    against :class:`~sec_generative_search.providers.registry.ProviderRegistry`
+    so typos surface at settings load rather than at first embed call.  The
     local-only knobs (``device``, ``batch_size``, ``idle_timeout_minutes``,
-    ``warm_on_boot``) have no meaning for hosted providers; a
-    ``model_validator`` rejects non-default values whenever
-    ``provider != "local"``.
+    ``warm_on_boot``) have no meaning for hosted providers; the catalogue's
+    ``embedding-local-only-knobs`` cross-check refuses non-default values
+    whenever ``provider != "local"``.
 
     Credentials never live here — :mod:`sec_generative_search.providers.factory`
     resolves them at construction time via an injected ``api_key_resolver``.
     """
 
-    provider: str = "local"
-    model_name: str = "google/embeddinggemma-300m"
-    device: str = "auto"  # "cuda", "cpu", or "auto"
-    batch_size: int = 32
-    idle_timeout_minutes: int = 0  # 0 = disabled; auto-unload model after idle
+    provider: str = cat.EMBEDDING_PROVIDER.default
+    model_name: str = cat.EMBEDDING_MODEL_NAME.default
+    device: str = cat.EMBEDDING_DEVICE.default  # "cuda", "cpu", or "auto"
+    batch_size: int = cat.EMBEDDING_BATCH_SIZE.default
+    # 0 = disabled; auto-unload model after idle
+    idle_timeout_minutes: int = cat.EMBEDDING_IDLE_TIMEOUT_MINUTES.default
     # Load the local model inside the API lifespan, before the server binds,
     # so a cold download happens before the startup probe passes rather than
     # inside the first user request.  Fail-fast on error.  Local-only.
-    warm_on_boot: bool = False
+    warm_on_boot: bool = cat.EMBEDDING_WARM_ON_BOOT.default
 
-    model_config = SettingsConfigDict(env_prefix="EMBEDDING_", hide_input_in_errors=True)
-
-    @field_validator("provider")
-    @classmethod
-    def _validate_provider(cls, value: str) -> str:
-        """Reject names not registered on the embedding surface.
-
-        ``include_unavailable=True`` accepts providers whose optional
-        extras are not installed (e.g. ``"local"`` without
-        ``[local-embeddings]``) — settings load must not depend on the
-        extras being present.  The factory raises a clear install-hint
-        error at construction time if the extra is still missing when an
-        embedder is actually built.
-
-        The import is deferred to keep ``config`` free of a top-level
-        dependency on ``providers`` — loading every adapter at settings
-        import would be wasteful and couples two otherwise-independent
-        layers.
-        """
-        from sec_generative_search.providers.registry import (
-            ProviderRegistry,
-            ProviderSurface,
-        )
-
-        known = {
-            entry.name
-            for entry in ProviderRegistry.all_entries(
-                ProviderSurface.EMBEDDING,
-                include_unavailable=True,
-            )
-        }
-        if value not in known:
-            raise ValueError(
-                f"Unknown EMBEDDING_PROVIDER '{value}'. Known embedding providers: {sorted(known)}."
-            )
-        return value
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["embedding"], hide_input_in_errors=True
+    )
 
     @model_validator(mode="after")
-    def _validate_local_only_knobs(self) -> "EmbeddingSettings":
-        """Reject non-default local-only knobs when the provider is hosted.
-
-        ``device``, ``batch_size``, ``idle_timeout_minutes`` and
-        ``warm_on_boot`` are only meaningful for
-        :class:`LocalEmbeddingProvider`.  Silently
-        accepting them with a hosted provider would invite
-        misconfiguration where an operator thinks they have tuned a
-        hosted embedder — fail loudly and name every offending field.
-        """
-        if self.provider == "local":
-            return self
-
-        offenders: list[str] = []
-        if self.device != "auto":
-            offenders.append(f"device={self.device!r}")
-        if self.batch_size != 32:
-            offenders.append(f"batch_size={self.batch_size!r}")
-        if self.idle_timeout_minutes != 0:
-            offenders.append(f"idle_timeout_minutes={self.idle_timeout_minutes!r}")
-        if self.warm_on_boot:
-            # Security-relevant, not just tidiness: warming a hosted embedder
-            # would make a keyed third-party network call at every boot.
-            offenders.append(f"warm_on_boot={self.warm_on_boot!r}")
-
-        if offenders:
-            raise ValueError(
-                f"EMBEDDING_PROVIDER='{self.provider}' is a hosted provider "
-                f"but local-only knobs were set: {', '.join(offenders)}. "
-                f"Remove these env vars or switch to EMBEDDING_PROVIDER=local."
-            )
+    def _validate_from_catalogue(self) -> "EmbeddingSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("embedding", self)
         return self
 
 
@@ -161,10 +116,18 @@ class ChunkingSettings(BaseSettings):
     near ``token_limit`` rather than dragging on to the upper edge.
     """
 
-    token_limit: int = 1000
-    tolerance: int = 150
+    token_limit: int = cat.CHUNKING_TOKEN_LIMIT.default
+    tolerance: int = cat.CHUNKING_TOLERANCE.default
 
-    model_config = SettingsConfigDict(env_prefix="CHUNKING_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["chunking"], hide_input_in_errors=True
+    )
+
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "ChunkingSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("chunking", self)
+        return self
 
 
 def resolve_secret_from_value_or_file(
@@ -199,13 +162,14 @@ def resolve_secret_from_value_or_file(
 
     if file_path:
         path = Path(file_path)
+        # The messages name the variable, never the path (SV-F12).
         if not path.exists():
-            raise ValueError(f"{file_env_name} '{file_path}' does not exist.")
+            raise ValueError(f"{file_env_name} names a file that does not exist.")
         if not path.is_file():
-            raise ValueError(f"{file_env_name} '{file_path}' is not a file.")
+            raise ValueError(f"{file_env_name} names a path that is not a file.")
         content = path.read_text().strip()
         if not content:
-            raise ValueError(f"{file_env_name} '{file_path}' is empty.")
+            raise ValueError(f"{file_env_name} names an empty file.")
         return content
 
     return None
@@ -230,9 +194,44 @@ def resolve_encryption_key_from_values(key: str | None, key_file: str | None) ->
     )
 
 
-# Floor for ``API_DEMO_RESET_TOKEN``: ``secrets.token_urlsafe(24)`` is 32
-# characters (192 bits).
-DEMO_RESET_TOKEN_MIN_LENGTH = 32
+def resolve_runtime_encryption_key(default_key: str | None) -> str | None:
+    """Resolve the current SQLCipher key from env vars without revalidating paths.
+
+    MetadataRegistry supports tests that override database paths with temporary
+    directories outside the project root. Re-instantiating DatabaseSettings()
+    would re-run path validation and fail those tests. For the registry we only
+    need the encryption key fields, so resolve them directly from the current
+    process environment and fall back to the already-loaded settings value.
+    """
+    env_key = os.environ.get("DB_ENCRYPTION_KEY")
+    env_key_file = os.environ.get("DB_ENCRYPTION_KEY_FILE")
+
+    # If either env var is set, resolve from them (ignoring default_key).
+    if env_key or env_key_file:
+        return resolve_encryption_key_from_values(env_key, env_key_file)
+
+    return default_key
+
+
+def read_provider_default_key(provider: str) -> str | None:
+    """Read the provider's admin-default credential from the environment.
+
+    The variable comes from the catalogue's ``PROVIDER_KEYS``; an unknown
+    provider has none and returns ``None``.  The inline ``{KEY}`` and the
+    ``{KEY}_FILE`` path are mutually exclusive, and an empty string counts as
+    unset, so a blank ``OPENAI_API_KEY=`` never enables a zero-length
+    credential.  :func:`providers.factory.default_api_key_resolver` delegates
+    here.
+    """
+    entry = provider_key(provider)
+    if entry is None:
+        return None
+    return resolve_secret_from_value_or_file(
+        os.environ.get(entry.key) or None,
+        os.environ.get(entry.file_key) or None,
+        value_env_name=entry.key,
+        file_env_name=entry.file_key,
+    )
 
 
 def resolve_auth_pepper_from_values(
@@ -305,29 +304,32 @@ class DatabaseSettings(BaseSettings):
     fills in fields the operator did not set.
     """
 
-    deployment_profile: str = DeploymentProfile.LOCAL.value
-    chroma_path: str = "./data/chroma_db"
-    metadata_db_path: str = "./data/metadata.sqlite"
-    max_filings: int = 2500
+    # Profile names are checked by the catalogue (case preserved verbatim).
+    deployment_profile: str = cat.DB_DEPLOYMENT_PROFILE.default
+    chroma_path: str = cat.DB_CHROMA_PATH.default
+    metadata_db_path: str = cat.DB_METADATA_DB_PATH.default
+    max_filings: int = cat.DB_MAX_FILINGS.default
 
     # Time-based retention.  ``0`` disables eviction; the value is the
     # ``ingested_at`` cutoff applied by ``MetadataRegistry.list_expired_filings``
     # and ``FilingStore.evict_expired``.  Defaults are profile-driven; see
-    # ``_DEPLOYMENT_PROFILE_DEFAULTS``.
-    retention_max_age_days: int = 0
+    # ``_DEPLOYMENT_PROFILE_DEFAULTS``.  The catalogue refuses a negative
+    # value, which would invert the WHERE clause and delete recent filings.
+    retention_max_age_days: int = cat.DB_RETENTION_MAX_AGE_DAYS.default
 
     # SQLCipher encryption key; unset = plain sqlite3 (local dev).
-    encryption_key: str | None = None
+    encryption_key: str | None = cat.DB_ENCRYPTION_KEY.default
 
     # Path to a file containing the SQLCipher encryption key (e.g. Docker
     # secrets at ``/run/secrets/db_encryption_key``). Mutually exclusive with
     # ``encryption_key``. Preferred in production — file contents are not
     # visible in ``/proc/<pid>/environ``.
-    encryption_key_file: str | None = None
+    encryption_key_file: str | None = cat.DB_ENCRYPTION_KEY_FILE.default
 
     # Task history privacy settings.
-    task_history_retention_days: int = 0  # 0 = keep indefinitely
-    task_history_persist_tickers: bool = False
+    # 0 = keep indefinitely
+    task_history_retention_days: int = cat.DB_TASK_HISTORY_RETENTION_DAYS.default
+    task_history_persist_tickers: bool = cat.DB_TASK_HISTORY_PERSIST_TICKERS.default
 
     # Provider-credential persistence.
     #
@@ -336,42 +338,14 @@ class DatabaseSettings(BaseSettings):
     # table.  When ``False``, the encrypted store refuses to construct and
     # the resolver chain falls back to in-memory + admin-env only.  The
     # default is profile-driven (local=False, team/cloud=True).  Persistence
-    # without SQLCipher is rejected at load — a stored provider key must
-    # always be encrypted at rest.
-    persist_provider_credentials: bool | None = None
+    # without SQLCipher is rejected at load by the catalogue's
+    # ``persisted-credentials-need-sqlcipher`` cross-check — a stored
+    # provider key must always be encrypted at rest.
+    persist_provider_credentials: bool | None = cat.DB_PERSIST_PROVIDER_CREDENTIALS.default
 
-    model_config = SettingsConfigDict(env_prefix="DB_", hide_input_in_errors=True)
-
-    @field_validator("deployment_profile")
-    @classmethod
-    def _validate_deployment_profile(cls, value: str) -> str:
-        """Reject unknown profile names at settings load.
-
-        Values must match one of :class:`DeploymentProfile`'s members.
-        Case is preserved verbatim to keep the env var unambiguous.
-        """
-        valid = {profile.value for profile in DeploymentProfile}
-        if value not in valid:
-            raise ValueError(
-                f"Unknown DB_DEPLOYMENT_PROFILE '{value}'. Valid profiles: {sorted(valid)}."
-            )
-        return value
-
-    @field_validator("retention_max_age_days")
-    @classmethod
-    def _validate_retention_non_negative(cls, value: int) -> int:
-        """Reject negative retention values.
-
-        A negative cutoff would invert the SQL WHERE clause and delete
-        recent filings — defence-in-depth against an operator typo.
-        ``0`` (disabled) is the only special-cased non-positive value.
-        """
-        if value < 0:
-            raise ValueError(
-                f"DB_RETENTION_MAX_AGE_DAYS must be >= 0; got {value}. "
-                f"Use 0 to disable time-based eviction."
-            )
-        return value
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["database"], hide_input_in_errors=True
+    )
 
     @model_validator(mode="after")
     def _apply_profile_defaults(self) -> "DatabaseSettings":
@@ -387,8 +361,9 @@ class DatabaseSettings(BaseSettings):
         """
         defaults = _DEPLOYMENT_PROFILE_DEFAULTS.get(self.deployment_profile)
         if defaults is None:
-            # Field validator already rejected unknown profiles; this is
-            # defensive against future enum additions without table updates.
+            # An unknown profile: the catalogue validator, which runs last,
+            # refuses it.  Also defensive against future enum additions
+            # without table updates.
             return self
 
         default_max, default_retention = defaults
@@ -423,31 +398,6 @@ class DatabaseSettings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _validate_credential_persistence(self) -> "DatabaseSettings":
-        """Refuse to persist provider credentials without SQLCipher.
-
-        The encrypted-credential store is layered on top of SQLCipher's
-        whole-database encryption — that is the load-bearing control.
-        Allowing the toggle to be ``True`` while ``encryption_key`` is
-        unset would write provider keys into a plain-text SQLite file,
-        defeating the entire point of the table.  Fail at load with a
-        message that names both knobs the operator can fix.
-
-        Must run *after* :meth:`_resolve_encryption_key` so an operator
-        who sets ``DB_ENCRYPTION_KEY_FILE`` (rather than the inline key)
-        is not falsely rejected before the file has been read.
-        """
-        if self.persist_provider_credentials and not self.encryption_key:
-            raise ValueError(
-                "DB_PERSIST_PROVIDER_CREDENTIALS=true requires SQLCipher "
-                "encryption.  Configure DB_ENCRYPTION_KEY (or "
-                "DB_ENCRYPTION_KEY_FILE), or set "
-                "DB_PERSIST_PROVIDER_CREDENTIALS=false to disable the "
-                "encrypted credential store."
-            )
-        return self
-
-    @model_validator(mode="after")
     def _validate_paths(self) -> "DatabaseSettings":
         """Validate that database paths resolve within the working directory.
 
@@ -468,14 +418,14 @@ class DatabaseSettings(BaseSettings):
             raw_value = getattr(self, field_name)
             lexical = Path(raw_value).absolute()
             resolved = Path(raw_value).resolve()
+            # The messages name the variable, never a path (SV-F12).
+            env_name = f"{cat.SECTION_PREFIX['database']}{field_name.upper()}"
 
             # Check the resolved path stays within the working directory.
             if not resolved.is_relative_to(base_dir):
                 raise ValueError(
-                    f"Database path '{field_name}' resolves to "
-                    f"'{resolved}' which is outside the project "
-                    f"directory '{base_dir}'. Use a relative path "
-                    f"within the project directory."
+                    f"{env_name} resolves outside the project directory. "
+                    f"Use a relative path within the project directory."
                 )
 
             # Walk up the lexical path and refuse if any existing parent
@@ -484,14 +434,25 @@ class DatabaseSettings(BaseSettings):
             while check != check.parent:  # stop at filesystem root
                 if check.exists() and check.is_symlink():
                     raise ValueError(
-                        f"Database path '{field_name}' contains a "
-                        f"symlink at '{check}'. Symlinks are not "
-                        f"permitted in database paths for security."
+                        f"{env_name} passes through a symlink. Symlinks are "
+                        f"not permitted in database paths for security."
                     )
                 if check == base_dir:
                     break
                 check = check.parent
 
+        return self
+
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "DatabaseSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator.
+
+        Last, so the ``persisted-credentials-need-sqlcipher`` cross-check
+        sees the key that :meth:`_resolve_encryption_key` read from
+        ``DB_ENCRYPTION_KEY_FILE``: an operator who uses the file form is
+        not falsely refused.
+        """
+        validate_section("database", self)
         return self
 
 
@@ -506,31 +467,21 @@ class LLMSettings(BaseSettings):
     read it — F35).
     """
 
-    default_provider: str = "openai"  # provider key registered in ProviderRegistry
-    default_model: str | None = None  # None = use the provider's own default
-    max_output_tokens: int = 2048
+    # provider key registered in ProviderRegistry
+    default_provider: str = cat.LLM_DEFAULT_PROVIDER.default
+    # None = use the provider's own default
+    default_model: str | None = cat.LLM_DEFAULT_MODEL.default
+    max_output_tokens: int = cat.LLM_MAX_OUTPUT_TOKENS.default
 
-    model_config = SettingsConfigDict(env_prefix="LLM_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["llm"], hide_input_in_errors=True
+    )
 
-
-def _is_loopback_host(host: str) -> bool:
-    """Whether *host* is a loopback address or the literal ``localhost``.
-
-    ``127.0.0.0/8``, ``::1``, and the case-insensitive name ``localhost``
-    are loopback; every other IP or hostname (private, public, or
-    DNS-resolvable) is not.  No DNS resolution is performed — the policy is
-    purely lexical, so it cannot be subverted by a hosts-file entry that
-    points a decoy name at a loopback address while the real traffic leaves
-    the host.
-    """
-    if host.lower() == "localhost":
-        return True
-    try:
-        return ip_address(host).is_loopback
-    except ValueError:
-        # Not an IP literal — a hostname.  Hostnames are never treated as
-        # loopback (see docstring); reaching a hostname requires the opt-in.
-        return False
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "LLMSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("llm", self)
+        return self
 
 
 class LocalLLMSettings(BaseSettings):
@@ -558,49 +509,44 @@ class LocalLLMSettings(BaseSettings):
 
     Validation runs at settings load so a misconfiguration fails fast,
     before the app can serve a request against an unintended endpoint.  The
-    provider additionally re-reads these settings standalone at
-    construction and fails *closed* to the loopback default, so even a
-    torn-down config never silently sends the prompt off-box.
+    form check (scheme, host present) is :meth:`_validate_base_url_form`;
+    the loopback rule is the catalogue's
+    ``local-llm-loopback-unless-opted-in`` cross-check.  The provider
+    additionally re-reads these settings standalone at construction and
+    fails *closed* to the loopback default, so even a torn-down config never
+    silently sends the prompt off-box.
     """
 
-    base_url: str = "http://127.0.0.1:11434/v1"
-    default_model: str = "llama3.2"
-    allow_non_local: bool = False
+    base_url: str = cat.LOCAL_LLM_BASE_URL.default
+    default_model: str = cat.LOCAL_LLM_DEFAULT_MODEL.default
+    allow_non_local: bool = cat.LOCAL_LLM_ALLOW_NON_LOCAL.default
 
-    model_config = SettingsConfigDict(env_prefix="LOCAL_LLM_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["local_llm"], hide_input_in_errors=True
+    )
 
     @model_validator(mode="after")
-    def _validate_base_url_host_policy(self) -> "LocalLLMSettings":
-        """Enforce scheme + loopback-only host policy on ``base_url``.
+    def _validate_base_url_form(self) -> "LocalLLMSettings":
+        """Require an ``http(s)`` scheme and a host on ``base_url``.
 
-        Runs after the whole model is built because the host check depends
-        on ``allow_non_local``.  Rejects any non-``http(s)`` scheme, a URL
-        with no host, and — unless the operator opted in — any host that is
-        not loopback.  Every message names the offending value and the knob
-        the operator can set, so a misconfiguration is self-diagnosing at
-        load time.
+        The opt-in never relaxes this: it relaxes the host policy only,
+        which the catalogue's loopback cross-check applies afterwards.  The
+        messages never echo the URL, which can carry ``user:password@``
+        (SV-F12).
         """
         parsed = urlparse(self.base_url)
         scheme = parsed.scheme.lower()
         if scheme not in ("http", "https"):
-            raise ValueError(
-                f"LOCAL_LLM_BASE_URL must use the http or https scheme; got {self.base_url!r}."
-            )
+            raise ValueError("LOCAL_LLM_BASE_URL must use the http or https scheme.")
         host = parsed.hostname
         if not host:
-            raise ValueError(f"LOCAL_LLM_BASE_URL must include a host; got {self.base_url!r}.")
-        if self.allow_non_local:
-            # Operator has explicitly acknowledged that prompts may leave
-            # the host — accept any well-formed http(s) URL.
-            return self
-        if not _is_loopback_host(host):
-            raise ValueError(
-                f"LOCAL_LLM_BASE_URL host {host!r} is not loopback. The local LLM "
-                f"endpoint must be loopback (127.0.0.0/8, ::1, or localhost) so the "
-                f"prompt never leaves the host. To target a non-local endpoint "
-                f"(a private or hosted server), set LOCAL_LLM_ALLOW_NON_LOCAL=true to "
-                f"acknowledge that prompts will be sent off-box."
-            )
+            raise ValueError("LOCAL_LLM_BASE_URL must include a host.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "LocalLLMSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("local_llm", self)
         return self
 
 
@@ -612,110 +558,45 @@ class ProviderSettings(BaseSettings):
     network_policy.py`` turns ``timeout`` / ``max_retries`` /
     ``retry_backoff_base`` into each client's SDK timeout and
     :class:`RetryPolicy`; the circuit-breaker knobs feed the passive health
-    registry.  Every knob is bounded at load (fail-closed): a request thread
-    waits up to ``timeout`` per attempt, so these bounds are also the
-    ceiling on how long one call can hold an API worker thread.
+    registry.  Every knob is bounded at load by the catalogue (fail-closed):
+    a request thread waits up to ``timeout`` per attempt, so these bounds
+    are also the ceiling on how long one call can hold an API worker thread.
     """
 
-    timeout: int = 60  # seconds per SDK attempt (1..300)
+    # seconds per SDK attempt (1..300)
+    timeout: int = cat.PROVIDER_TIMEOUT.default
     # Retries for embedders (shared by ingest and search).  Request-scoped
     # LLM calls and validation probes are capped at one retry
     # (INTERACTIVE_RETRY_POLICY): this knob can lower that, never raise it.
-    max_retries: int = 3  # 0..10
-    retry_backoff_base: float = 2.0  # exponential backoff base (1.0..10.0)
-    circuit_breaker_threshold: int = 5  # consecutive failures before circuit opens
-    circuit_breaker_reset: int = 60  # seconds before half-open retry
+    max_retries: int = cat.PROVIDER_MAX_RETRIES.default  # 0..10
+    # exponential backoff base (1.0..10.0)
+    retry_backoff_base: float = cat.PROVIDER_RETRY_BACKOFF_BASE.default
+    # consecutive failures before circuit opens
+    circuit_breaker_threshold: int = cat.PROVIDER_CIRCUIT_BREAKER_THRESHOLD.default
+    # seconds before half-open retry
+    circuit_breaker_reset: int = cat.PROVIDER_CIRCUIT_BREAKER_RESET.default
 
     # --- Opt-in model-catalogue refresh seam ----------------------------
     #
     # Which built-in upstream source the refresh trigger fetches from.  The
     # refresh is never in the request path; it is driven by an explicit
     # operator trigger (CLI / admin route / external scheduler).
-    catalogue_refresh_source: str = "models_dev"  # models_dev | litellm
+    # models_dev | litellm
+    catalogue_refresh_source: str = cat.PROVIDER_CATALOGUE_REFRESH_SOURCE.default
 
     # Optional operator override of the source's pinned default URL.  Must be
     # https:// (re-checked at fetch time).  ``None`` = use the built-in pin.
-    catalogue_refresh_url: str | None = None
+    catalogue_refresh_url: str | None = cat.PROVIDER_CATALOGUE_REFRESH_URL.default
 
     # Where the additive, validated catalogue overlay is written.  Lives in
     # the data volume alongside the ChromaDB / SQLite stores; constrained to
     # the project directory (no traversal, no parent symlink) just like the
     # database paths.
-    catalogue_overlay_path: str = "./data/model_catalogue_overlay.json"
+    catalogue_overlay_path: str = cat.PROVIDER_CATALOGUE_OVERLAY_PATH.default
 
-    model_config = SettingsConfigDict(env_prefix="PROVIDER_", hide_input_in_errors=True)
-
-    @field_validator("timeout")
-    @classmethod
-    def _validate_timeout(cls, value: int) -> int:
-        """1..300 s per SDK attempt — the per-call thread-occupancy ceiling.
-
-        An LLM call may make two attempts under the 90 s retry deadline, so
-        one call can hold an API worker thread for about
-        ``timeout + min(timeout, 90)`` seconds; 300 keeps that under
-        ~6.5 minutes while leaving room for slow self-hosted models.
-        """
-        if not 1 <= value <= 300:
-            raise ValueError(
-                f"PROVIDER_TIMEOUT must be between 1 and 300 seconds; got {value}. "
-                f"It bounds how long one provider call can hold an API worker thread."
-            )
-        return value
-
-    @field_validator("max_retries")
-    @classmethod
-    def _validate_max_retries(cls, value: int) -> int:
-        """0..10 — beyond that the 90 s retry deadline stops retries anyway."""
-        if not 0 <= value <= 10:
-            raise ValueError(f"PROVIDER_MAX_RETRIES must be between 0 and 10; got {value}.")
-        return value
-
-    @field_validator("retry_backoff_base")
-    @classmethod
-    def _validate_backoff_base(cls, value: float) -> float:
-        """1.0..10.0 — below 1 the backoff would shrink per attempt.
-
-        The chained comparison also rejects NaN and ±inf (every comparison
-        with NaN is false), so no separate finiteness check is needed.
-        """
-        if not 1.0 <= value <= 10.0:
-            raise ValueError(
-                f"PROVIDER_RETRY_BACKOFF_BASE must be a number between 1.0 and 10.0; got {value}."
-            )
-        return value
-
-    @field_validator("circuit_breaker_threshold")
-    @classmethod
-    def _validate_breaker_threshold(cls, value: int) -> int:
-        """>= 1, as the breaker itself requires.
-
-        The passive health registry builds its breaker lazily on first use —
-        inside a request's success/failure path — so an invalid value must
-        fail the boot rather than raise from that hot path.
-        """
-        if value < 1:
-            raise ValueError(f"PROVIDER_CIRCUIT_BREAKER_THRESHOLD must be >= 1; got {value}.")
-        return value
-
-    @field_validator("circuit_breaker_reset")
-    @classmethod
-    def _validate_breaker_reset(cls, value: int) -> int:
-        """>= 0, as the breaker itself requires (same lazy-build reason)."""
-        if value < 0:
-            raise ValueError(f"PROVIDER_CIRCUIT_BREAKER_RESET must be >= 0; got {value}.")
-        return value
-
-    @field_validator("catalogue_refresh_source")
-    @classmethod
-    def _validate_catalogue_source(cls, value: str) -> str:
-        """Reject an unknown refresh source name at settings load."""
-        valid = {"models_dev", "litellm"}
-        if value not in valid:
-            raise ValueError(
-                f"Unknown PROVIDER_CATALOGUE_REFRESH_SOURCE '{value}'. "
-                f"Valid sources: {sorted(valid)}."
-            )
-        return value
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["provider"], hide_input_in_errors=True
+    )
 
     @field_validator("catalogue_refresh_url")
     @classmethod
@@ -747,23 +628,29 @@ class ProviderSettings(BaseSettings):
         lexical = Path(raw_value).absolute()
         resolved = Path(raw_value).resolve()
 
+        # The messages name the variable, never a path (SV-F12).
         if not resolved.is_relative_to(base_dir):
             raise ValueError(
-                f"PROVIDER_CATALOGUE_OVERLAY_PATH resolves to '{resolved}' "
-                f"which is outside the project directory '{base_dir}'. Use a "
-                f"relative path within the project directory."
+                "PROVIDER_CATALOGUE_OVERLAY_PATH resolves outside the project "
+                "directory. Use a relative path within the project directory."
             )
 
         check = lexical
         while check != check.parent:
             if check.exists() and check.is_symlink():
                 raise ValueError(
-                    f"PROVIDER_CATALOGUE_OVERLAY_PATH contains a symlink at "
-                    f"'{check}'. Symlinks are not permitted for security."
+                    "PROVIDER_CATALOGUE_OVERLAY_PATH passes through a symlink. "
+                    "Symlinks are not permitted for security."
                 )
             if check == base_dir:
                 break
             check = check.parent
+        return self
+
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "ProviderSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("provider", self)
         return self
 
 
@@ -776,50 +663,51 @@ class RAGSettings(BaseSettings):
     on top of it.
     """
 
-    context_token_budget: int = 6000  # max tokens allocated to retrieved context
-    refusal_enabled: bool = True  # refuse when context is insufficient
+    # max tokens allocated to retrieved context
+    context_token_budget: int = cat.RAG_CONTEXT_TOKEN_BUDGET.default
+    # refuse when context is insufficient
+    refusal_enabled: bool = cat.RAG_REFUSAL_ENABLED.default
     # Sentence-level overlap between adjacent chunks (≈ 15 % of the
     # 1000-token default chunk size).  Carries the last whole sentence
     # of the previous chunk into the next so referent words like
     # "the Company" / "such filing" survive embedding boundaries.  See
     # :meth:`TextChunker._tail_for_overlap` for the boundary policy.
-    chunk_overlap_tokens: int = 150
-    chat_history_enabled: bool = False  # session-scoped conversation memory (off by default)
-    chat_history_max_turns: int = 10  # max turns retained in session memory
+    chunk_overlap_tokens: int = cat.RAG_CHUNK_OVERLAP_TOKENS.default
+    # session-scoped conversation memory (off by default)
+    chat_history_enabled: bool = cat.RAG_CHAT_HISTORY_ENABLED.default
+    # max turns retained in session memory
+    chat_history_max_turns: int = cat.RAG_CHAT_HISTORY_MAX_TURNS.default
 
     # Operator override for the conversation-history slice of the four-way
     # context budget.  ``0`` means "use the default fraction of total
     # context window (15%)" — see :class:`ContextBudget` in
-    # :mod:`sec_generative_search.rag.context`.  Negative values are
-    # rejected at load.
-    history_token_budget: int = 0
+    # :mod:`sec_generative_search.rag.context`.  The catalogue refuses a
+    # negative value, which would over-allocate the other slices.
+    history_token_budget: int = cat.RAG_HISTORY_TOKEN_BUDGET.default
 
     # BCP-47 code (e.g. ``"en"``, ``"tr"``) or ``"auto"``.  ``"auto"``
     # makes the orchestrator answer in whatever language the
     # query-understanding step detected; an explicit BCP-47 code locks
     # the output language regardless of the input language.  Operators
     # set this once per deployment.
-    output_language: str = "auto"
+    output_language: str = cat.RAG_OUTPUT_LANGUAGE.default
 
-    model_config = SettingsConfigDict(env_prefix="RAG_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["rag"], hide_input_in_errors=True
+    )
 
-    @field_validator("history_token_budget")
-    @classmethod
-    def _validate_history_budget(cls, value: int) -> int:
-        """Reject negative budgets — would over-allocate other slices."""
-        if value < 0:
-            raise ValueError(
-                f"RAG_HISTORY_TOKEN_BUDGET must be >= 0; got {value}. "
-                f"Use 0 to fall back to the default fraction of total context."
-            )
-        return value
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "RAGSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("rag", self)
+        return self
 
 
 class SearchSettings(BaseSettings):
     """Vector search configuration (retrieval layer)."""
 
-    top_k: int = 5
-    min_similarity: float = 0.0
+    top_k: int = cat.SEARCH_TOP_K.default
+    min_similarity: float = cat.SEARCH_MIN_SIMILARITY.default
 
     # Diversity caps bound how many chunks sharing a ``section_path`` /
     # ``accession_number`` may appear in one result set, so a single
@@ -827,40 +715,28 @@ class SearchSettings(BaseSettings):
     # ``0`` disables a cap. These are the operator *defaults*;
     # :meth:`RetrievalService.retrieve` accepts a per-call override and
     # the ``POST /api/search`` wire re-bounds the untrusted per-request
-    # value at ``<= 50``.
-    max_per_section: int = 0
-    max_per_filing: int = 0
+    # value at ``<= 50``.  The catalogue refuses a negative cap.
+    max_per_section: int = cat.SEARCH_MAX_PER_SECTION.default
+    max_per_filing: int = cat.SEARCH_MAX_PER_FILING.default
 
     # Rerank over-fetch multiplier: when a reranker is bound, retrieval
     # fetches ``top_k * factor`` candidates so the reranker has a pool
     # to re-order, then slices back to ``top_k``. ``1`` disables
     # over-fetch. Inert until a concrete reranker is wired — no
     # reranker ships today — so this knob is forward-looking but
-    # validated now so a deployment can pre-set it.
-    rerank_over_fetch_factor: int = 4
+    # validated now (the catalogue refuses a factor below 1) so a
+    # deployment can pre-set it.
+    rerank_over_fetch_factor: int = cat.SEARCH_RERANK_OVER_FETCH_FACTOR.default
 
-    model_config = SettingsConfigDict(env_prefix="SEARCH_", hide_input_in_errors=True)
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["search"], hide_input_in_errors=True
+    )
 
-    @field_validator("max_per_section", "max_per_filing")
-    @classmethod
-    def _validate_diversity_cap(cls, value: int, info: ValidationInfo) -> int:
-        """Reject negative caps — only ``0`` (disabled) or a positive cap."""
-        if value < 0:
-            env_var = f"SEARCH_{cast('str', info.field_name).upper()}"
-            raise ValueError(f"{env_var} must be >= 0; got {value}. Use 0 to disable the cap.")
-        return value
-
-    @field_validator("rerank_over_fetch_factor")
-    @classmethod
-    def _validate_over_fetch_factor(cls, value: int) -> int:
-        """Reject factors below 1 — a 0/negative multiplier would zero out
-        the candidate fetch and starve retrieval. ``1`` disables over-fetch."""
-        if value < 1:
-            raise ValueError(
-                f"SEARCH_RERANK_OVER_FETCH_FACTOR must be >= 1; got {value}. "
-                f"Use 1 to disable over-fetch."
-            )
-        return value
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "SearchSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("search", self)
+        return self
 
 
 class ApiSettings(BaseSettings):
@@ -870,30 +746,30 @@ class ApiSettings(BaseSettings):
     command line, as ``Dockerfile.api`` passes them), not settings.
     """
 
-    cors_origins: list[str] = ["http://localhost:3000"]
-    key: str | None = None  # API key; None = auth disabled (local dev)
+    cors_origins: list[str] = list(cat.API_CORS_ORIGINS.default)
+    key: str | None = cat.API_KEY.default  # API key; None = auth disabled (local dev)
 
     # Rate limiting (requests per minute; 0 = disabled)
-    rate_limit_search: int = 60
-    rate_limit_ingest: int = 10
-    rate_limit_delete: int = 30
-    rate_limit_general: int = 120
-    rate_limit_rag: int = 60
+    rate_limit_search: int = cat.API_RATE_LIMIT_SEARCH.default
+    rate_limit_ingest: int = cat.API_RATE_LIMIT_INGEST.default
+    rate_limit_delete: int = cat.API_RATE_LIMIT_DELETE.default
+    rate_limit_general: int = cat.API_RATE_LIMIT_GENERAL.default
+    rate_limit_rag: int = cat.API_RATE_LIMIT_RAG.default
     # Provider-validation rate limits: per-IP and per-session_id are
     # separate sliding windows, and both must allow.
-    rate_limit_validate: int = 10
-    rate_limit_validate_per_session: int = 5
-    rate_limit_session: int = 20
+    rate_limit_validate: int = cat.API_RATE_LIMIT_VALIDATE.default
+    rate_limit_validate_per_session: int = cat.API_RATE_LIMIT_VALIDATE_PER_SESSION.default
+    rate_limit_session: int = cat.API_RATE_LIMIT_SESSION.default
     # User-tier login rate limits. Same pattern as ``validate``:
     # per-IP + per-username sliding windows; both must allow the
     # request. ``login`` floors are aggressively low because the route
     # is the brute-force surface; tune higher only in closed-network
     # deployments. ``0`` disables (Scenario A).
-    rate_limit_login: int = 5
-    rate_limit_login_per_username: int = 3
+    rate_limit_login: int = cat.API_RATE_LIMIT_LOGIN.default
+    rate_limit_login_per_username: int = cat.API_RATE_LIMIT_LOGIN_PER_USERNAME.default
 
     # Admin key for destructive operations; unset = unrestricted (Scenario A).
-    admin_key: str | None = None
+    admin_key: str | None = cat.API_ADMIN_KEY.default
 
     # HMAC pepper for the ``auth_hash`` column. Mutually exclusive with
     # ``auth_pepper_file``. Settings load coerces empty string to
@@ -903,20 +779,20 @@ class ApiSettings(BaseSettings):
     # useless artefact for offline attack — without the
     # pepper, ``HMAC(pepper, auth_proof)`` collapses to ``SHA256``-shaped
     # output an attacker could brute-force from a stolen DB.
-    auth_pepper: str | None = None
-    auth_pepper_file: str | None = None
+    auth_pepper: str | None = cat.API_AUTH_PEPPER.default
+    auth_pepper_file: str | None = cat.API_AUTH_PEPPER_FILE.default
 
     # Per-session EDGAR credentials requirement.
-    edgar_session_required: bool = False
+    edgar_session_required: bool = cat.API_EDGAR_SESSION_REQUIRED.default
 
     # Sliding TTL for the server-minted ``session_id`` cookie.  Mirrors
     # the in-memory credential-store default; lowering this reduces the
     # window in which a stolen cookie can resolve user-supplied keys.
-    session_ttl_seconds: int = 60 * 60  # one hour
+    session_ttl_seconds: int = cat.API_SESSION_TTL_SECONDS.default  # one hour
 
     # Demo mode — FIFO eviction, nightly reset banner, "clear all" disabled.
-    demo_mode: bool = False
-    demo_eviction_buffer: int = 500
+    demo_mode: bool = cat.API_DEMO_MODE.default
+    demo_eviction_buffer: int = cat.API_DEMO_EVICTION_BUFFER.default
 
     # Bearer token for ``POST /api/admin/demo-reset`` (F27): the scheduled
     # demo-corpus reset runs INSIDE the API — the single writer of the
@@ -924,18 +800,18 @@ class ApiSettings(BaseSettings):
     # volume.  Deliberately not ``API_KEY`` / ``API_ADMIN_KEY``: the caller
     # (Cloud Scheduler) must hold a secret that can do nothing but this reset.
     # Mutually exclusive with ``demo_reset_token_file``; only valid with
-    # ``demo_mode`` (refused at load otherwise).  Unset = the route answers
+    # ``demo_mode`` (the catalogue refuses it otherwise).  Unset = the route answers
     # 401 to everyone.
-    demo_reset_token: str | None = None
-    demo_reset_token_file: str | None = None
+    demo_reset_token: str | None = cat.API_DEMO_RESET_TOKEN.default
+    demo_reset_token_file: str | None = cat.API_DEMO_RESET_TOKEN_FILE.default
 
     # Task queue size (maximum concurrent + pending ingest tasks).
-    max_task_queue_size: int = 5
+    max_task_queue_size: int = cat.API_MAX_TASK_QUEUE_SIZE.default
 
     # Abuse prevention caps (0 = unlimited/disabled).
-    max_tickers_per_request: int = 0
-    max_filings_per_request: int = 0
-    max_task_duration_minutes: int = 0
+    max_tickers_per_request: int = cat.API_MAX_TICKERS_PER_REQUEST.default
+    max_filings_per_request: int = cat.API_MAX_FILINGS_PER_REQUEST.default
+    max_task_duration_minutes: int = cat.API_MAX_TASK_DURATION_MINUTES.default
 
     @field_validator("key", "admin_key", "auth_pepper", "demo_reset_token", mode="before")
     @classmethod
@@ -992,37 +868,31 @@ class ApiSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _resolve_demo_reset_token(self) -> "ApiSettings":
-        """Resolve the demo-reset token and refuse an unsafe configuration.
+        """Resolve the demo-reset token from its value or its file.
 
-        Fail-closed at load: a token shorter than
-        :data:`DEMO_RESET_TOKEN_MIN_LENGTH`, or one configured while
+        Fail-closed at load, from the catalogue, after this resolution: a
+        token shorter than the catalogue's bound, or one configured while
         ``API_DEMO_MODE`` is off (the route wipes the corpus — it exists
-        only for a public demo), refuses the boot.  The message names the
+        only for a public demo), refuses the boot.  The refusal names the
         variable, never the value.
         """
-        token = resolve_secret_from_value_or_file(
+        self.demo_reset_token = resolve_secret_from_value_or_file(
             self.demo_reset_token,
             self.demo_reset_token_file,
             value_env_name="API_DEMO_RESET_TOKEN",
             file_env_name="API_DEMO_RESET_TOKEN_FILE",
         )
-        if token is not None:
-            if len(token) < DEMO_RESET_TOKEN_MIN_LENGTH:
-                raise ValueError(
-                    f"API_DEMO_RESET_TOKEN must be at least {DEMO_RESET_TOKEN_MIN_LENGTH} "
-                    "characters — mint one with "
-                    "`python -c 'import secrets; print(secrets.token_urlsafe(32))'`."
-                )
-            if not self.demo_mode:
-                raise ValueError(
-                    "API_DEMO_RESET_TOKEN is set but API_DEMO_MODE is false — the demo "
-                    "reset route wipes the corpus and exists only for a demo deployment. "
-                    "Unset the token or enable demo mode."
-                )
-        self.demo_reset_token = token
         return self
 
-    model_config = SettingsConfigDict(env_prefix="API_", hide_input_in_errors=True)
+    @model_validator(mode="after")
+    def _validate_from_catalogue(self) -> "ApiSettings":
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
+        validate_section("api", self)
+        return self
+
+    model_config = SettingsConfigDict(
+        env_prefix=cat.SECTION_PREFIX["api"], hide_input_in_errors=True
+    )
 
 
 class Settings(BaseSettings):
@@ -1033,24 +903,30 @@ class Settings(BaseSettings):
     ``LOG_FILE_*``), deliberately not through this model; the Hugging Face
     token is read as ``HF_TOKEN[_FILE]`` by the provider factory.
 
-    Nested fields use ``Field(default_factory=...)`` rather than a
-    cached default instance.  Each ``Settings()`` call rebuilds the
+    Nested fields use ``Field(default_factory=..., validate_default=False)``
+    rather than a cached default instance.  ``validate_default=False``
+    matters (SV-F11): pydantic-settings validates defaults, and pydantic
+    re-runs a model's ``after`` validators when an instance is validated
+    again, so the root would run every nested resolver a second time; the
+    second run sees a secret already read from its ``*_FILE`` *and* the file
+    path, and refuses them as mutually exclusive.  Each nested model is
+    validated once, by its factory.  Each ``Settings()`` call rebuilds the
     nested models so they observe the *current* ``os.environ`` —
     important for ``reload_settings()`` and for tests that mutate the
     environment between assertions.  ``load_dotenv()`` still fires at
     module top so ``.env`` is in ``os.environ`` before any factory call.
     """
 
-    edgar: EdgarSettings = Field(default_factory=EdgarSettings)
-    embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
-    chunking: ChunkingSettings = Field(default_factory=ChunkingSettings)
-    database: DatabaseSettings = Field(default_factory=DatabaseSettings)
-    llm: LLMSettings = Field(default_factory=LLMSettings)
-    local_llm: LocalLLMSettings = Field(default_factory=LocalLLMSettings)
-    provider: ProviderSettings = Field(default_factory=ProviderSettings)
-    rag: RAGSettings = Field(default_factory=RAGSettings)
-    search: SearchSettings = Field(default_factory=SearchSettings)
-    api: ApiSettings = Field(default_factory=ApiSettings)
+    edgar: EdgarSettings = Field(default_factory=EdgarSettings, validate_default=False)
+    embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings, validate_default=False)
+    chunking: ChunkingSettings = Field(default_factory=ChunkingSettings, validate_default=False)
+    database: DatabaseSettings = Field(default_factory=DatabaseSettings, validate_default=False)
+    llm: LLMSettings = Field(default_factory=LLMSettings, validate_default=False)
+    local_llm: LocalLLMSettings = Field(default_factory=LocalLLMSettings, validate_default=False)
+    provider: ProviderSettings = Field(default_factory=ProviderSettings, validate_default=False)
+    rag: RAGSettings = Field(default_factory=RAGSettings, validate_default=False)
+    search: SearchSettings = Field(default_factory=SearchSettings, validate_default=False)
+    api: ApiSettings = Field(default_factory=ApiSettings, validate_default=False)
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -35,13 +35,13 @@ Design notes:
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 
 from sec_generative_search.config.settings import (
     EmbeddingSettings,
-    resolve_secret_from_value_or_file,
+    read_provider_default_key,
 )
+from sec_generative_search.config.settings_catalogue import PROVIDER_KEYS
 from sec_generative_search.core.exceptions import ConfigurationError
 from sec_generative_search.providers.base import (
     BaseEmbeddingProvider,
@@ -72,30 +72,16 @@ ApiKeyResolver = Callable[[str], str | None]
 _LLM_NO_KEY_SENTINEL = "local"  # pragma: allowlist secret
 
 
-# Provider name → environment variable the default resolver reads.
-# Unknown names fall through to ``None`` — the factory decides whether
-# that is acceptable (only ``local`` is).  Embedding-only entries
-# (``local``) and LLM-only entries (``anthropic``, ``deepseek``, …) coexist
-# in one table because the registry name is the same on both surfaces; a
-# provider that ships both surfaces (``openai``, ``gemini``, ``mistral``,
-# ``qwen``) has one env var that the default resolver returns for both.
+# Provider name → environment variable the default resolver reads, from
+# the settings catalogue's ``PROVIDER_KEYS`` (D108).  Unknown names fall
+# through to ``None`` — the factory decides whether that is acceptable (only
+# ``local`` is).  Embedding-only entries (``local``) and LLM-only entries
+# (``anthropic``, ``deepseek``, …) coexist in one table because the registry
+# name is the same on both surfaces; a provider that ships both surfaces
+# (``openai``, ``gemini``, ``mistral``, ``qwen``) has one env var that the
+# default resolver returns for both.
 _DEFAULT_ENV_VAR_BY_PROVIDER: dict[str, str] = {
-    # Both surfaces.
-    "openai": "OPENAI_API_KEY",
-    "gemini": "GEMINI_API_KEY",
-    "mistral": "MISTRAL_API_KEY",
-    "qwen": "DASHSCOPE_API_KEY",
-    # Embedding-only.
-    "local": "HF_TOKEN",
-    # LLM-only.
-    "anthropic": "ANTHROPIC_API_KEY",
-    "deepseek": "DEEPSEEK_API_KEY",
-    "kimi": "MOONSHOT_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-    "zai": "ZAI_API_KEY",
-    "grok": "XAI_API_KEY",
-    "minimax": "MINIMAX_API_KEY",
-    "mimo": "MIMO_API_KEY",
+    entry.provider: entry.key for entry in PROVIDER_KEYS
 }
 
 
@@ -119,17 +105,11 @@ def default_api_key_resolver(provider: str) -> str | None:
     zero-length credential and never spuriously trips the file branch
     (same rule :class:`~sec_generative_search.config.settings.ApiSettings`
     applies to ``API_KEY``).
+
+    The environment is read by :func:`config.settings.read_provider_default_key`:
+    no module outside ``config/`` reads the environment (D108).
     """
-    env_var = _DEFAULT_ENV_VAR_BY_PROVIDER.get(provider)
-    if env_var is None:
-        return None
-    file_env_var = f"{env_var}_FILE"
-    return resolve_secret_from_value_or_file(
-        os.environ.get(env_var) or None,
-        os.environ.get(file_env_var) or None,
-        value_env_name=env_var,
-        file_env_name=file_env_var,
-    )
+    return read_provider_default_key(provider)
 
 
 def build_embedder(

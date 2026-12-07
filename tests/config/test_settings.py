@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from sec_generative_search.config import settings_catalogue as cat
 from sec_generative_search.config.settings import (
     ApiSettings,
     DatabaseSettings,
@@ -358,16 +359,23 @@ class TestEmbeddingSettingsDefaults:
 class TestEmbeddingSettingsProviderValidator:
     """The ``provider`` field must refuse unknown registry names."""
 
+    @pytest.mark.decision("D108")
     def test_unknown_provider_rejected(self, clean_env: pytest.MonkeyPatch) -> None:
+        from sec_generative_search.providers.registry import ProviderRegistry, ProviderSurface
+
         clean_env.setenv("EMBEDDING_PROVIDER", "acme-corp")
         with pytest.raises(ValidationError) as exc_info:
             EmbeddingSettings()
-        # The error names the offending value and includes the
-        # registry's list so a typo is fixable without hunting through
-        # docs.
+        # The catalogue's refusal names the variable and the registry's
+        # list, so a typo is fixable without hunting through docs; it never
+        # echoes the configured value (D108).
         message = str(exc_info.value)
-        assert "acme-corp" in message
-        assert "Known embedding providers" in message
+        assert "EMBEDDING_PROVIDER must be one of:" in message
+        for entry in ProviderRegistry.all_entries(
+            ProviderSurface.EMBEDDING, include_unavailable=True
+        ):
+            assert entry.name in message
+        assert "acme-corp" not in message
 
     def test_empty_string_rejected(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("EMBEDDING_PROVIDER", "")
@@ -442,8 +450,17 @@ class TestEmbeddingSettingsProviderValidator:
             assert s.provider == name
 
 
+_LOCAL_ONLY_RULE = next(
+    check.rule for check in cat.CROSS_CHECKS if check.rule_id == "embedding-local-only-knobs"
+)
+
+
 class TestEmbeddingSettingsLocalOnlyKnobGuard:
-    """Non-default local-only knobs must be rejected for hosted providers."""
+    """Non-default local-only knobs must be rejected for hosted providers.
+
+    The refusal is the catalogue's ``embedding-local-only-knobs`` rule text
+    (D108): it names every local-only variable and carries no value.
+    """
 
     def test_local_provider_accepts_local_knobs(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("EMBEDDING_PROVIDER", "local")
@@ -459,22 +476,27 @@ class TestEmbeddingSettingsLocalOnlyKnobGuard:
         clean_env.setenv("EMBEDDING_PROVIDER", "openai")
         clean_env.setenv("EMBEDDING_MODEL_NAME", "text-embedding-3-small")
         clean_env.setenv("EMBEDDING_DEVICE", "cuda")
-        with pytest.raises(ValidationError, match="device='cuda'"):
+        with pytest.raises(ValidationError) as exc_info:
             EmbeddingSettings()
+        assert _LOCAL_ONLY_RULE in str(exc_info.value)
+        assert "cuda" not in str(exc_info.value)
 
     def test_hosted_provider_rejects_batch_size(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("EMBEDDING_PROVIDER", "openai")
         clean_env.setenv("EMBEDDING_MODEL_NAME", "text-embedding-3-small")
         clean_env.setenv("EMBEDDING_BATCH_SIZE", "128")
-        with pytest.raises(ValidationError, match="batch_size=128"):
+        with pytest.raises(ValidationError) as exc_info:
             EmbeddingSettings()
+        assert _LOCAL_ONLY_RULE in str(exc_info.value)
+        assert "128" not in str(exc_info.value)
 
     def test_hosted_provider_rejects_idle_timeout(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("EMBEDDING_PROVIDER", "openai")
         clean_env.setenv("EMBEDDING_MODEL_NAME", "text-embedding-3-small")
         clean_env.setenv("EMBEDDING_IDLE_TIMEOUT_MINUTES", "5")
-        with pytest.raises(ValidationError, match="idle_timeout_minutes=5"):
+        with pytest.raises(ValidationError) as exc_info:
             EmbeddingSettings()
+        assert _LOCAL_ONLY_RULE in str(exc_info.value)
 
     def test_local_provider_accepts_warm_on_boot(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("EMBEDDING_PROVIDER", "local")
@@ -482,19 +504,27 @@ class TestEmbeddingSettingsLocalOnlyKnobGuard:
         assert EmbeddingSettings().warm_on_boot is True
 
     @pytest.mark.security
+    @pytest.mark.decision("D108")
     def test_hosted_provider_rejects_warm_on_boot(self, clean_env: pytest.MonkeyPatch) -> None:
         """Warming a hosted embedder would be a keyed third-party call at
         every boot — refused at settings load, before any provider exists."""
         clean_env.setenv("EMBEDDING_PROVIDER", "openai")
         clean_env.setenv("EMBEDDING_MODEL_NAME", "text-embedding-3-small")
         clean_env.setenv("EMBEDDING_WARM_ON_BOOT", "true")
-        with pytest.raises(ValidationError, match="warm_on_boot=True"):
+        with pytest.raises(ValidationError) as exc_info:
             EmbeddingSettings()
+        assert _LOCAL_ONLY_RULE in str(exc_info.value)
+        # Through the root load path too: the one the API lifespan calls.
+        with pytest.raises(ValidationError) as exc_info:
+            Settings()
+        assert _LOCAL_ONLY_RULE in str(exc_info.value)
 
-    def test_hosted_provider_error_names_every_offender(
+    @pytest.mark.decision("D108")
+    def test_hosted_provider_refusal_quotes_the_rule_not_the_values(
         self, clean_env: pytest.MonkeyPatch
     ) -> None:
-        """Multiple non-default knobs must all appear in the error."""
+        """Several non-default knobs: one refusal, the rule's text, which
+        names every local-only variable; none of the configured values."""
         clean_env.setenv("EMBEDDING_PROVIDER", "gemini")
         clean_env.setenv("EMBEDDING_MODEL_NAME", "text-embedding-004")
         clean_env.setenv("EMBEDDING_DEVICE", "cuda")
@@ -502,10 +532,18 @@ class TestEmbeddingSettingsLocalOnlyKnobGuard:
         clean_env.setenv("EMBEDDING_IDLE_TIMEOUT_MINUTES", "5")
         with pytest.raises(ValidationError) as exc_info:
             EmbeddingSettings()
-        message = str(exc_info.value)
-        assert "device='cuda'" in message
-        assert "batch_size=128" in message
-        assert "idle_timeout_minutes=5" in message
+        assert exc_info.value.error_count() == 1
+        message = exc_info.value.errors()[0]["msg"]
+        assert message == f"Value error, {_LOCAL_ONLY_RULE}"
+        for key in (
+            "EMBEDDING_DEVICE",
+            "EMBEDDING_BATCH_SIZE",
+            "EMBEDDING_IDLE_TIMEOUT_MINUTES",
+            "EMBEDDING_WARM_ON_BOOT",
+        ):
+            assert key in message
+        for value in ("cuda", "128", "gemini"):
+            assert value not in str(exc_info.value)
 
     def test_hosted_provider_with_all_defaults_passes(self, clean_env: pytest.MonkeyPatch) -> None:
         """The guard only fires for *non-default* knobs."""
@@ -1046,23 +1084,27 @@ class TestRemovedKnobsAreIgnored:
         assert {"host", "port"}.isdisjoint(ApiSettings.model_fields)
 
 
-# Fields read only inside ``settings.py`` itself (by a validator).
+# Fields read only inside ``config/`` itself: by a validator in
+# ``settings.py``, or by a cross-check in the settings catalogue.
 _READER_ALLOW_LIST = {
     ("database", "encryption_key_file"): "resolved into encryption_key by a validator",
     ("api", "auth_pepper_file"): "resolved into auth_pepper by a validator",
-    ("local_llm", "allow_non_local"): "read by the loopback host-policy validator",
+    ("local_llm", "allow_non_local"): "read by the catalogue's loopback cross-check",
     ("api", "demo_reset_token_file"): "resolved into demo_reset_token by a validator",
 }
 
 
 class TestEverySettingHasAReader:
-    """F35 lock: a settings field nothing reads is a decoy knob.
+    """F35 lock, extended to the settings catalogue (D108): a setting
+    nothing reads is a decoy knob.
 
     The 2026-09-16 audit, and two addenda after it, each found fields that
     were validated and documented but read by nothing
     (``EMBEDDING_DEVICE``, ``PROVIDER_TIMEOUT``, ``HUGGING_FACE_TOKEN``, …).
-    Every field must be read through a settings object somewhere in ``src/``
-    outside ``config/settings.py``, or be on the reviewed allow-list above.
+    Every catalogue entry is a settings field and every settings field is a
+    catalogue entry; each must be read through a settings object somewhere
+    in ``src/`` outside ``config/`` (the catalogue's own cross-checks do not
+    count), or be on the reviewed allow-list above.
     """
 
     @staticmethod
@@ -1070,36 +1112,68 @@ class TestEverySettingHasAReader:
         root = Path(__file__).resolve().parents[2] / "src" / "sec_generative_search"
         lines: list[str] = []
         for path in root.rglob("*.py"):
-            if path.name == "settings.py" and path.parent.name == "config":
+            if path.parent.name == "config":
                 continue
             lines.extend(path.read_text(encoding="utf-8").splitlines())
         return lines
 
+    @pytest.mark.decision("D108")
+    def test_catalogue_entries_are_exactly_the_settings_fields(self) -> None:
+        fields: set[tuple[str, str]] = set()
+        for section, info in Settings.model_fields.items():
+            model = info.default_factory
+            assert model is not None
+            fields.update((section, field) for field in model.model_fields)
+        entries = {(entry.section, entry.field) for entry in cat.ENTRIES}
+        assert entries == fields
+        # The catalogue key is the variable pydantic-settings reads.
+        for entry in cat.ENTRIES:
+            model = Settings.model_fields[entry.section].default_factory
+            assert model is not None
+            prefix = model.model_config.get("env_prefix", "")
+            assert f"{prefix}{entry.field}".upper() == entry.key
+
+    @pytest.mark.decision("D108")
     def test_every_field_is_read(self) -> None:
         import re
 
         lines = self._source_lines()
         unread: list[str] = []
-        for section, info in Settings.model_fields.items():
-            model = info.default_factory
-            assert model is not None
-            for field in model.model_fields:
-                if (section, field) in _READER_ALLOW_LIST:
-                    continue
-                pattern = re.compile(
-                    rf"(\b{section}|_{section}_settings|{section}_settings|\bsettings|\bs|\bcfg)"
-                    rf"\.{field}\b|getattr\([^)]*[\"']{field}[\"']"
-                )
-                if not any(pattern.search(line) for line in lines):
-                    unread.append(f"{section}.{field}")
-        assert unread == [], f"settings fields with no reader in src/: {unread}"
+        for entry in cat.ENTRIES:
+            section, field = entry.section, entry.field
+            if (section, field) in _READER_ALLOW_LIST:
+                continue
+            pattern = re.compile(
+                rf"(\b{section}|_{section}_settings|{section}_settings|\bsettings|\bs|\bcfg)"
+                rf"\.{field}\b|getattr\([^)]*[\"']{field}[\"']"
+            )
+            if not any(pattern.search(line) for line in lines):
+                unread.append(entry.key)
+        assert unread == [], f"catalogue entries with no reader in src/: {unread}"
 
-    def test_allow_listed_fields_are_really_consumed_in_settings(self) -> None:
+    @pytest.mark.decision("D108")
+    def test_allow_listed_fields_are_really_consumed_in_config(self) -> None:
         text = (
             Path(__file__).resolve().parents[2] / "src/sec_generative_search/config/settings.py"
         ).read_text(encoding="utf-8")
-        for (_section, field), _why in _READER_ALLOW_LIST.items():
-            assert text.count(f"self.{field}") + text.count(f'"{field}"') >= 1, field
+        cross_checked = {key for check in cat.CROSS_CHECKS for key in check.keys}
+        for (section, field), _why in _READER_ALLOW_LIST.items():
+            key = f"{cat.SECTION_PREFIX[section]}{field}".upper()
+            consumed = text.count(f"self.{field}") + text.count(f'"{field}"')
+            assert consumed >= 1 or key in cross_checked, field
+
+    @pytest.mark.decision("D108")
+    def test_every_provider_key_has_a_reader(self) -> None:
+        """The provider-key variables are read through the catalogue only:
+        ``read_provider_default_key`` has a caller outside ``config/``, and
+        every variable belongs to a registered provider."""
+        from sec_generative_search.providers.registry import ProviderRegistry
+
+        assert any("read_provider_default_key(" in line for line in self._source_lines())
+        registered = {
+            entry.name for entry in ProviderRegistry.all_entries(include_unavailable=True)
+        }
+        assert {entry.provider for entry in cat.PROVIDER_KEYS} <= registered
 
 
 # Variables .env.example may advertise that are read outside ``Settings``:
@@ -1235,3 +1309,123 @@ class TestValidationErrorsNeverEchoConfiguredValues:
         with pytest.raises(ValueError, match="mutually exclusive") as excinfo:
             DatabaseSettings()
         assert not any(piece in str(excinfo.value) for piece in self._pieces(self._DB_KEY))
+
+    # SV-F12: the validators that stay outside the catalogue name the
+    # variable, never the URL or the path.
+    _URL_PASSWORD = "Pq9xV4mT7kL2Rw8N"  # pragma: allowlist secret
+
+    @pytest.mark.decision("D014", "D108")
+    @pytest.mark.parametrize(
+        "base_url",
+        [
+            "ftp://admin:Pq9xV4mT7kL2Rw8N@127.0.0.1/v1",  # pragma: allowlist secret
+            "http://admin:Pq9xV4mT7kL2Rw8N@/v1",  # pragma: allowlist secret
+        ],
+    )
+    def test_local_llm_url_error_carries_no_credential(
+        self, clean_env: pytest.MonkeyPatch, base_url: str
+    ) -> None:
+        clean_env.setenv("LOCAL_LLM_BASE_URL", base_url)
+        for build in (LocalLLMSettings, Settings):
+            with pytest.raises(ValidationError) as excinfo:
+                build()
+            rendered = str(excinfo.value)
+            assert "LOCAL_LLM_BASE_URL must" in rendered
+            assert self._URL_PASSWORD not in rendered
+            assert "admin" not in rendered
+
+    @pytest.mark.decision("D014", "D108")
+    @pytest.mark.parametrize(
+        "env", ["DB_METADATA_DB_PATH", "DB_CHROMA_PATH", "PROVIDER_CATALOGUE_OVERLAY_PATH"]
+    )
+    def test_path_error_carries_no_path(self, clean_env: pytest.MonkeyPatch, env: str) -> None:
+        clean_env.setenv(env, "/sv-f12-decoy-dir/outside/file")
+        with pytest.raises(ValidationError) as excinfo:
+            Settings()
+        rendered = str(excinfo.value)
+        assert f"{env} resolves outside the project directory" in rendered
+        assert "sv-f12-decoy-dir" not in rendered
+
+    @pytest.mark.decision("D014", "D108")
+    def test_symlink_error_carries_no_path(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sv-f12-real").mkdir()
+        (tmp_path / "sv-f12-link").symlink_to(tmp_path / "sv-f12-real")
+        clean_env.setenv("DB_METADATA_DB_PATH", "sv-f12-link/metadata.sqlite")
+        with pytest.raises(ValidationError) as excinfo:
+            DatabaseSettings()
+        rendered = str(excinfo.value)
+        assert "DB_METADATA_DB_PATH passes through a symlink" in rendered
+        assert "sv-f12-link" not in rendered
+
+    @pytest.mark.decision("D014", "D108")
+    def test_secret_file_errors_carry_no_path(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        empty = tmp_path / "sv-f12-empty.key"
+        empty.write_text("\n")
+        for path in (tmp_path / "sv-f12-missing.key", tmp_path, empty):
+            clean_env.setenv("DB_ENCRYPTION_KEY_FILE", str(path))
+            with pytest.raises(ValidationError) as excinfo:
+                DatabaseSettings()
+            rendered = str(excinfo.value)
+            assert "DB_ENCRYPTION_KEY_FILE " in rendered
+            assert str(tmp_path) not in rendered
+
+
+@pytest.mark.security
+@pytest.mark.decision("D005", "D014")
+class TestRootLoadAcceptsFileSecrets:
+    """SV-F11: every secret is a file (D5, D14), so the root ``Settings()``,
+    the load ``get_settings()`` runs at API and CLI start, must accept the
+    ``*_FILE`` form.  The root used to re-validate each nested model, which
+    re-ran its resolver on an already-resolved secret and refused it as
+    "mutually exclusive" with its own file."""
+
+    _DB_KEY = "Tn6Rv2Xq8Lm4Wk0Pz7Hc3Gb9Jd5Fs1Ya"  # pragma: allowlist secret
+    _PEPPER = "Bq3Nz7Kx1Vm5Rt9Lc2Hw6Pj0Gd4Sf8Ye"  # pragma: allowlist secret
+    _TOKEN = "root-load-demo-reset-token-0123456789abcdef"  # pragma: allowlist secret
+
+    def _write(self, tmp_path: Path, name: str, value: str) -> str:
+        path = tmp_path / name
+        path.write_text(value + "\n")
+        return str(path)
+
+    def test_root_load_reads_every_file_secret(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", self._write(tmp_path, "db.key", self._DB_KEY))
+        clean_env.setenv("API_AUTH_PEPPER_FILE", self._write(tmp_path, "pepper", self._PEPPER))
+        clean_env.setenv("API_DEMO_MODE", "true")
+        clean_env.setenv(
+            "API_DEMO_RESET_TOKEN_FILE", self._write(tmp_path, "demo.token", self._TOKEN)
+        )
+        settings = reload_settings()
+        assert settings.database.encryption_key == self._DB_KEY
+        assert settings.api.auth_pepper == self._PEPPER
+        assert settings.api.demo_reset_token == self._TOKEN
+
+    @pytest.mark.parametrize(
+        ("env", "name"),
+        [("DB_ENCRYPTION_KEY_FILE", "db.key"), ("API_AUTH_PEPPER_FILE", "pepper")],
+    )
+    def test_each_file_secret_alone_loads_at_the_root(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path, env: str, name: str
+    ) -> None:
+        clean_env.setenv(env, self._write(tmp_path, name, self._DB_KEY))
+        Settings()
+
+    def test_value_and_file_together_are_still_refused_at_the_root(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        clean_env.setenv("DB_ENCRYPTION_KEY", self._DB_KEY)
+        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", self._write(tmp_path, "db.key", self._DB_KEY))
+        with pytest.raises(ValidationError, match="mutually exclusive"):
+            Settings()
+
+    def test_every_nested_section_is_validated_once_by_its_factory(self) -> None:
+        for section, info in Settings.model_fields.items():
+            assert info.default_factory is not None, section
+            assert info.validate_default is False, section

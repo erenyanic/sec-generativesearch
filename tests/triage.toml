@@ -481,9 +481,14 @@ reason = "Constants; unchanged by the rebuild."
 
 [files."tests/config/test_settings.py"]
 class = "rewrite"
-step = "1, 2, 3"
+step = "0, 1, 2, 3"
 decisions = ["D014", "D047", "D108"]
-reason = "Settings models; the SQLCipher and demo-reset settings retire at steps 1 and 2 (retire list); the catalogue replaces the reader rule at step 3."
+reason = "Settings models; the reader lock and the moved bound and cross-check refusals rewritten for the catalogue at WI-0.7; the SQLCipher and demo-reset settings retire at steps 1 and 2 (retire list); the catalogue replaces the reader rule at step 3."
+
+[files."tests/config/test_settings_catalogue.py"]
+class = "keep"
+decisions = ["D108"]
+reason = "The settings catalogue (WI-0.7): generated bound tests, a refusal per cross-check, the environment-read lock; browser entries join at step 3."
 
 [files."tests/core/test_correlation.py"]
 class = "rewrite"

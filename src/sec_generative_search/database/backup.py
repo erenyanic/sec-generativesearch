@@ -31,7 +31,7 @@ a subsequent :class:`MetadataRegistry` open will run the pending
 migrations naturally.
 
 Surface-agnostic and credential-free.  The encryption key is resolved
-on-demand via :func:`_resolve_runtime_encryption_key` rather than held
+on-demand via :func:`resolve_runtime_encryption_key` rather than held
 on the service so that no long-lived attribute carries the secret —
 mirrors the operator-scope contract from :class:`ReindexService`.
 """
@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sec_generative_search.config.constants import COLLECTION_NAME
-from sec_generative_search.config.settings import get_settings
+from sec_generative_search.config.settings import get_settings, resolve_runtime_encryption_key
 from sec_generative_search.core.exceptions import (
     DatabaseError,
     EmbeddingCollectionMismatchError,
@@ -61,10 +61,7 @@ from sec_generative_search.core.types import (
     EmbedderStamp,
     RestoreReport,
 )
-from sec_generative_search.database.metadata import (
-    _get_sqlite_module,
-    _resolve_runtime_encryption_key,
-)
+from sec_generative_search.database.metadata import _get_sqlite_module
 from sec_generative_search.database.migrations import MIGRATIONS
 
 if TYPE_CHECKING:
@@ -228,7 +225,7 @@ class BackupService:
         # Resolve the encryption key on-demand from the environment
         # rather than holding it on ``self`` — keeps the service
         # credential-free for the parametrised security test.
-        encryption_key = _resolve_runtime_encryption_key(get_settings().database.encryption_key)
+        encryption_key = resolve_runtime_encryption_key(get_settings().database.encryption_key)
 
         embedder_stamp = self._read_embedder_stamp()
         schema_version = self._read_schema_version(encryption_key)
@@ -378,9 +375,7 @@ class BackupService:
                 "Upgrade the application before restoring.",
             )
 
-        host_encryption_key = _resolve_runtime_encryption_key(
-            get_settings().database.encryption_key
-        )
+        host_encryption_key = resolve_runtime_encryption_key(get_settings().database.encryption_key)
         host_encrypted = self._is_encrypted_runtime(host_encryption_key)
         if artefact_encrypted != host_encrypted:
             raise DatabaseError(
