@@ -2655,6 +2655,7 @@ def test_ci_workflow_carries_core_quality_gates(ci_workflow: str) -> None:
         ("mypy", "mypy type check"),
         ("pnpm test", "Vitest frontend suite (pnpm test)"),
         ("pnpm build", "Next.js production build (pnpm build)"),
+        ("tests/ci_signing.py drill", "test-key signing drill (D112, WI-0.8)"),
     ):
         assert _runs(predicate), (
             f"ci.yml no longer invokes the {gate} gate (no `run:` step contains "
@@ -2934,6 +2935,113 @@ def test_only_the_embedder_job_asks_for_the_real_model(ci_workflow: str) -> None
     }
     assert asking == {"embedder"}
     assert "SEC_GS_TEST_REAL_EMBEDDER" not in str(jobs["embedder"].get("env", {}))
+
+
+# ---------------------------------------------------------------------------
+# CI's test signing with throwaway keys (D112; WI-0.8)
+#
+#   - EVERY RUN. The `signing` job has no condition (it needs no secret, so it runs
+#     on a fork's pull request too) and needs the frontend job's build.
+#   - THE BYTES BUILT. The frontend job publishes its build's SHA-256 as a job
+#     output; the signing job checks the downloaded build against it before signing.
+#   - OFFLINE. The drill runs in a fresh network namespace (`sudo unshare --net`),
+#     dropped back to the runner user, with the system Python; the script refuses
+#     to start with any route but loopback (tests/ops/test_ci_signing.py).
+#   - PINNED COSIGN. cosign arrives only through `tests/ci_signing.py
+#     install-cosign`, which checks the pinned SHA-256; no installer action.
+#   - NOTHING LEAVES. The job reads no secret, asks for no token, uploads and caches
+#     nothing: the throwaway keys die with the runner.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def signing_job(ci_workflow: str) -> dict[str, Any]:
+    return yaml.safe_load(ci_workflow)["jobs"]["signing"]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D112")
+def test_ci_signing_job_runs_the_drill_offline_on_every_run(
+    signing_job: dict[str, Any],
+) -> None:
+    assert "if" not in signing_job, "the drill needs no secret: it runs on every run"
+    assert signing_job["needs"] == "frontend"
+    for step in signing_job["steps"]:
+        assert "if" not in step and "continue-on-error" not in step, step.get("name")
+    drill = _step(signing_job, "Sign and verify offline with throwaway keys")
+    command = " ".join(drill["run"].replace("\\\n", " ").split())
+    assert command.startswith(
+        'sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- '
+        "/usr/bin/python3 tests/ci_signing.py drill "
+    ), "the drill runs as the runner user in a fresh network namespace"
+    assert '"$WHEEL_DIR"/*.whl "$FRONTEND_TAR"' in command, "both test builds are signed"
+    assert drill["env"]["FRONTEND_TAR"] == "${{ runner.temp }}/frontend/frontend-build.tar"
+    for name in ("COSIGN", "SIGNING_DIR", "WHEEL_DIR"):
+        assert drill["env"][name].startswith("${{ runner.temp }}/"), name
+    # The wheel is built as the image's project stage builds it.
+    build = _step(signing_job, "Build the wheel")["run"]
+    assert "--require-hashes --no-deps -r deploy/requirements-build.txt" in build
+    assert "pip wheel --no-deps --no-build-isolation" in build
+
+
+@pytest.mark.security
+@pytest.mark.decision("D112")
+def test_ci_signs_only_the_frontend_build_the_frontend_job_made(
+    ci_workflow: str, signing_job: dict[str, Any]
+) -> None:
+    frontend = yaml.safe_load(ci_workflow)["jobs"]["frontend"]
+    assert frontend["outputs"]["build-sha256"] == "${{ steps.pack.outputs.sha256 }}"
+    (pack,) = [s for s in frontend["steps"] if s.get("id") == "pack"]
+    assert ".next/standalone .next/static" in pack["run"], "what Dockerfile.frontend ships"
+    assert 'sha256sum "$FRONTEND_TAR"' in pack["run"] and "$GITHUB_OUTPUT" in pack["run"]
+    upload = _step(frontend, "Hand the frontend build to the signing job")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"] == pack["env"]["FRONTEND_TAR"]
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["retention-days"] == 1
+    fetch = _step(signing_job, "Fetch the frontend build")
+    assert fetch["uses"].startswith("actions/download-artifact@")
+    assert fetch["with"]["name"] == upload["with"]["name"]
+    check = _step(signing_job, "Check the frontend build is the one the frontend job made")
+    assert check["env"]["EXPECTED_SHA256"] == "${{ needs.frontend.outputs.build-sha256 }}"
+    assert "sha256sum --check --strict" in check["run"]
+    names = [step.get("name") for step in signing_job["steps"]]
+    assert names.index(check["name"]) < names.index(
+        "Sign and verify offline with throwaway keys"
+    ), "the hash is checked before anything is signed"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D112", "D046")
+def test_ci_installs_cosign_only_through_the_pinned_helper(ci_workflow: str) -> None:
+    assert "cosign-installer" not in ci_workflow
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    installs = [
+        (name, step["run"])
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if "install-cosign" in step.get("run", "")
+    ]
+    assert installs == [("signing", 'python tests/ci_signing.py install-cosign "$COSIGN"')]
+    for name, job in jobs.items():
+        for step in job.get("steps", []):
+            run = step.get("run", "")
+            assert not re.search(r"\b(curl|wget)\b[^\n]*cosign", run), (name, step.get("name"))
+    helper = (_REPO_ROOT / "tests" / "ci_signing.py").read_text(encoding="utf-8")
+    assert re.search(r'^COSIGN_VERSION = "v\d+\.\d+\.\d+"$', helper, re.M)
+    assert re.search(r'^COSIGN_SHA256 = \(\s*"[0-9a-f]{64}"', helper, re.M)
+
+
+@pytest.mark.security
+@pytest.mark.decision("D112")
+def test_ci_signing_job_reads_no_secret_and_keeps_nothing(signing_job: dict[str, Any]) -> None:
+    text = yaml.safe_dump(signing_job)
+    assert "secrets." not in text, "throwaway keys need no secret"
+    assert "permissions" not in signing_job, "the workflow's read-only token is enough"
+    assert "id-token" not in text, "no keyless signing, no OIDC token"
+    for step in signing_job["steps"]:
+        uses = str(step.get("uses", ""))
+        assert not uses.startswith(("actions/upload-artifact", "actions/cache")), uses
 
 
 # ---------------------------------------------------------------------------

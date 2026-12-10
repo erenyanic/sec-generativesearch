@@ -668,6 +668,12 @@ step = "6"
 decisions = ["D129"]
 reason = "CI's fetch of the real embedder model (WI-0.5); moves with the model to the embedding service at step 6."
 
+[files."tests/ops/test_ci_signing.py"]
+class = "rewrite"
+step = "6, 7"
+decisions = ["D112"]
+reason = "CI's test signing with throwaway keys (WI-0.8); images join at step 6, the release manifest, the bundle and the release verifier at step 7."
+
 [files."tests/ops/test_deployment_artifacts.py"]
 class = "rewrite"
 step = "0, 1, 2, 5, 6, 7"

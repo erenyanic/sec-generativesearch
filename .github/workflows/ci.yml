@@ -390,6 +390,9 @@ jobs:
     # single CI report reflects the whole tree.
     name: Frontend (Next.js)
     runs-on: ubuntu-latest
+    outputs:
+      # D112 (WI-0.8): the signing job signs this build only if its hash matches.
+      build-sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
         working-directory: frontend
@@ -449,3 +452,90 @@ jobs:
         # build-only devDependency CVE does not block a PR; runtime
         # CVEs reach the browser and are non-negotiable.
         run: pnpm audit:ci
+
+      - name: Pack the frontend build for signing
+        # D112 (WI-0.8): what the frontend image ships (Dockerfile.frontend copies
+        # .next/standalone and .next/static), packed reproducibly. Its SHA-256 is a
+        # job output, so the signing job signs only the bytes this job built.
+        id: pack
+        env:
+          FRONTEND_TAR: ${{ runner.temp }}/frontend-build.tar
+        run: |
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -cf "$FRONTEND_TAR" .next/standalone .next/static
+          echo "sha256=$(sha256sum "$FRONTEND_TAR" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Hand the frontend build to the signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: frontend-build
+          path: ${{ runner.temp }}/frontend-build.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  signing:
+    # D112 (WI-0.8): CI signs its test builds with throwaway keys and verifies the
+    # chain with no network. tests/ci_signing.py makes a test root and a test
+    # release key, has the root sign "test key K is valid for this product", signs
+    # the wheel and the frontend build, deletes the private keys, verifies root →
+    # statement → key → artefacts, and requires every negative (a tampered
+    # artefact, an unnamed key, another root, an altered statement) to fail. The
+    # whole drill runs in a fresh network namespace: it refuses to start with any
+    # route but loopback, and no signature reaches a transparency log. No secret
+    # is read and nothing is uploaded; the keys die with the runner. Images join at
+    # step 6, the release manifest and the bundle at step 7.
+    name: Test signing
+    needs: frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.16"
+          cache: pip
+
+      - name: Build the wheel
+        # As the image's project stage builds it: hatchling by hash, no isolation.
+        env:
+          WHEEL_DIR: ${{ runner.temp }}/wheel
+        run: |
+          python -m pip install --require-hashes --no-deps -r deploy/requirements-build.txt
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir "$WHEEL_DIR" .
+
+      - name: Fetch the frontend build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: frontend-build
+          path: ${{ runner.temp }}/frontend
+
+      - name: Check the frontend build is the one the frontend job made
+        # An empty or different hash fails: sha256sum reads no valid line.
+        env:
+          FRONTEND_TAR: ${{ runner.temp }}/frontend/frontend-build.tar
+          EXPECTED_SHA256: ${{ needs.frontend.outputs.build-sha256 }}
+        run: printf '%s  %s\n' "$EXPECTED_SHA256" "$FRONTEND_TAR" | sha256sum --check --strict
+
+      - name: Install cosign
+        # The release tests/ci_signing.py pins, refused unless its SHA-256 matches.
+        env:
+          COSIGN: ${{ runner.temp }}/cosign/cosign
+        run: python tests/ci_signing.py install-cosign "$COSIGN"
+
+      - name: Sign and verify offline with throwaway keys
+        # sudo only to create the network namespace; setpriv drops back to the
+        # runner user before Python starts. The system Python: the script uses the
+        # standard library only, and sudo clears the setup-python environment.
+        env:
+          COSIGN: ${{ runner.temp }}/cosign/cosign
+          SIGNING_DIR: ${{ runner.temp }}/signing
+          WHEEL_DIR: ${{ runner.temp }}/wheel
+          FRONTEND_TAR: ${{ runner.temp }}/frontend/frontend-build.tar
+        run: |
+          sudo unshare --net -- \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups -- \
+            /usr/bin/python3 tests/ci_signing.py drill \
+              --cosign "$COSIGN" --work "$SIGNING_DIR" \
+              "$WHEEL_DIR"/*.whl "$FRONTEND_TAR"
