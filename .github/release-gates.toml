@@ -1,0 +1,132 @@
+# The 1.0 gates (D118, D109; WI-0.9): E1 to E17, each with its status.
+#
+# name     = the gate's short name; what it measures and its pass rule are not here.
+# status   = "open", "passed" or "waived". Only the owner sets "passed" or "waived";
+#            a waiver needs a written reason (D109).
+# evidence = a link to the gate's record; empty while the gate is open.
+# date     = when the status was last set (a TOML date, YYYY-MM-DD).
+# reason   = on a waived gate only: why it was waived. The v1.0.0 tag run copies
+#            each waiver and its reason into the release notes.
+#
+# The v1.0.0 tag run (WI-7.8) refuses while any gate is open.
+# Checked by tests/ops/test_release_gates.py: exactly E1 to E17, in order, one entry
+# each, only these keys and only the three statuses.
+
+[[gate]]
+id = "E1"
+name = "Load test on T4 and L4"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E2"
+name = "Calibration on T4, L4 and G4"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E3"
+name = "Evaluation kit, retrieval half"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E4"
+name = "Evaluation kit, answer half"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E5"
+name = "Fault suite"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E6"
+name = "Restore drill"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E7"
+name = "Upgrade matrix"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E8"
+name = "PostgreSQL version"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E9"
+name = "Podman matrix"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E10"
+name = "Signing drill"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E11"
+name = "Prompt review"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E12"
+name = "Documentation review"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E13"
+name = "Licences"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E14"
+name = "Monitoring wording"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E15"
+name = "The checkpoint"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E16"
+name = "Agent security review"
+status = "open"
+evidence = ""
+date = 2026-12-11
+
+[[gate]]
+id = "E17"
+name = "AWS and Azure"
+status = "open"
+evidence = ""
+date = 2026-12-11

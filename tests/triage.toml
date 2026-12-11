@@ -697,6 +697,12 @@ step = "6"
 decisions = ["D081"]
 reason = "Grafana dashboard and metric names; rebuilt at step 6."
 
+[files."tests/ops/test_release_gates.py"]
+class = "rewrite"
+step = "7"
+decisions = ["D118"]
+reason = "The tracked 1.0 gates file, E1 to E17 and three statuses (WI-0.9); the v1.0.0 tag run that reads it joins at step 7 (WI-7.8)."
+
 [files."tests/ops/test_test_lists.py"]
 class = "keep"
 decisions = ["D106", "D125"]
