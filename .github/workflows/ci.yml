@@ -318,12 +318,53 @@ jobs:
         # Adding a Chroma server, an HttpClient, or an authz provider makes
         # every one of these live and MUST remove the matching ignore in
         # that same change.
+        #
+        # orjson 3.13.0 (added 2026-12-11; SV-F13). Four advisories published
+        # 2026-12-08 to 2026-12-10 with no fixed release: 3.13.0 is the PyPI
+        # head and the last affected version, and the key-collision flaw
+        # reaches back to 2.0.10, so no version clears them all. orjson is
+        # not ours: chromadb and edgartools require it, and FastAPI imports
+        # it optionally. In this product only edgartools calls it, and only
+        # orjson.loads on SEC's JSON (the submissions lists and the ticker
+        # lists), fetched over HTTPS from sec.gov.
+        #
+        #   CVE-2026-120506 (PYSEC-2026-4406) and CVE-2026-111186
+        #     (PYSEC-2026-4404) — heap overflows in orjson.dumps() on
+        #     nested or mixed arrays. NOT applicable: nothing on the
+        #     product's paths calls orjson.dumps. edgartools only loads;
+        #     chromadb dumps only in its HTTP client and server (never
+        #     used, see above); FastAPI only in ORJSONResponse, which
+        #     src/ never uses.
+        #
+        #   CVE-2026-111189 (PYSEC-2026-4405) — use-after-free in
+        #     orjson.loads() on a released memoryview. NOT applicable:
+        #     edgartools passes bytes or str, never a memoryview.
+        #
+        #   CVE-2026-111182 (PYSEC-2026-4403) — orjson.loads() caches
+        #     object keys by a 64-bit hash without comparing them, so a
+        #     colliding key can stand in for another, also in a later
+        #     document in the same process. NOT applicable in this usage:
+        #     an attacker must choose the JSON's keys, and every document
+        #     the product decodes has SEC's fixed keys (filers reach only
+        #     values). Company facts, whose keys include filer-defined
+        #     concept names, and the full-text search are never called.
+        #
+        # The preconditions are ENFORCED by tests/ops/
+        # test_deployment_artifacts.py::test_src_never_hands_orjson_untrusted_input
+        # (no orjson, ORJSONResponse, company facts or full-text search in
+        # src/), and ::test_orjson_ignores_hold_only_for_the_reviewed_version
+        # goes red when the lock moves off orjson 3.13.0, so the release
+        # with the fix forces this re-audit: drop the four ignores then.
         run: |
           python -m pip_audit -r deploy/requirements.txt --disable-pip \
             --ignore-vuln CVE-2026-45829 \
             --ignore-vuln CVE-2026-45830 \
             --ignore-vuln CVE-2026-45831 \
-            --ignore-vuln CVE-2026-45833
+            --ignore-vuln CVE-2026-45833 \
+            --ignore-vuln CVE-2026-111182 \
+            --ignore-vuln CVE-2026-111186 \
+            --ignore-vuln CVE-2026-111189 \
+            --ignore-vuln CVE-2026-120506
 
       - name: Audit the locked test and lint tools
         run: python -m pip_audit -r deploy/requirements-dev.txt --disable-pip

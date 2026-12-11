@@ -43,13 +43,18 @@ jobs:
 
       - name: Audit the API release-image lock
         # Same command and reviewed ignore set as the ci.yml lock-audit step;
-        # the justification for each ignored chromadb advisory lives there.
+        # the justification for each ignored chromadb and orjson advisory
+        # lives there.
         run: |
           python -m pip_audit -r deploy/requirements.txt --disable-pip \
             --ignore-vuln CVE-2026-45829 \
             --ignore-vuln CVE-2026-45830 \
             --ignore-vuln CVE-2026-45831 \
-            --ignore-vuln CVE-2026-45833
+            --ignore-vuln CVE-2026-45833 \
+            --ignore-vuln CVE-2026-111182 \
+            --ignore-vuln CVE-2026-111186 \
+            --ignore-vuln CVE-2026-111189 \
+            --ignore-vuln CVE-2026-120506
 
       - name: Audit the image's locked build backends
         # Same command as the ci.yml step: hatchling and setuptools, by hash (D46).

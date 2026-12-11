@@ -3071,13 +3071,27 @@ _CHROMA_RCE_KEYWORD = "trust_remote_code"
 # Substrings identifying Chroma's authn/authz provider stack (CVE-2026-45831).
 _CHROMA_AUTHZ_MARKERS = ("AuthorizationProvider", "AuthenticationProvider", "SimpleRBAC")
 
-_EXPECTED_PIP_AUDIT_IGNORES = frozenset(
+# The four orjson 3.13.0 advisories (SV-F13): reviewed 2026-12-11, no fixed release.
+# Their preconditions are locked further down (``test_src_never_hands_orjson_…``).
+_ORJSON_PIP_AUDIT_IGNORES = frozenset(
     {
-        "CVE-2026-45829",
-        "CVE-2026-45830",
-        "CVE-2026-45831",
-        "CVE-2026-45833",
+        "CVE-2026-111182",
+        "CVE-2026-111186",
+        "CVE-2026-111189",
+        "CVE-2026-120506",
     }
+)
+
+_EXPECTED_PIP_AUDIT_IGNORES = (
+    frozenset(
+        {
+            "CVE-2026-45829",
+            "CVE-2026-45830",
+            "CVE-2026-45831",
+            "CVE-2026-45833",
+        }
+    )
+    | _ORJSON_PIP_AUDIT_IGNORES
 )
 
 _IGNORE_VULN_RE = re.compile(r"--ignore-vuln\s+(\S+)")
@@ -3253,7 +3267,7 @@ def test_the_chromadb_scan_actually_finds_planted_violations() -> None:
 
 @pytest.mark.security
 def test_ci_pip_audit_ignore_set_is_exactly_the_reviewed_cves(ci_workflow: str) -> None:
-    """Pin the ``--ignore-vuln`` set so a fifth suppression is a reviewed edit.
+    """Pin the ``--ignore-vuln`` set so any further suppression is a reviewed edit.
 
     Suppressing a CVE is a security decision with an expiry condition
     (a fixed release ships, or the reachability argument stops holding).
@@ -3279,7 +3293,7 @@ def test_ci_pip_audit_ignore_set_is_exactly_the_reviewed_cves(ci_workflow: str) 
     stale = _EXPECTED_PIP_AUDIT_IGNORES - found
     assert not stale, (
         f"ci.yml no longer suppresses {sorted(stale)}, but the locker still expects it. "
-        "If a fixed chromadb release shipped and the ignore was dropped, drop it from "
+        "If a fixed release shipped and the ignore was dropped, drop it from "
         "_EXPECTED_PIP_AUDIT_IGNORES too (and re-audit the rest)"
     )
 
@@ -3288,7 +3302,7 @@ def test_ci_pip_audit_ignore_set_is_exactly_the_reviewed_cves(ci_workflow: str) 
 @pytest.mark.parametrize("workflow", _WORKFLOW_FILES, ids=lambda path: path.name)
 def test_no_workflow_suppresses_an_unreviewed_cve(workflow: Path) -> None:
     # The reviewed set above is pinned against ci.yml; this closes the side door
-    # of adding a fifth suppression in any other workflow (e.g. the scheduled
+    # of adding another suppression in any other workflow (e.g. the scheduled
     # lock audit).
     unreviewed = (
         set(_IGNORE_VULN_RE.findall(workflow.read_text(encoding="utf-8")))
@@ -3296,6 +3310,178 @@ def test_no_workflow_suppresses_an_unreviewed_cve(workflow: Path) -> None:
     )
     assert not unreviewed, (
         f"{workflow.name} suppresses CVEs outside the reviewed set: {sorted(unreviewed)}"
+    )
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_the_scheduled_audit_suppresses_exactly_the_reviewed_cves() -> None:
+    """The weekly lock audit runs ci.yml's command with the same ignore set.
+
+    A reviewed ignore missing there turns the scheduled run red for a reviewed
+    advisory; an extra one is caught above. Pinned both ways, as for ci.yml.
+    """
+    found = {
+        token
+        for command in _workflow_run_commands(_AUDIT_WORKFLOW.read_text(encoding="utf-8"))
+        if f"-r {_API_LOCK_IN_CONTEXT}" in command
+        for token in _ignored_vulns(command)
+    }
+    assert found == _EXPECTED_PIP_AUDIT_IGNORES, (
+        f"dependency-audit.yml's API-lock audit ignores {sorted(found)}; "
+        f"ci.yml's reviewed set is {sorted(_EXPECTED_PIP_AUDIT_IGNORES)}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# orjson lockers (SV-F13)
+# ---------------------------------------------------------------------------
+#
+# The image lock carries orjson 3.13.0 (chromadb and edgartools require it). Four
+# advisories against it have no fixed release, so ci.yml suppresses them on two
+# preconditions that these lockers make executable: nothing in ``src/`` calls
+# orjson, FastAPI's ``ORJSONResponse``, or an edgartools API that decodes JSON
+# whose keys a filer chooses (company facts, the full-text search); and the
+# suppression holds only for the reviewed version, so the release that fixes
+# them forces the re-audit.
+
+_ORJSON_REVIEWED_VERSION = "3.13.0"
+
+# edgartools APIs that decode filer-chosen keys (XBRL concept names in company
+# facts) or arbitrary search payloads through orjson.loads.
+_ORJSON_UNTRUSTED_EDGAR_NAMES = frozenset(
+    {
+        "get_facts",
+        "get_company_facts",
+        "EntityFacts",
+        "facts",
+        "search_filings",
+        "EFTSSearch",
+        "resolve_accession",
+    }
+)
+_ORJSON_UNTRUSTED_EDGAR_MODULES = ("edgar.entity.entity_facts", "edgar.search")
+
+
+def _orjson_exposure_violations(source: str, label: str) -> list[str]:
+    """Every use in *source* that would hand orjson input the suppression excludes."""
+    violations: list[str] = []
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "orjson":
+                    violations.append(f"{label}:{node.lineno}: import {alias.name}")
+                if alias.name.startswith(_ORJSON_UNTRUSTED_EDGAR_MODULES):
+                    violations.append(f"{label}:{node.lineno}: import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[0] == "orjson" or module.startswith(
+                _ORJSON_UNTRUSTED_EDGAR_MODULES
+            ):
+                violations.append(f"{label}:{node.lineno}: from {module} import ...")
+            for alias in node.names:
+                if alias.name == "ORJSONResponse" or (
+                    module.split(".")[0] == "edgar" and alias.name in _ORJSON_UNTRUSTED_EDGAR_NAMES
+                ):
+                    violations.append(f"{label}:{node.lineno}: from {module} import {alias.name}")
+        elif isinstance(node, ast.Name) and node.id == "ORJSONResponse":
+            violations.append(f"{label}:{node.lineno}: ORJSONResponse")
+        elif isinstance(node, ast.Attribute) and (
+            node.attr == "ORJSONResponse" or node.attr in _ORJSON_UNTRUSTED_EDGAR_NAMES
+        ):
+            violations.append(f"{label}:{node.lineno}: .{node.attr}")
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and (node.value == "orjson" or node.value.startswith(_ORJSON_UNTRUSTED_EDGAR_MODULES))
+        ):
+            # ``importlib.import_module("orjson")`` and friends.
+            violations.append(f"{label}:{node.lineno}: {node.value!r} by name")
+    return violations
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_src_never_hands_orjson_untrusted_input() -> None:
+    """``src/`` stays off every orjson path the SV-F13 suppressions exclude.
+
+    No orjson import (``dumps`` is where two of the four advisories live), no
+    ``ORJSONResponse``, and none of edgartools' company-facts or full-text-search
+    APIs, whose JSON keys a filer or a query can choose (the key-collision
+    advisory). The moment one appears, remove the matching ignores in ci.yml and
+    dependency-audit.yml in the same change.
+    """
+    violations: list[str] = []
+    for path in sorted(_SRC_ROOT.rglob("*.py")):
+        violations.extend(
+            _orjson_exposure_violations(
+                path.read_text(encoding="utf-8"), str(path.relative_to(_REPO_ROOT))
+            )
+        )
+    assert not violations, (
+        "src/ reaches orjson input that the reviewed orjson suppressions in ci.yml "
+        "assume is unreachable (SV-F13). Revert the change or remove the four orjson "
+        "--ignore-vuln entries in the same commit:\n  " + "\n  ".join(violations)
+    )
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_the_orjson_scan_actually_finds_planted_violations() -> None:
+    planted = (
+        "import orjson\n",
+        "import orjson as fast\n",
+        "from orjson import dumps\n",
+        "import importlib\nmod = importlib.import_module('orjson')\n",
+        "from fastapi.responses import ORJSONResponse\n",
+        "import fastapi.responses\nr = fastapi.responses.ORJSONResponse({})\n",
+        "facts = company.get_facts()\n",
+        "facts = company.facts\n",
+        "from edgar.entity.entity_facts import get_company_facts\n",
+        "from edgar import EntityFacts\n",
+        "import edgar.search\n",
+        "from edgar import search_filings\n",
+        "import edgar\nhits = edgar.search_filings('revenue')\n",
+    )
+    for sample in planted:
+        assert _orjson_exposure_violations(sample, "<planted>"), (
+            f"the orjson exposure scan missed a planted violation:\n{sample}"
+        )
+    sanctioned = (
+        '"""rather than inventing facts."""\n'
+        "import json\n"
+        "from edgar import Company\n"
+        "filings = Company('AAPL').get_filings(form='10-K')\n"
+        "html = filings[0].html()\n"
+        "payload = json.loads('{}')\n"
+    )
+    assert not _orjson_exposure_violations(sanctioned, "<sanctioned>"), (
+        "the orjson exposure scan false-positives on the product's edgartools usage"
+    )
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46")
+def test_orjson_ignores_hold_only_for_the_reviewed_version(ci_workflow: str) -> None:
+    """The orjson suppressions expire with orjson 3.13.0.
+
+    When the lock refresh moves orjson (a fixed release, or a new one with new
+    flaws), this goes red until the four ignores are re-audited: dropped if the
+    release fixes them, or reviewed again for the new version.
+    """
+    found = {
+        token
+        for command in _workflow_run_commands(ci_workflow)
+        for token in _ignored_vulns(command)
+    }
+    if not found & _ORJSON_PIP_AUDIT_IGNORES:
+        return
+    pinned = _lock_pins(_API_LOCK.read_text(encoding="utf-8")).get("orjson")
+    assert pinned == _ORJSON_REVIEWED_VERSION, (
+        f"the image lock pins orjson {pinned}, but ci.yml's orjson suppressions were "
+        f"reviewed for {_ORJSON_REVIEWED_VERSION} only (SV-F13). Re-audit: drop the four "
+        "ignores if this release fixes them, or review them again for this version"
     )
 
 

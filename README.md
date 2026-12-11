@@ -326,7 +326,7 @@ pnpm build
 pnpm audit:ci
 ```
 
-**Backend:** 3313 tests, of which 1400 are security-regression locks (`@pytest.mark.security`). **Frontend:** 320 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3317 tests, of which 1404 are security-regression locks (`@pytest.mark.security`). **Frontend:** 320 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 
