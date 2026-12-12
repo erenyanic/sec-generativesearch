@@ -708,6 +708,11 @@ class = "keep"
 decisions = ["D106", "D125"]
 reason = "The tracked test lists and their check (WI-0.2)."
 
+[files."tests/ops/test_text_sources.py"]
+class = "keep"
+decisions = ["D038"]
+reason = "No NUL byte in a tracked text source (WI-0.10); a genuine binary file joins its list of exact paths."
+
 [files."tests/pipeline/test_chunk.py"]
 class = "rewrite"
 step = "5"
