@@ -43,8 +43,9 @@ load-bearing surface is:
 - `src/lib/security-headers.ts` is the single source of truth for the CSP
   directives and the static header set. Mirror changes here with the
   backend `SecurityHeadersMiddleware`.
-- `src/app/layout.tsx` installs a Trusted Types default policy via a
-  nonced inline script before any hydration sink.
+- The CSP enforces Trusted Types (`require-trusted-types-for 'script'`), and
+  no `default` policy is installed: a pass-through one would turn that off.
+  `tests/security/trusted-types.test.ts` and the end-to-end test check it.
 - `eslint.config.mjs` locks in React XSS-hygiene rules
   (`react/no-danger`, `no-eval`, `no-script-url`, …) — never drop one
   without rewriting `tests/security/eslint-rules.test.ts`.
