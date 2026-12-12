@@ -29,7 +29,7 @@ import { useEffect, useId, useMemo, useState, type JSX } from "react";
 
 import type {
   OpenRouterRoutingHintsSchema,
-  ProviderInfo,
+  ProviderInfoSchema,
 } from "@/lib/api-types";
 
 /**
@@ -46,7 +46,7 @@ export interface ModelPickerValue {
 }
 
 export interface ModelPickerProps {
-  providers: ProviderInfo[];
+  providers: ProviderInfoSchema[];
   value: ModelPickerValue;
   onChange: (next: ModelPickerValue) => void;
   /** Disables every control while a request is in flight. */

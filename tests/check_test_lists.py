@@ -469,21 +469,23 @@ def parse_vitest_list(data: object) -> tuple[set[str], set[str], list[str]]:
     return security, files, errors
 
 
+def frontend_test_files() -> list[Path]:
+    """Vitest files (``*.test.ts``, ``*.test.tsx``) and Playwright's (``*.spec.ts``)."""
+    root = REPO / FRONTEND_TESTS
+    return [p for pattern in ("*.test.ts", "*.test.tsx", "*.spec.ts") for p in root.rglob(pattern)]
+
+
 def frontend_markers() -> set[str]:
-    """``[Dnn]`` prefixes in Vitest test sources (a static scan)."""
+    """``[Dnn]`` prefixes in the frontend's test sources (a static scan)."""
     used: set[str] = set()
-    for path in (REPO / FRONTEND_TESTS).rglob("*.test.ts*"):
+    for path in frontend_test_files():
         for num in _VITEST_MARKER.findall(path.read_text(encoding="utf-8")):
             used.add(f"D{int(num):03d}")
     return used
 
 
 def files_on_disk(scope: str) -> set[str]:
-    root = REPO / scope
-    if scope == PYTHON_TESTS:
-        found = root.rglob("test_*.py")
-    else:
-        found = (p for p in root.rglob("*.test.ts*") if p.suffix in {".ts", ".tsx"})
+    found = (REPO / scope).rglob("test_*.py") if scope == PYTHON_TESTS else frontend_test_files()
     return {p.relative_to(REPO).as_posix() for p in found if "node_modules" not in p.parts}
 
 

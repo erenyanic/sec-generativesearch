@@ -42,13 +42,18 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import { ApiError, listProviders, planRagQuery, streamRagAnswer } from "@/lib/api";
+import {
+  ApiError,
+  listProviders,
+  planRagQuery,
+  streamRagAnswer,
+  type RagStreamFinalPayload,
+} from "@/lib/api";
 import type {
   CitationSchema,
   ConversationTurnSchema,
-  ProviderInfo,
+  ProviderInfoSchema,
   QueryPlanSchema,
-  RagStreamFinalPayload,
 } from "@/lib/api-types";
 import { ModelPicker, type ModelPickerValue } from "@/components/model-picker";
 import { formatUsd } from "@/lib/format";
@@ -93,7 +98,7 @@ export default function ChatPage(): JSX.Element {
   const [draft, setDraft] = useState("");
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [providers, setProviders] = useState<ProviderInfoSchema[]>([]);
   const [pickerValue, setPickerValue] = useState<ModelPickerValue>({
     provider: "",
     model: "",

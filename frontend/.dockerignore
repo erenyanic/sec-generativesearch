@@ -30,6 +30,7 @@ tsconfig.tsbuildinfo
 *.log
 tests/
 vitest.config.ts
+playwright.config.ts
 
 # --- VCS, editor, OS --------------------------------------------------------
 .git/

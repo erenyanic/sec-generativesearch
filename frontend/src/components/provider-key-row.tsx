@@ -26,10 +26,10 @@ import {
   removeProviderKey,
   setProviderKey,
 } from "@/lib/provider-keys";
-import type { ProviderInfo } from "@/lib/api-types";
+import type { ProviderInfoSchema } from "@/lib/api-types";
 
 export interface ProviderKeyRowProps {
-  provider: ProviderInfo;
+  provider: ProviderInfoSchema;
   /** Current stored key, or `undefined` if none is set. */
   storedKey: string | undefined;
 }

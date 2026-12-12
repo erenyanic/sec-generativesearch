@@ -25,7 +25,7 @@ import {
 
 import { ProviderKeyRow } from "@/components/provider-key-row";
 import { ApiError, listProviders } from "@/lib/api";
-import type { ProviderInfo } from "@/lib/api-types";
+import type { ProviderInfoSchema } from "@/lib/api-types";
 import {
   clearProviderKeys,
   loadProviderKeys,
@@ -35,7 +35,7 @@ import {
 
 type LoadState =
   | { kind: "loading" }
-  | { kind: "ready"; providers: ProviderInfo[] }
+  | { kind: "ready"; providers: ProviderInfoSchema[] }
   | { kind: "error"; message: string };
 
 const EMPTY_KEY_MAP: ProviderKeyMap = Object.freeze({});

@@ -22,9 +22,9 @@ import {
   type ModelPickerProps,
   type ModelPickerValue,
 } from "@/components/model-picker";
-import type { ProviderInfo } from "@/lib/api-types";
+import type { ProviderInfoSchema } from "@/lib/api-types";
 
-const CATALOGUE: ProviderInfo[] = [
+const CATALOGUE: ProviderInfoSchema[] = [
   { name: "openai", surface: "llm", supports_upstream_routing: false },
   { name: "anthropic", surface: "llm", supports_upstream_routing: false },
   { name: "openrouter", surface: "llm", supports_upstream_routing: true },

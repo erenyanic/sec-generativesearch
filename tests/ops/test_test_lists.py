@@ -399,6 +399,17 @@ class TestTrackedLists:
         for scope in (ctl.PYTHON_TESTS, ctl.FRONTEND_TESTS):
             assert ctl.check_triage(ctl.files_on_disk(scope), triage, retire, scope) == []
 
+    def test_a_playwright_spec_needs_triage_and_its_marker_counts(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # WI-0.11: Vitest collects *.test.ts(x) only, so the list check finds specs itself.
+        spec = tmp_path / "frontend" / "tests" / "e2e" / "smoke.spec.ts"
+        spec.parent.mkdir(parents=True)
+        spec.write_text('test("[D34] opens the app", async () => {});', encoding="utf-8")
+        monkeypatch.setattr(ctl, "REPO", tmp_path)
+        assert ctl.files_on_disk(ctl.FRONTEND_TESTS) == {"frontend/tests/e2e/smoke.spec.ts"}
+        assert ctl.frontend_markers() == {"D034"}
+
     def test_rule_a_locks_are_rewritten_at_step_2(self) -> None:
         # D28: today's rule-A locks are rewritten around roles at step 2, not retired.
         entry = _toml("triage.toml")["files"]["tests/api/test_security_route_inventory.py"]

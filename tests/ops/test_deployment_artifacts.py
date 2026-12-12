@@ -1780,7 +1780,8 @@ class _Reset:
 
 
 class _ComposeLoader(yaml.SafeLoader):
-    """``SafeLoader`` that also understands Compose's ``!reset`` merge tag."""
+    """``SafeLoader`` that also understands Compose's ``!reset`` and ``!override``
+    merge tags; an overridden list reads as the list."""
 
 
 def _construct_reset(loader: yaml.SafeLoader, node: yaml.Node) -> _Reset:
@@ -1792,6 +1793,7 @@ def _construct_reset(loader: yaml.SafeLoader, node: yaml.Node) -> _Reset:
 
 
 _ComposeLoader.add_constructor("!reset", _construct_reset)
+_ComposeLoader.add_constructor("!override", lambda loader, node: loader.construct_sequence(node))
 
 
 def _key_values(value: Any) -> dict[str, str]:
@@ -2653,9 +2655,13 @@ def test_ci_workflow_carries_core_quality_gates(ci_workflow: str) -> None:
         ("ruff format --check", "Ruff format check"),
         ("pytest", "pytest backend suite"),
         ("mypy", "mypy type check"),
+        ("python tests/openapi_schema.py check", "tracked OpenAPI schema check (D34)"),
+        ("pnpm check:api-types", "generated API types check (D34)"),
+        ("pnpm typecheck", "frontend type-check against the generated types (D34)"),
         ("pnpm test", "Vitest frontend suite (pnpm test)"),
         ("pnpm build", "Next.js production build (pnpm build)"),
         ("tests/ci_signing.py drill", "test-key signing drill (D112, WI-0.8)"),
+        ("tests/e2e/stack.sh test", "end-to-end test on the Compose stack (D34, D129)"),
     ):
         assert _runs(predicate), (
             f"ci.yml no longer invokes the {gate} gate (no `run:` step contains "
@@ -2892,10 +2898,20 @@ def test_ci_embedder_token_is_a_file_for_the_download_only(
     assert token_file.startswith("${{ runner.temp }}/")
     fetch = _step(embedder_job, "Fetch the pinned model")
     assert fetch["env"]["HF_TOKEN_FILE"] == token_file
-    # The secret is in exactly one step's environment; the tests run without a token.
-    assert re.findall(r"\$\{\{\s*secrets\.(\w+)", ci_workflow) == ["HF_TOKEN"], (
-        "CI reads one secret, the Hugging Face token; no hosted-LLM key (D129)"
-    )
+    # CI reads one secret, the Hugging Face token, in exactly one step of the two jobs
+    # that load the real model; no hosted-LLM key (D129). The tests run without a token.
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    readers = [
+        (name, step.get("name"))
+        for name, job in jobs.items()
+        for step in job.get("steps", [])
+        if re.search(r"\$\{\{\s*secrets\.", yaml.safe_dump(step))
+    ]
+    assert readers == [
+        ("embedder", "Write the Hugging Face token to a file"),
+        ("e2e", "Write the Hugging Face token to a file"),
+    ]
+    assert re.findall(r"\$\{\{\s*secrets\.(\w+)", ci_workflow) == ["HF_TOKEN"] * 2
     tests = _step(embedder_job, "Run the real-embedder tests")
     assert not {"HF_TOKEN", "HF_TOKEN_FILE", "HF_TOKEN_SECRET"} & set(tests["env"])
 
@@ -2912,10 +2928,10 @@ def test_ci_never_caches_or_uploads_the_model(
     tests = _step(embedder_job, "Run the real-embedder tests")
     assert tests["env"]["HF_HOME"] == hf_home
     assert tests["env"]["HF_HUB_OFFLINE"] == "1", "the tests load the fetched files only"
-    for step in embedder_job["steps"]:
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    for step in [*embedder_job["steps"], *jobs["e2e"]["steps"]]:
         uses = str(step.get("uses", ""))
         assert not uses.startswith(("actions/cache", "actions/upload-artifact")), uses
-    jobs = yaml.safe_load(ci_workflow)["jobs"]
     for name, job in jobs.items():
         for step in job.get("steps", []):
             if str(step.get("uses", "")).startswith("actions/cache"):
@@ -2935,6 +2951,125 @@ def test_only_the_embedder_job_asks_for_the_real_model(ci_workflow: str) -> None
     }
     assert asking == {"embedder"}
     assert "SEC_GS_TEST_REAL_EMBEDDER" not in str(jobs["embedder"].get("env", {}))
+
+
+@pytest.mark.security
+@pytest.mark.decision("D34", "D46")
+def test_ci_fails_on_a_stale_api_schema_or_stale_frontend_types(ci_workflow: str) -> None:
+    # Both links of the contract, each in the job that has its toolchain: the tracked
+    # schema against the app, the generated types against the tracked schema.
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    for job, command in (
+        ("test", "python tests/openapi_schema.py check"),
+        ("frontend", "pnpm check:api-types"),
+        ("frontend", "pnpm typecheck"),
+    ):
+        (step,) = [s for s in jobs[job]["steps"] if command in s.get("run", "")]
+        assert step["run"] == command and "if" not in step, command
+
+
+# ---------------------------------------------------------------------------
+# The end-to-end test on the Compose stack (D34, D129, D37; WI-0.11)
+#
+#   - EVERY PUSH. The `e2e` job skips only on a fork's pull request, which gets no
+#     secret for the gated model; nothing else may skip, retry or soften the test.
+#   - THE SHIPPED STACK. tests/e2e/stack.sh starts the two shipped Compose files plus
+#     one override that holds only what a test run needs.
+#   - A PINNED BROWSER. Playwright runs in its own image, by digest, at the version the
+#     frontend lock holds; nothing downloads a browser.
+# ---------------------------------------------------------------------------
+
+_E2E_STACK = _REPO_ROOT / "tests" / "e2e" / "stack.sh"
+_E2E_OVERRIDE = _REPO_ROOT / "tests" / "e2e" / "docker-compose.e2e.yml"
+_PLAYWRIGHT_CONFIG = _REPO_ROOT / "frontend" / "playwright.config.ts"
+
+
+@pytest.fixture(scope="module")
+def e2e_job(ci_workflow: str) -> dict[str, Any]:
+    return yaml.safe_load(ci_workflow)["jobs"]["e2e"]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D34", "D129", "D46")
+def test_ci_e2e_job_runs_the_smoke_test_on_every_push(e2e_job: dict[str, Any]) -> None:
+    assert e2e_job["if"] == _FORK_SKIP
+    commands = [
+        step["run"] for step in e2e_job["steps"] if "tests/e2e/stack.sh" in step.get("run", "")
+    ]
+    assert commands == [
+        f"tests/e2e/stack.sh {command}"
+        for command in ("build", "fetch-model", "up", "test", "logs")
+    ]
+    for step in e2e_job["steps"]:
+        # The logs explain a failure; no other step is conditional.
+        expected = "failure()" if step.get("run") == "tests/e2e/stack.sh logs" else None
+        assert step.get("if") == expected, step.get("name")
+    config = _PLAYWRIGHT_CONFIG.read_text(encoding="utf-8")
+    assert "retries: 0," in config and "forbidOnly: true," in config
+
+
+@pytest.mark.security
+@pytest.mark.decision("D129")
+def test_ci_e2e_token_is_a_file_for_the_download_only(e2e_job: dict[str, Any]) -> None:
+    write = _step(e2e_job, "Write the Hugging Face token to a file")
+    assert write["env"]["HF_TOKEN_SECRET"] == "${{ secrets.HF_TOKEN }}"
+    assert write["run"].startswith("umask 077\n")
+    token_file = write["env"]["HF_TOKEN_FILE"]
+    assert token_file.startswith("${{ runner.temp }}/")
+    holders = [step["name"] for step in e2e_job["steps"] if "HF_TOKEN_FILE" in step.get("env", {})]
+    assert holders == [write["name"], "Fetch the pinned model"]
+    assert _step(e2e_job, "Fetch the pinned model")["env"] == {"HF_TOKEN_FILE": token_file}
+    # The fetch is ci_embedder.py, which deletes the file, pins the revision and fails
+    # without a token (tests/ops/test_ci_embedder.py). It gets no variable that could
+    # make it take a missing token for a fork's.
+    stack = _E2E_STACK.read_text(encoding="utf-8")
+    assert "sec-gs-api:e2e /ci_embedder.py fetch" in stack
+    assert not re.search(r"EVENT_NAME|HEAD_REPO|HF_TOKEN=", stack)
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46", "D34")
+def test_e2e_browser_is_the_digest_pinned_playwright_image() -> None:
+    stack = _E2E_STACK.read_text(encoding="utf-8")
+    (image,) = re.findall(r'^PLAYWRIGHT_IMAGE="([^"]+)"$', stack, re.M)
+    assert _DIGEST_PINNED_IMAGE_RE.match(image), image
+    package = json.loads(_FRONTEND_PACKAGE_JSON.read_text(encoding="utf-8"))
+    version = package["devDependencies"]["@playwright/test"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", version), "an exact version"
+    assert image.startswith(f"mcr.microsoft.com/playwright:v{version}-"), (
+        "the image's browser belongs to another Playwright version"
+    )
+    for path in (_E2E_STACK, _CI_WORKFLOW):
+        assert "playwright install" not in path.read_text(encoding="utf-8"), path.name
+
+
+@pytest.mark.security
+@pytest.mark.decision("D34", "D37", "D129")
+def test_e2e_stack_is_the_shipped_compose_files_plus_test_inputs() -> None:
+    stack = _E2E_STACK.read_text(encoding="utf-8")
+    assert re.findall(r'-f "\$\{REPO\}/([^"]+)"', stack) == [
+        "deploy/docker-compose.yml",
+        "deploy/docker-compose.cpu.yml",
+        "tests/e2e/docker-compose.e2e.yml",
+    ]
+    override = yaml.load(
+        _E2E_OVERRIDE.read_text(encoding="utf-8"),
+        Loader=_ComposeLoader,  # noqa: S506 — a SafeLoader subclass
+    )
+    services = override["services"]
+    assert {name: set(service) for name, service in services.items()} == {
+        "api": {"image", "env_file", "environment", "volumes"},
+        "frontend": {"image"},
+        "nginx": {"ports", "volumes"},
+    }
+    # No key, pepper, provider or auth setting is slipped in beside the shipped ones.
+    assert services["api"]["environment"] == {"HF_HOME": "/app/data/hf", "HF_HUB_OFFLINE": "1"}
+    assert isinstance(services["api"]["env_file"], _Reset), "a local deploy/.env is never read"
+    assert all(port.startswith("127.0.0.1:") for port in services["nginx"]["ports"])
+    # Its secrets come from the run's own directory, never from deploy/secrets.
+    assert set(override["secrets"]) == {"db_encryption_key", "api_auth_pepper"}
+    for name, secret in override["secrets"].items():
+        assert re.fullmatch(rf"\$\{{E2E_DIR:\?[^}}]+\}}/{name}", secret["file"]), secret
 
 
 # ---------------------------------------------------------------------------

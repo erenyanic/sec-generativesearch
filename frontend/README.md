@@ -19,6 +19,8 @@ pnpm dev                     # start the dev server on :3000 (webpack)
 pnpm test                    # run the Vitest suite (incl. security regression tests)
 pnpm lint                    # run ESLint with the XSS-hygiene rule set
 pnpm typecheck               # run tsc --noEmit
+pnpm check:api-types         # fail when src/lib/api-types.ts is not what openapi.json generates
+pnpm generate:api-types      # regenerate it (never edit that file by hand)
 pnpm build                   # production build (Turbopack)
 pnpm start                   # serve the production build on :3000
 pnpm audit:ci                # mirror the CI gate locally

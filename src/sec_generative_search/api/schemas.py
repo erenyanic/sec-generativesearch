@@ -78,9 +78,14 @@ __all__ = [
 
 
 class _BaseModel(BaseModel):
-    """Project default — strict and case-sensitive."""
+    """Project default — strict and case-sensitive.
 
-    model_config = ConfigDict(extra="forbid")
+    A response always carries its defaulted fields, so the OpenAPI schema says they are
+    required there; the frontend's types are generated from it (D34). Requests keep
+    them optional. This changes the schema only, never validation or a response.
+    """
+
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
 
 
 class HealthResponse(_BaseModel):

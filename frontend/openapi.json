@@ -1,0 +1,4093 @@
+{
+  "components": {
+    "schemas": {
+      "AdminUserCreateRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/admin/users``.\n\nAdmin mints a single-use enrolment token bound to ``username``;\nthe response carries the token verbatim so the admin can share the\nenrolment link with the user out-of-band. The admin NEVER sees the\nuser password.",
+        "properties": {
+          "username": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "AdminUserCreateRequest",
+        "type": "object"
+      },
+      "AdminUserCreateResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/admin/users``.\n\n``enrolment_token`` is the signed token the admin shares with the\nuser. ``expires_at`` is epoch seconds. ``enrol_url`` is a\nconvenience for the SPA — the route returns it verbatim with no\nextra parameters baked in.",
+        "properties": {
+          "enrol_url": {
+            "title": "Enrol Url",
+            "type": "string"
+          },
+          "enrolment_token": {
+            "title": "Enrolment Token",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "enrolment_token",
+          "expires_at",
+          "enrol_url"
+        ],
+        "title": "AdminUserCreateResponse",
+        "type": "object"
+      },
+      "AdminUserDeleteResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``DELETE /api/admin/users/{id}``.",
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted",
+          "user_id"
+        ],
+        "title": "AdminUserDeleteResponse",
+        "type": "object"
+      },
+      "AdminUserUnlockResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/admin/users/{id}/unlock``.",
+        "properties": {
+          "unlocked": {
+            "title": "Unlocked",
+            "type": "boolean"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unlocked",
+          "user_id"
+        ],
+        "title": "AdminUserUnlockResponse",
+        "type": "object"
+      },
+      "BulkDeleteRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/filings/bulk-delete``.\n\nAt least one of ``ticker`` / ``form_type`` MUST be set.  An empty\nbody would expand to ``DELETE FROM filings`` and we have a separate\nconfirm-gated route for that destructive shape.",
+        "properties": {
+          "form_type": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z0-9][A-Z0-9/\\-]{0,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by upper-case form type (e.g. 10-K, 10-K/A).",
+            "title": "Form Type"
+          },
+          "ticker": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z][A-Z0-9.\\-]{0,15}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by upper-case ticker symbol (e.g. AAPL).",
+            "title": "Ticker"
+          }
+        },
+        "title": "BulkDeleteRequest",
+        "type": "object"
+      },
+      "BulkDeleteResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/filings/bulk-delete``.",
+        "properties": {
+          "chunks_deleted": {
+            "title": "Chunks Deleted",
+            "type": "integer"
+          },
+          "filings_deleted": {
+            "title": "Filings Deleted",
+            "type": "integer"
+          },
+          "tickers_affected": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tickers Affected",
+            "type": "array"
+          }
+        },
+        "required": [
+          "filings_deleted",
+          "chunks_deleted",
+          "tickers_affected"
+        ],
+        "title": "BulkDeleteResponse",
+        "type": "object"
+      },
+      "CatalogueRefreshResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/providers/catalogue/refresh`` (admin only).\n\nContent-free, allow-list lift of\n:class:`~sec_generative_search.core.types.CatalogueRefreshReport`: the\noperator-supplied ``source`` key + the public metadata ``source_url``\nthat was fetched, plus the aggregate ``provider_count`` / ``model_count``\nwritten into the additive overlay.\n\nThe report's ``overlay_path`` is **deliberately NOT lifted** — a\nfilesystem path never belongs on the wire (same posture as\n:class:`GpuStatusResponse`).  No model slug, no per-token cost, and no\ncredential ever reaches this surface: the refresh seam is credential-free\nend to end and ``pricing_tier`` is derived at load, never fetched.\nWidening this schema is a security-sensitive change.",
+        "properties": {
+          "model_count": {
+            "title": "Model Count",
+            "type": "integer"
+          },
+          "provider_count": {
+            "title": "Provider Count",
+            "type": "integer"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "source_url",
+          "provider_count",
+          "model_count"
+        ],
+        "title": "CatalogueRefreshResponse",
+        "type": "object"
+      },
+      "CitationSchema": {
+        "additionalProperties": false,
+        "description": "Wire shape of :class:`~sec_generative_search.core.types.Citation`.\n\nThe citation is the audit trail of *which* retrieved chunk the model\nactually leaned on.  Every field maps one-for-one onto :class:`Citation`,\nwith :attr:`Citation.filing_id` flattened into the four-tuple\n``(ticker, form_type, filing_date, accession_number)`` so the wire\nschema stays JSON-flat and the UI does not have to walk a nested\nobject.\n\nThe ``text_span`` is Tier 1 (public SEC filing) content — safe to\nsurface to authenticated callers.  ``display_index`` is the 1-based\nordinal that maps to inline ``[N]`` markers in the answer.",
+        "properties": {
+          "accession_number": {
+            "title": "Accession Number",
+            "type": "string"
+          },
+          "chunk_id": {
+            "title": "Chunk Id",
+            "type": "string"
+          },
+          "display_index": {
+            "description": "1-based ordinal mapped to inline [N] markers; 0 means 'not assigned'.",
+            "minimum": 0.0,
+            "title": "Display Index",
+            "type": "integer"
+          },
+          "filing_date": {
+            "description": "ISO date the filing was submitted to SEC (YYYY-MM-DD).",
+            "title": "Filing Date",
+            "type": "string"
+          },
+          "form_type": {
+            "title": "Form Type",
+            "type": "string"
+          },
+          "section_path": {
+            "title": "Section Path",
+            "type": "string"
+          },
+          "similarity": {
+            "title": "Similarity",
+            "type": "number"
+          },
+          "text_span": {
+            "title": "Text Span",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chunk_id",
+          "ticker",
+          "form_type",
+          "filing_date",
+          "accession_number",
+          "section_path",
+          "text_span",
+          "similarity",
+          "display_index"
+        ],
+        "title": "CitationSchema",
+        "type": "object"
+      },
+      "ClearAllResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``DELETE /api/filings/?confirm=true``.",
+        "properties": {
+          "chunks_deleted": {
+            "title": "Chunks Deleted",
+            "type": "integer"
+          },
+          "filings_deleted": {
+            "title": "Filings Deleted",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filings_deleted",
+          "chunks_deleted"
+        ],
+        "title": "ClearAllResponse",
+        "type": "object"
+      },
+      "ConversationTurnSchema": {
+        "additionalProperties": false,
+        "description": "Wire shape of a single prior chat turn supplied by the browser.\n\nThe browser-tab chat surface keeps conversation history client-side and\nreplays it on every follow-up turn so the orchestrator can build the\n``Q:/A:`` history block. The schema deliberately carries **only** the\nuser query and the model answer — never the prior turn's retrieved\nchunks or citations. Prior turn's ``retrieval_results`` must never\nre-enter a future prompt; every follow-up turn re-retrieves.\n\nBoth strings are user-derived (the query is Tier-3 user input; the\nanswer is upstream-LLM output that surfaced to the user) so length\nbounds defend memory ahead of the orchestrator's own budgeting\nstep.  ``query`` shares the 1024-char cap of :class:`RagPlanRequest`;\n``answer`` is bounded at 32 KiB which comfortably exceeds the\nlargest budget-allowed answer slice (8192 tokens) while still\nrefusing pathological payloads at the boundary.",
+        "properties": {
+          "answer": {
+            "description": "The prior turn's assistant answer (plain text).  Bounded at 4096 chars to keep a 10-turn history comfortably under the 64 KiB body cap on ``/api/rag/{query,stream}``.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          },
+          "query": {
+            "description": "The prior turn's user query. Tier-3 user data — never echoed in any non-redacted log line.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "answer"
+        ],
+        "title": "ConversationTurnSchema",
+        "type": "object"
+      },
+      "DeleteByIdsRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/filings/delete-by-ids``.\n\nBounded list length (1..500) keeps a single request from monopolising\nthe SQLite write lock or generating a many-MB ChromaDB ``$in``\nclause.  Each accession is pinned to the SEC shape at schema time so\nthe registry never sees a malformed identifier.",
+        "properties": {
+          "accession_numbers": {
+            "description": "Accession numbers to delete (1..500 per request).",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Accession Numbers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "accession_numbers"
+        ],
+        "title": "DeleteByIdsRequest",
+        "type": "object"
+      },
+      "DeleteByIdsResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/filings/delete-by-ids``.",
+        "properties": {
+          "chunks_deleted": {
+            "title": "Chunks Deleted",
+            "type": "integer"
+          },
+          "filings_deleted": {
+            "title": "Filings Deleted",
+            "type": "integer"
+          },
+          "not_found": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Not Found",
+            "type": "array"
+          }
+        },
+        "required": [
+          "filings_deleted",
+          "chunks_deleted",
+          "not_found"
+        ],
+        "title": "DeleteByIdsResponse",
+        "type": "object"
+      },
+      "DeleteResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``DELETE /api/filings/{accession}``.",
+        "properties": {
+          "accession_number": {
+            "title": "Accession Number",
+            "type": "string"
+          },
+          "chunks_deleted": {
+            "title": "Chunks Deleted",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accession_number",
+          "chunks_deleted"
+        ],
+        "title": "DeleteResponse",
+        "type": "object"
+      },
+      "DemoResetResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/admin/demo-reset`` — counts only (rule L).",
+        "properties": {
+          "chunks_removed": {
+            "title": "Chunks Removed",
+            "type": "integer"
+          },
+          "filings_removed": {
+            "title": "Filings Removed",
+            "type": "integer"
+          },
+          "reset": {
+            "title": "Reset",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reset",
+          "filings_removed",
+          "chunks_removed"
+        ],
+        "title": "DemoResetResponse",
+        "type": "object"
+      },
+      "EdgarIdentityClearResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``DELETE /api/session/edgar``.",
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "title": "EdgarIdentityClearResponse",
+        "type": "object"
+      },
+      "EdgarIdentityRegisterResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/session/edgar``.\n\nBody is deliberately minimal — neither name nor email is echoed back.",
+        "properties": {
+          "registered": {
+            "title": "Registered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "registered"
+        ],
+        "title": "EdgarIdentityRegisterResponse",
+        "type": "object"
+      },
+      "EdgarIdentityRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/session/edgar``.\n\nBoth fields are validated server-side before storage; the response\nNEVER echoes the values back.  The route requires an active\nserver-minted ``session_id`` cookie — without one there is no scope\nin which to register the identity.",
+        "properties": {
+          "email": {
+            "description": "Acting user's email address (sent to SEC as part of the User-Agent).",
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email",
+            "type": "string"
+          },
+          "name": {
+            "description": "Acting user's full name (sent to SEC as part of the User-Agent).",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "email"
+        ],
+        "title": "EdgarIdentityRequest",
+        "type": "object"
+      },
+      "EnrolmentCompleteRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/enrol``.\n\nCloses the enrolment loop: the user has visited\n``/enrol?token=…``, typed their password twice, derived\n``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty\nvault, and now ships the artefacts. The route validates the token\n+ flips ``must_enrol`` + creates the row.",
+        "properties": {
+          "auth_proof": {
+            "maxLength": 44,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Auth Proof",
+            "type": "string"
+          },
+          "ciphertext_vault": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Ciphertext Vault",
+            "type": "string"
+          },
+          "kdf_algo": {
+            "pattern": "^(pbkdf2-sha256)$",
+            "title": "Kdf Algo",
+            "type": "string"
+          },
+          "pbkdf2_iterations": {
+            "maximum": 10000000.0,
+            "minimum": 100000.0,
+            "title": "Pbkdf2 Iterations",
+            "type": "integer"
+          },
+          "salt_m": {
+            "maxLength": 24,
+            "minLength": 22,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Salt M",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          },
+          "vault_iv": {
+            "maxLength": 16,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Vault Iv",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "salt_m",
+          "auth_proof",
+          "ciphertext_vault",
+          "vault_iv",
+          "kdf_algo",
+          "pbkdf2_iterations"
+        ],
+        "title": "EnrolmentCompleteRequest",
+        "type": "object"
+      },
+      "EnrolmentCompleteResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for a successful ``POST /api/auth/enrol``.\n\nMinimal by design — the user redirects to the login surface and\ncompletes a normal login round-trip on their next request. Echoing\nthe username back is acceptable because the token already bound it\nserver-side; an attacker forging the response cannot promote the\nenrolment they could not complete.",
+        "properties": {
+          "enrolled": {
+            "title": "Enrolled",
+            "type": "boolean"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enrolled",
+          "user_id",
+          "username"
+        ],
+        "title": "EnrolmentCompleteResponse",
+        "type": "object"
+      },
+      "FilingListResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/filings/``.\n\n``total`` is the count of returned rows, not the global filing\ncount.  Operators that need the registry-wide total go to\n``GET /api/status/``.",
+        "properties": {
+          "filings": {
+            "items": {
+              "$ref": "#/components/schemas/FilingSchema"
+            },
+            "title": "Filings",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "filings",
+          "total"
+        ],
+        "title": "FilingListResponse",
+        "type": "object"
+      },
+      "FilingSchema": {
+        "additionalProperties": false,
+        "description": "Single filing row as exposed to the API.\n\nStrictly mirrors :class:`FilingRecord` minus the auto-increment\n``id`` — the integer PK is an internal SQLite detail that does not\nbelong on the wire.",
+        "properties": {
+          "accession_number": {
+            "title": "Accession Number",
+            "type": "string"
+          },
+          "chunk_count": {
+            "title": "Chunk Count",
+            "type": "integer"
+          },
+          "filing_date": {
+            "title": "Filing Date",
+            "type": "string"
+          },
+          "form_type": {
+            "title": "Form Type",
+            "type": "string"
+          },
+          "ingested_at": {
+            "title": "Ingested At",
+            "type": "string"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticker",
+          "form_type",
+          "filing_date",
+          "accession_number",
+          "chunk_count",
+          "ingested_at"
+        ],
+        "title": "FilingSchema",
+        "type": "object"
+      },
+      "GpuStatusResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/resources/gpu``.\n\nRead-tier operator surface that reports the current state of the\nembedder. The schema is intentionally provider-neutral: hosted\nembedders are stateless HTTP clients and report ``is_local=False``\nwith the load-state fields collapsed to a no-op shape, while the\non-device :class:`LocalEmbeddingProvider` populates ``device`` /\n``idle_seconds`` from its in-memory load handle.\n\nPrivacy contract:\n\n    - No file system paths. Model identifiers are slugs only.\n    - No credentials. The HF token / API key never reach this\n      surface — :class:`_ProviderBase` keeps them off ``repr`` and\n      this schema has no field that could accept one.\n    - ``idle_seconds`` is a derived elapsed-time scalar, not the\n      internal monotonic ``last_used`` timestamp; surfacing the\n      monotonic value would leak process start-time information\n      without operator value.",
+        "properties": {
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Resolved device for an on-device load (e.g. 'cuda', 'cuda:0', 'cpu'). None when not loaded or when the embedder is hosted.",
+            "title": "Device"
+          },
+          "idle_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seconds since the last successful encode call. None when the model is not currently loaded or when the embedder is hosted.",
+            "title": "Idle Seconds"
+          },
+          "idle_timeout_minutes": {
+            "default": 0,
+            "description": "Operator-configured idle-unload threshold; 0 disables auto-unload. Always 0 for hosted embedders.",
+            "minimum": 0.0,
+            "title": "Idle Timeout Minutes",
+            "type": "integer"
+          },
+          "is_loaded": {
+            "description": "True when the on-device model handle is resident. Hosted embedders always report True — there is nothing to load.",
+            "title": "Is Loaded",
+            "type": "boolean"
+          },
+          "is_local": {
+            "description": "True when the embedder runs on-device (LocalEmbeddingProvider). Hosted embedders report False and collapse the load-state fields.",
+            "title": "Is Local",
+            "type": "boolean"
+          },
+          "model": {
+            "description": "Embedder model slug (vendor-defined identifier; never a path).",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Embedder provider slug (e.g. 'local', 'openai', 'gemini').",
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "is_local",
+          "is_loaded",
+          "device",
+          "idle_seconds",
+          "idle_timeout_minutes"
+        ],
+        "title": "GpuStatusResponse",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "additionalProperties": false,
+        "description": "Liveness response — deliberately tiny.\n\n``version`` is *not* surfaced here so an anonymous caller cannot\nfingerprint the deployment.  Authenticated callers obtain it via\n:class:`StatusResponse`.",
+        "properties": {
+          "status": {
+            "default": "ok",
+            "description": "Liveness marker; always 'ok' when the API is reachable.",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "IngestCancelResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``DELETE /api/ingest/tasks/{task_id}``.\n\nCancellation is cooperative — the worker observes ``cancel_event``\nbetween pipeline steps. The route returns immediately on signal\ndelivery; ``status='cancelling'`` distinguishes the in-flight transit\nfrom the terminal ``cancelled`` state surfaced by the polling\nresponse.",
+        "properties": {
+          "status": {
+            "default": "cancelling",
+            "description": "Always 'cancelling'; the terminal state is observable via polling.",
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "status"
+        ],
+        "title": "IngestCancelResponse",
+        "type": "object"
+      },
+      "IngestRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/ingest/{add,batch}``.\n\nThe route uses the *same* request shape for both endpoints — the\n``/add`` route additionally enforces a single-ticker invariant at the\nhandler so a future schema change cannot accidentally relax it. List\nbounds defend the worker thread before any EDGAR network call.\n\n``year`` / ``start_date`` / ``end_date`` are SEC filter knobs passed\nthrough to ``FilingFetcher.list_available`` verbatim; the ISO date\npattern is the cheap syntactic gate (the fetcher revalidates with\n``date.fromisoformat``).",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "maximum": 500.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum filings per (ticker, form_type) pair (or total per ticker in 'total' mode). Bounded at 500 to keep a single request from monopolising the GPU semaphore.",
+            "title": "Count"
+          },
+          "count_mode": {
+            "default": "latest",
+            "description": "How to interpret ``count``: 'latest' (filter-aware default), 'per_form' (count per (ticker, form_type)), or 'total' (count across forms per ticker).",
+            "pattern": "^(latest|per_form|total)$",
+            "title": "Count Mode",
+            "type": "string"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive upper bound, YYYY-MM-DD.",
+            "title": "End Date"
+          },
+          "form_types": {
+            "description": "SEC form types (e.g. '10-K', '10-Q/A'). At least one required.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Form Types",
+            "type": "array"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive lower bound, YYYY-MM-DD.",
+            "title": "Start Date"
+          },
+          "tickers": {
+            "description": "Ticker symbols to ingest. Length-bounded so a payload cannot OOM the worker.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Tickers",
+            "type": "array"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1990.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Filter by filing year. Mutually compatible with date-range filters.",
+            "title": "Year"
+          }
+        },
+        "required": [
+          "tickers",
+          "form_types"
+        ],
+        "title": "IngestRequest",
+        "type": "object"
+      },
+      "IngestResultSchema": {
+        "additionalProperties": false,
+        "description": "Per-filing outcome echoed back to the caller.\n\nMirrors :class:`sec_generative_search.api.tasks.FilingResult` minus\nthe worker-internal serialisation helpers.  Every field is public SEC\nmetadata (Tier 1) — no PII or credential ever lands here.",
+        "properties": {
+          "accession_number": {
+            "title": "Accession Number",
+            "type": "string"
+          },
+          "chunk_count": {
+            "minimum": 0.0,
+            "title": "Chunk Count",
+            "type": "integer"
+          },
+          "duration_seconds": {
+            "minimum": 0.0,
+            "title": "Duration Seconds",
+            "type": "number"
+          },
+          "filing_date": {
+            "title": "Filing Date",
+            "type": "string"
+          },
+          "form_type": {
+            "title": "Form Type",
+            "type": "string"
+          },
+          "segment_count": {
+            "minimum": 0.0,
+            "title": "Segment Count",
+            "type": "integer"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticker",
+          "form_type",
+          "filing_date",
+          "accession_number",
+          "segment_count",
+          "chunk_count",
+          "duration_seconds"
+        ],
+        "title": "IngestResultSchema",
+        "type": "object"
+      },
+      "IngestTaskResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/ingest/{add,batch}``.\n\nReturns the opaque ``task_id`` (a 32-char hex uuid) plus a hint at\nwhere to poll progress.  The WebSocket URL is documented here so the\nUI does not need to hard-code the path shape; the route is gated on\nthe *same* session/ownership checks as the polling surface.",
+        "properties": {
+          "status": {
+            "description": "Initial state ('pending'); transitions are observed via polling or WebSocket.",
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "websocket_url": {
+            "description": "Relative URL of the per-task progress WebSocket.",
+            "title": "Websocket Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "status",
+          "websocket_url"
+        ],
+        "title": "IngestTaskResponse",
+        "type": "object"
+      },
+      "LoginParamsResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for ``GET /api/auth/login-params``.\n\nCarries the parameters a browser needs to derive ``auth_proof`` from\na user-supplied password. The route returns the same shape — and\nthe same length / KDF parameters — for unknown usernames as for\nreal ones, using :func:`decoy_salt` so an attacker cannot\ndistinguish \"no such user\" from \"yes, here is the salt\".\n\nFields:\n    salt_m: 16-byte salt as base64url. Real for enrolled users,\n        deterministic decoy for unknown ones.\n    kdf_algo: Algorithm slug; client-side dispatches on this for\n        forward compatibility.\n    pbkdf2_iterations: Work-factor for the PBKDF2 stretch.",
+        "properties": {
+          "kdf_algo": {
+            "pattern": "^(pbkdf2-sha256)$",
+            "title": "Kdf Algo",
+            "type": "string"
+          },
+          "pbkdf2_iterations": {
+            "maximum": 10000000.0,
+            "minimum": 100000.0,
+            "title": "Pbkdf2 Iterations",
+            "type": "integer"
+          },
+          "salt_m": {
+            "maxLength": 24,
+            "minLength": 22,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Salt M",
+            "type": "string"
+          }
+        },
+        "required": [
+          "salt_m",
+          "kdf_algo",
+          "pbkdf2_iterations"
+        ],
+        "title": "LoginParamsResponse",
+        "type": "object"
+      },
+      "LoginRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/login``.\n\n``auth_proof`` is the 32-byte HKDF-SHA256 output the browser\nderived from the user's password (the ``\"sec-gs/auth/v1\"`` context).\nNEVER echoed back. The password itself never crosses the wire.",
+        "properties": {
+          "auth_proof": {
+            "description": "32-byte HKDF output, base64url. Never echoed back.",
+            "maxLength": 44,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Auth Proof",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "auth_proof"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LoginResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for a successful ``POST /api/auth/login``.\n\nCarries the ciphertext + IV the browser needs to decrypt the vault\nlocally. The server cannot decrypt — the KEK was derived\nclient-side and never crossed the wire.",
+        "properties": {
+          "ciphertext_vault": {
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Ciphertext Vault",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "vault_iv": {
+            "maxLength": 16,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Vault Iv",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username",
+          "ciphertext_vault",
+          "vault_iv"
+        ],
+        "title": "LoginResponse",
+        "type": "object"
+      },
+      "ModelPricingSchema": {
+        "additionalProperties": false,
+        "description": "One catalogued LLM model with its coarse tier and exact per-MTok cost.\n\nDeliberately narrow: the model slug, its\n:class:`~sec_generative_search.core.types.PricingTier` value, and the\nexact input / output per-million-token cost — the single source of truth\nthe web UI needs to surface a \"cheap vs. premium\" hint *and* a\nper-request cost estimate without re-deriving anything from a second\ntable. Still no capability matrix (context window, tool-use, …): that\nremains out of scope. Widening this schema further is a\nsecurity-sensitive change.\n\nThe two cost fields are the deliberate later widening the original\n(tier-only) schema anticipated. The figures are public vendor pricing\nalready shipped in the vendored catalogue, never a secret; the pricing\ntier remains derived from cost, so the two fields never contradict each\nother.\n\n``pricing_tier`` is the lower-case :class:`PricingTier` value\n(``\"free\"`` / ``\"low\"`` / ``\"standard\"`` / ``\"high\"`` / ``\"premium\"``\n/ ``\"unknown\"``); the route lifts the enum *value*, never the enum\nobject, so a future rename is caught as a schema mismatch rather than\nsilently surfacing a Python ``repr``.\n\n``input_cost_per_mtok`` / ``output_cost_per_mtok`` are USD per one\nmillion tokens, or ``None`` when unknown (arbitrary-slug providers and\noverlay-only models) — exactly the rows whose tier is ``\"unknown\"``.",
+        "properties": {
+          "input_cost_per_mtok": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact prompt-token price, USD per 1M tokens; None when unknown.",
+            "title": "Input Cost Per Mtok"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "output_cost_per_mtok": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exact completion-token price, USD per 1M tokens; None when unknown.",
+            "title": "Output Cost Per Mtok"
+          },
+          "pricing_tier": {
+            "title": "Pricing Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "pricing_tier",
+          "input_cost_per_mtok",
+          "output_cost_per_mtok"
+        ],
+        "title": "ModelPricingSchema",
+        "type": "object"
+      },
+      "OpenRouterRoutingHintsSchema": {
+        "additionalProperties": false,
+        "description": "Wire shape of\n:class:`~sec_generative_search.providers.openrouter.OpenRouterRoutingHints`.\n\nOnly :class:`OpenRouterProvider` consumes this — every other adapter\nsilently ignores the field via the OpenAI-compatible base's empty\n``_extra_request_kwargs`` default. The RAG route fails closed with\n``invalid_flag_combination`` (HTTP 400) when hints are supplied but\nthe resolved LLM provider does not advertise\n``ProviderRegistry.supports_upstream_routing``. Allowing the hint to\nsilently no-op would be misleading UX — a caller who pinned\n``order=[\"anthropic\"]`` against ``provider=openai`` would expect the\nrouting to be honoured.\n\nFields mirror the dataclass exactly so the schema does not have to be\nrevised when OpenRouter adds new ``provider``-block keys we have not\nsurfaced in the UI yet — extending the dataclass alone is the\ncanonical way forward (the schema's ``extra=\"forbid\"`` discipline\nstill rejects unknown fields, so a new key requires a deliberate\nschema edit).\n\nCarries no credential-shaped fields by design — a\n``@pytest.mark.security`` regression test pins the field set against\nthe same credential-hint list used for the registry rows.",
+        "properties": {
+          "allow_fallbacks": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When ``False``, OpenRouter refuses to fall back to upstreams outside ``order`` / ``only``. ``None`` defers to OpenRouter's own default.",
+            "title": "Allow Fallbacks"
+          },
+          "data_collection": {
+            "anyOf": [
+              {
+                "pattern": "^(allow|deny)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "``'allow'`` or ``'deny'`` — refuse upstreams that log prompt/response content. Anything else rejected at the schema layer.",
+            "title": "Data Collection"
+          },
+          "ignore": {
+            "description": "Blocklist of upstream slugs.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Ignore",
+            "type": "array"
+          },
+          "only": {
+            "description": "Allowlist of upstream slugs.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Only",
+            "type": "array"
+          },
+          "order": {
+            "description": "Preferred upstream-provider order (first match wins). Bounded at 16 entries — OpenRouter's effective ceiling is lower; this is a memory-side defence against payload bombs.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Order",
+            "type": "array"
+          },
+          "require_parameters": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When ``True``, only route to upstreams that honour every request parameter (e.g. reasoning, tools).",
+            "title": "Require Parameters"
+          }
+        },
+        "title": "OpenRouterRoutingHintsSchema",
+        "type": "object"
+      },
+      "PasswordChangeRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/password``.\n\nAtomic: validates ``auth_proof_old`` against the current\n``auth_hash``, then replaces ``salt_M`` / ``auth_hash`` / vault in a\nsingle transaction. ``kdf_algo`` rotation is forward-only; the\nroute enforces algo monotonicity.",
+        "properties": {
+          "auth_proof_new": {
+            "maxLength": 44,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Auth Proof New",
+            "type": "string"
+          },
+          "auth_proof_old": {
+            "maxLength": 44,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Auth Proof Old",
+            "type": "string"
+          },
+          "ciphertext_vault": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Ciphertext Vault",
+            "type": "string"
+          },
+          "kdf_algo": {
+            "pattern": "^(pbkdf2-sha256)$",
+            "title": "Kdf Algo",
+            "type": "string"
+          },
+          "pbkdf2_iterations": {
+            "maximum": 10000000.0,
+            "minimum": 100000.0,
+            "title": "Pbkdf2 Iterations",
+            "type": "integer"
+          },
+          "salt_m": {
+            "maxLength": 24,
+            "minLength": 22,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Salt M",
+            "type": "string"
+          },
+          "vault_iv": {
+            "maxLength": 16,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Vault Iv",
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_proof_old",
+          "salt_m",
+          "auth_proof_new",
+          "ciphertext_vault",
+          "vault_iv",
+          "kdf_algo",
+          "pbkdf2_iterations"
+        ],
+        "title": "PasswordChangeRequest",
+        "type": "object"
+      },
+      "PasswordChangeResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for a successful password change.",
+        "properties": {
+          "rotated": {
+            "title": "Rotated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rotated"
+        ],
+        "title": "PasswordChangeResponse",
+        "type": "object"
+      },
+      "ProviderHealthResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/providers/health`` (admin-gated).\n\nLifts the process-global\n:class:`~sec_generative_search.core.provider_health.ProviderHealthRegistry`\nsnapshot onto the wire. ``providers`` lists only providers that have\nseen at least one call this process — a provider absent from the list\nhas simply not been exercised yet, not \"unknown\". The endpoint makes\nno upstream call and reads no credential; it reflects only the\ncontent-free outcomes the generation path already recorded.\n\n``total`` is the count of returned rows, mirroring\n:class:`ProviderListResponse`.",
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderHealthSchema"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "providers",
+          "total"
+        ],
+        "title": "ProviderHealthResponse",
+        "type": "object"
+      },
+      "ProviderHealthSchema": {
+        "additionalProperties": false,
+        "description": "One provider's passive liveness health.\n\nAn explicit allow-list lift of\n:class:`~sec_generative_search.core.provider_health.ProviderHealthSnapshot`\n— never an ``**asdict()`` splat, so the snapshot dataclass cannot grow\na field that silently surfaces here. Every field is content-free: a\ncurated provider name, a breaker state string, integer counters, and\nderived scalars.\n\n``state`` is the lower-case\n:class:`~sec_generative_search.core.resilience.CircuitState` value\n(``\"closed\"`` / ``\"open\"`` / ``\"half_open\"``); the route lifts the\nenum *value*, never the enum object.\n\n``last_error_type`` is the exception *class name* of the most recent\nfailure (``\"ProviderTimeoutError\"``) — never a message that could\ncarry a ticker / query / accession number. ``last_failure_seconds_ago``\nis a derived elapsed scalar, not a wall-clock or monotonic timestamp.",
+        "properties": {
+          "consecutive_failures": {
+            "description": "Failures since the last success (resets to 0 on success).",
+            "minimum": 0.0,
+            "title": "Consecutive Failures",
+            "type": "integer"
+          },
+          "last_error_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exception class name of the most recent failure (content-free); None when no failure has been recorded.",
+            "title": "Last Error Type"
+          },
+          "last_failure_seconds_ago": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seconds since the last failure; None when none recorded.",
+            "title": "Last Failure Seconds Ago"
+          },
+          "last_latency_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latency of the most recent successful call; None when none recorded.",
+            "title": "Last Latency Seconds"
+          },
+          "provider": {
+            "description": "Curated LLM provider slug.",
+            "title": "Provider",
+            "type": "string"
+          },
+          "state": {
+            "description": "Circuit-breaker state: 'closed' / 'open' / 'half_open'.",
+            "title": "State",
+            "type": "string"
+          },
+          "total_failures": {
+            "description": "Lifetime failed-call count for this provider.",
+            "minimum": 0.0,
+            "title": "Total Failures",
+            "type": "integer"
+          },
+          "total_successes": {
+            "description": "Lifetime successful-call count for this provider.",
+            "minimum": 0.0,
+            "title": "Total Successes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "state",
+          "consecutive_failures",
+          "total_failures",
+          "total_successes",
+          "last_error_type",
+          "last_failure_seconds_ago",
+          "last_latency_seconds"
+        ],
+        "title": "ProviderHealthSchema",
+        "type": "object"
+      },
+      "ProviderInfoSchema": {
+        "additionalProperties": false,
+        "description": "One registered provider as exposed to the API.\n\nDeliberately narrow: only the three fields the web Provider Settings\npage needs to render the live catalogue without drift from the\nbackend ``ProviderRegistry``.  No API keys, no masked tails, no\n``requires_extras`` hint, no model catalogue — those are either\nout-of-scope secrets or catalogue details that do not belong on the\nwire. Widening this schema is a security-sensitive change and must\nbe reviewed deliberately.\n\n``surface`` is the lower-case :class:`ProviderSurface` value\n(``\"llm\"`` / ``\"embedding\"`` / ``\"reranker\"``); the route never lifts\nthe enum object onto the wire so a future StrEnum value rename is\ncaught as a schema mismatch rather than silently surfacing a Python\n``repr``.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "supports_upstream_routing": {
+            "title": "Supports Upstream Routing",
+            "type": "boolean"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "surface",
+          "supports_upstream_routing"
+        ],
+        "title": "ProviderInfoSchema",
+        "type": "object"
+      },
+      "ProviderListResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/providers/``.\n\nLifts the curated :class:`ProviderRegistry` tuple onto the wire.\n``providers`` preserves the registry's curated order (popular vendors\nfirst within each surface) so the UI can render it verbatim. Only\nentries whose optional extras are importable in the running\ninterpreter are surfaced — the web UI cannot meaningfully render an\n\"install hint\" today, and exposing un-installed entries would invite\ncallers to attempt validations that would 400 at the very next step.\n\n``total`` is the count of returned rows, not a registry cardinality —\nthe same convention as :class:`FilingListResponse` and\n:class:`SearchResponse`.",
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderInfoSchema"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "providers",
+          "total"
+        ],
+        "title": "ProviderListResponse",
+        "type": "object"
+      },
+      "ProviderModelsResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/providers/{provider}/models``.\n\nLifts the LLM-surface ``MODEL_CATALOGUE`` of a single provider onto\nthe wire as ``(model, pricing_tier)`` rows. The list preserves the\ncatalogue's declaration order so the UI can render it verbatim.\n\nFor meta-providers whose catalogue is intentionally empty\n(:class:`~sec_generative_search.providers.openrouter.OpenRouterProvider`),\n``models`` is an empty list and ``supports_arbitrary_models`` is\n``True`` — the UI renders a free-text slug input and treats the tier\nas ``UNKNOWN`` for any slug the user types.\n\n``total`` is the count of returned rows, mirroring\n:class:`ProviderListResponse`.",
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelPricingSchema"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "supports_arbitrary_models": {
+            "title": "Supports Arbitrary Models",
+            "type": "boolean"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "surface",
+          "supports_arbitrary_models",
+          "models",
+          "total"
+        ],
+        "title": "ProviderModelsResponse",
+        "type": "object"
+      },
+      "ProviderValidateRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/providers/validate``.\n\n``api_key`` is required and never echoed back in any response or\nlog; the validate route hands it directly to\n:func:`validate_credential` which audit-logs only the masked tail.\nThe schema does NOT support a query-string fallback for the key —\nbodies are encrypted by TLS in transit and never end up in proxy\naccess logs the way query strings do.",
+        "properties": {
+          "api_key": {
+            "description": "The provider key to validate.  Never echoed back.",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Api Key",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional model slug for embedding-surface validation.",
+            "title": "Model"
+          },
+          "provider": {
+            "description": "Lower-case provider slug; must be registered in ProviderRegistry.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+            "title": "Provider",
+            "type": "string"
+          },
+          "surface": {
+            "default": "llm",
+            "description": "Provider surface to validate against.",
+            "pattern": "^(llm|embedding|reranker)$",
+            "title": "Surface",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "api_key"
+        ],
+        "title": "ProviderValidateRequest",
+        "type": "object"
+      },
+      "ProviderValidateResponse": {
+        "additionalProperties": false,
+        "description": "Verdict from a key-validation attempt.\n\n``valid=True`` means the provider accepted the key.  ``valid=False``\nis reserved for the explicit ``ProviderAuthError`` case — every\nother ``ProviderError`` (rate limit, timeout, content filter,\ntransport) propagates as a 502 / 503 envelope so the caller does\nnot interpret a network blip as a \"wrong key\".",
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "surface": {
+            "title": "Surface",
+            "type": "string"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "provider",
+          "surface"
+        ],
+        "title": "ProviderValidateResponse",
+        "type": "object"
+      },
+      "QueryPlanSchema": {
+        "additionalProperties": false,
+        "description": "Wire shape of :class:`~sec_generative_search.rag.query_understanding.QueryPlan`.\n\nMirrors the dataclass field-for-field, with ``date_range`` lifted\nonto the wire as a fixed-length list (``[start, end]``) instead of a\nPython tuple.  ``suggested_answer_mode`` is the lower-case enum value.\n\nThe plan IS the query reformulated for the editable-chips UI; the\nraw query unavoidably appears here (``raw_query`` and possibly\n``query_en``) — that is the documented contract.  The route never\nembeds the query in any other surface (audit log, error envelope).",
+        "properties": {
+          "date_range": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date Range"
+          },
+          "detected_language": {
+            "title": "Detected Language",
+            "type": "string"
+          },
+          "form_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Form Types",
+            "type": "array"
+          },
+          "intent": {
+            "title": "Intent",
+            "type": "string"
+          },
+          "query_en": {
+            "title": "Query En",
+            "type": "string"
+          },
+          "raw_query": {
+            "title": "Raw Query",
+            "type": "string"
+          },
+          "suggested_answer_mode": {
+            "title": "Suggested Answer Mode",
+            "type": "string"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tickers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "raw_query",
+          "detected_language",
+          "query_en",
+          "tickers",
+          "form_types",
+          "date_range",
+          "intent",
+          "suggested_answer_mode"
+        ],
+        "title": "QueryPlanSchema",
+        "type": "object"
+      },
+      "RagPlanRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/rag/plan``.\n\nThe query travels in the body — never the URL — for the same reason\nas :class:`SearchRequest`: queries are Tier-3 user-generated data and\na query-string transport would land them in proxy access logs.  The\noptional ``provider`` / ``model`` fields let callers pin which LLM\nruns the understanding step; both default to ``settings.llm`` when\nomitted.",
+        "properties": {
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional model slug.  Defaults to ``settings.llm.default_model`` or the provider's own default when both are unset.",
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional registered provider slug.  Defaults to ``settings.llm.default_provider``.",
+            "title": "Provider"
+          },
+          "query": {
+            "description": "Natural-language query. Tier-3 user data — never echoed in any non-redacted log line; the audit log carries metadata only.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "RagPlanRequest",
+        "type": "object"
+      },
+      "RagPlanResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/rag/plan``.\n\nCarries the planned :class:`QueryPlanSchema` plus the resolved\n``provider`` / ``model`` so the UI can show \"ran on X / Y\" without\nre-deriving them from settings.",
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/QueryPlanSchema"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan",
+          "provider",
+          "model"
+        ],
+        "title": "RagPlanResponse",
+        "type": "object"
+      },
+      "RagQueryRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/rag/query``.\n\nAccepts a :class:`QueryPlanSchema` — never a raw query string.  This\nis load-bearing: splitting plan / generate makes the human-in-the-\nloop edit step a hard contract enforced by the API shape, so the UI\ncannot accidentally bypass the editable-chips review by sending a\nraw query straight at generation.\n\nAll other fields are optional overrides:\n\n- ``provider`` / ``model`` default to ``settings.llm`` (same defaults\n  as :class:`RagPlanRequest`); the route resolves the LLM through\n  the request-scoped resolver chain so the generation lands on the\n  caller's key, not on admin env.\n- ``mode`` overrides the plan's ``suggested_answer_mode``.  Useful\n  when the user edited the chip in the UI but did not regenerate\n  the plan.\n- ``max_output_tokens`` caps the answer slice.  Defaults to\n  ``settings.llm.max_output_tokens``.\n- ``history`` carries prior ``Q:/A:`` turns from the browser-tab\n  chat surface so the orchestrator's history block renders\n  continuity.  Conversation history is **never persisted server-\n  side** (the SPA holds it in tab memory; chat-history persistence is\n  out of scope by design), and the orchestrator strips retrieved\n  chunks / citations from prior turns — only the rendered ``Q:``\n  and ``A:`` strings survive into the follow-up prompt.",
+        "properties": {
+          "history": {
+            "description": "Optional prior ``Q:/A:`` turns for chat-mode continuity.  Bounded at 10 turns to mirror the ``RAG_CHAT_HISTORY_TURNS`` default cap the orchestrator would honour anyway, and to keep the request body under ``/api/rag/{query,stream}``'s 64 KiB cap.  The orchestrator drops prior-turn retrieval / citations — only the rendered Q/A pairs reach the prompt.",
+            "items": {
+              "$ref": "#/components/schemas/ConversationTurnSchema"
+            },
+            "maxItems": 10,
+            "title": "History",
+            "type": "array"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "maximum": 8192.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional cap on the answer slice.  Defaults to ``settings.llm.max_output_tokens``.  Bounded at 8192 to keep a single request from burning a giant generation budget.",
+            "title": "Max Output Tokens"
+          },
+          "max_per_filing": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retrieval diversity cap: maximum chunks per filing; 0 disables.  Defaults to ``settings.search.max_per_filing``.",
+            "title": "Max Per Filing"
+          },
+          "max_per_section": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Retrieval diversity cap: maximum chunks per section path; 0 disables.  Defaults to ``settings.search.max_per_section``.",
+            "title": "Max Per Section"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "pattern": "^(concise|analytical|extractive|comparative)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional override of ``plan.suggested_answer_mode``.  One of: concise, analytical, extractive, comparative.",
+            "title": "Mode"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional model slug.  Defaults to ``settings.llm.default_model`` or the provider's own default when both are unset.",
+            "title": "Model"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/QueryPlanSchema"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional registered provider slug.  Defaults to ``settings.llm.default_provider``.",
+            "title": "Provider"
+          },
+          "rerank_over_fetch_factor": {
+            "anyOf": [
+              {
+                "maximum": 10.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reranker over-fetch multiplier (top_k * factor); 1 disables.  Only active when a reranker is bound.  Bounded at 10.  Defaults to ``settings.search.rerank_over_fetch_factor``.",
+            "title": "Rerank Over Fetch Factor"
+          },
+          "routing_hints": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenRouterRoutingHintsSchema"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional upstream-provider routing hints. Forwarded only when the resolved provider advertises ``ProviderRegistry.supports_upstream_routing`` (currently OpenRouter only); supplied against any other provider raises 400 ``invalid_flag_combination``. Mirrors the CLI's ``--openrouter-provider`` / ``--openrouter-fallbacks`` surface — the API never silently no-ops the hint."
+          }
+        },
+        "required": [
+          "plan"
+        ],
+        "title": "RagQueryRequest",
+        "type": "object"
+      },
+      "RagQueryResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/rag/query``.\n\nCarries the generated answer plus full traceability — provider,\nmodel, prompt-template version, citations, token usage, and wall-\nclock latency — so the UI can render \"Generated by X / Y in N\nseconds, used Z chunks\" without re-deriving anything.\n\n``refused`` is true when the orchestrator short-circuited the LLM\ncall because retrieval returned nothing; it lets the UI show a\ndistinct \"no sources\" state without parsing the answer text for the\nrefusal phrase.\n\n``retrieved_chunks`` is intentionally NOT on the wire in v1 — the\ncitations are the user-visible audit trail and the full retrieved\nset would balloon the payload.  When debugging is needed, operators\nuse the existing ``POST /api/search`` route (same retrieval primitive)\nto inspect the candidate set.",
+        "properties": {
+          "answer": {
+            "title": "Answer",
+            "type": "string"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationSchema"
+            },
+            "title": "Citations",
+            "type": "array"
+          },
+          "estimated_cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated USD cost of this call, derived from token usage and the model's exact per-MTok cost via :func:`~sec_generative_search.core.types.estimate_cost`. ``None`` when the model's cost is unknown (arbitrary-slug providers / overlay-only models) — the UI renders that as '—'. An estimate, not a final bill: prompt-caching discounts and tiered pricing are not modelled, and token counts for some providers are an offline approximation.",
+            "title": "Estimated Cost Usd"
+          },
+          "latency_seconds": {
+            "minimum": 0.0,
+            "title": "Latency Seconds",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "refused": {
+            "default": false,
+            "description": "True when the orchestrator short-circuited the LLM call because retrieval returned no chunks.",
+            "title": "Refused",
+            "type": "boolean"
+          },
+          "streamed": {
+            "default": false,
+            "description": "Always False on this non-streaming surface.",
+            "title": "Streamed",
+            "type": "boolean"
+          },
+          "token_usage": {
+            "$ref": "#/components/schemas/TokenUsageSchema"
+          }
+        },
+        "required": [
+          "answer",
+          "citations",
+          "provider",
+          "model",
+          "prompt_version",
+          "token_usage",
+          "estimated_cost_usd",
+          "latency_seconds",
+          "streamed",
+          "refused"
+        ],
+        "title": "RagQueryResponse",
+        "type": "object"
+      },
+      "SearchHit": {
+        "additionalProperties": false,
+        "description": "One retrieval hit on the wire.\n\nMirrors :class:`RetrievalResult` minus internal-only fields.  The\nfields chosen for the wire are the union of \"needed by the UI\" and\n\"auditable\" — ``content`` is Tier-1 public SEC data and is safe to\nreturn to authenticated callers.\n\nNotes:\n\n            - ``rerank_score`` is ``None`` when no reranker is bound. UI\n                code should prefer ``rerank_score`` when present and fall back\n                to ``similarity``; the two scales are not commensurable.\n    - ``token_count`` is exposed because operators tuning the budget\n      want to see it; it is NOT a credential and reveals nothing\n      about the underlying corpus shape that ``content`` does not\n      already.\n    - ``RetrievalResult.truncated`` is deliberately **not** lifted:\n      the packer is drop-tail and never sets it, so it was a constant\n      ``false`` on every hit (F36).  Add it back — a widening, so a\n      reviewed rule-L change — only with a mid-chunk clipping strategy.",
+        "properties": {
+          "accession_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accession Number"
+          },
+          "chunk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chunk Id"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "filing_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filing Date"
+          },
+          "form_type": {
+            "title": "Form Type",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "rerank_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rerank Score"
+          },
+          "section_boundaries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Section Boundaries",
+            "type": "array"
+          },
+          "similarity": {
+            "title": "Similarity",
+            "type": "number"
+          },
+          "ticker": {
+            "title": "Ticker",
+            "type": "string"
+          },
+          "token_count": {
+            "default": 0,
+            "title": "Token Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chunk_id",
+          "content",
+          "path",
+          "content_type",
+          "ticker",
+          "form_type",
+          "filing_date",
+          "accession_number",
+          "similarity",
+          "rerank_score",
+          "token_count",
+          "section_boundaries"
+        ],
+        "title": "SearchHit",
+        "type": "object"
+      },
+      "SearchRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/search``.\n\n    Retrieval-only surface over :class:`RetrievalService`. The query\n    travels in the body, never the URL, so it does not land in proxy\n    access logs.\n\nFilter fields accept either a single value or a list; the underlying\n:meth:`RetrievalService.retrieve` already handles both shapes.  Each\nlist is bounded so a malicious caller cannot spend the embedder\nbudget by passing thousands of tickers in one request.\n\nNumeric bounds are deliberately tight:\n\n            - ``top_k`` is capped at 50. Without a cap a single request\n                could pin Chroma's connection on a giant scan.\n    - ``min_similarity`` is in [0.0, 1.0] — anything else is a\n      caller bug, not a configuration knob.\n    - ``context_token_budget`` is bounded at 100k tokens, matching\n      the largest realistic context window across supported\n      providers; values of 0 disable packing.",
+        "properties": {
+          "accession_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Single SEC accession number or a list.",
+            "title": "Accession Number"
+          },
+          "context_token_budget": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cumulative token budget for the returned hits; 0 disables packing.  Defaults to ``settings.rag.context_token_budget``.",
+            "title": "Context Token Budget"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive upper bound, YYYY-MM-DD.",
+            "title": "End Date"
+          },
+          "form_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Single SEC form type (e.g. '10-K') or a list.",
+            "title": "Form Type"
+          },
+          "max_per_filing": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum chunks per accession number; 0 disables the cap.  Defaults to ``settings.search.max_per_filing`` when omitted.",
+            "title": "Max Per Filing"
+          },
+          "max_per_section": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum chunks per section path; 0 disables the cap.  Defaults to ``settings.search.max_per_section`` when omitted.",
+            "title": "Max Per Section"
+          },
+          "min_similarity": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cosine similarity threshold; results below are dropped before any further processing.",
+            "title": "Min Similarity"
+          },
+          "query": {
+            "description": "Natural language query.  Echoed nowhere in the response or any non-redacted log line.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Query",
+            "type": "string"
+          },
+          "rerank_over_fetch_factor": {
+            "anyOf": [
+              {
+                "maximum": 10.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reranker over-fetch multiplier (top_k * factor); 1 disables.  Only active when a reranker is bound.  Bounded at 10 so a single request cannot explode the candidate fetch.  Defaults to ``settings.search.rerank_over_fetch_factor`` when omitted.",
+            "title": "Rerank Over Fetch Factor"
+          },
+          "start_date": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive lower bound, YYYY-MM-DD.",
+            "title": "Start Date"
+          },
+          "ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Single ticker symbol or a list of tickers.",
+            "title": "Ticker"
+          },
+          "top_k": {
+            "anyOf": [
+              {
+                "maximum": 50.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Maximum number of hits to return.  Defaults to ``settings.search.top_k`` when omitted.",
+            "title": "Top K"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "SearchRequest",
+        "type": "object"
+      },
+      "SearchResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``POST /api/search``.\n\n``query`` is intentionally NOT echoed back — the request body is\nsufficient round-trip context for any client (clients keep the body\nthey sent), and echoing it would land queries in any caller-side log\nor browser dev-tools history that captures responses but redacts\nrequests.  ``total`` is the count of returned hits, not a corpus\ncardinality.",
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "hits",
+          "total"
+        ],
+        "title": "SearchResponse",
+        "type": "object"
+      },
+      "SessionLogoutResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/session/logout``.",
+        "properties": {
+          "cleared_credentials": {
+            "description": "Number of provider credentials dropped from the session store.",
+            "title": "Cleared Credentials",
+            "type": "integer"
+          },
+          "cleared_edgar_identity": {
+            "default": false,
+            "description": "Whether a per-session EDGAR identity was cleared as part of logout.",
+            "title": "Cleared Edgar Identity",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cleared_credentials",
+          "cleared_edgar_identity"
+        ],
+        "title": "SessionLogoutResponse",
+        "type": "object"
+      },
+      "SessionResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/session``.\n\nThe ``session_id`` itself is NEVER returned in the body — it lives\nexclusively in the ``Set-Cookie`` header so it cannot be read from\nJavaScript (the cookie is HTTP-only).  This response carries the\noperator-visible metadata only.",
+        "properties": {
+          "cookie_name": {
+            "description": "Name of the HTTP-only cookie that holds the session_id.",
+            "title": "Cookie Name",
+            "type": "string"
+          },
+          "expires_in_seconds": {
+            "description": "Sliding TTL of the session as configured on the server.",
+            "title": "Expires In Seconds",
+            "type": "integer"
+          },
+          "issued": {
+            "title": "Issued",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "issued",
+          "cookie_name",
+          "expires_in_seconds"
+        ],
+        "title": "SessionResponse",
+        "type": "object"
+      },
+      "StatusResponse": {
+        "additionalProperties": false,
+        "description": "Authenticated status snapshot.",
+        "properties": {
+          "deployment_profile": {
+            "title": "Deployment Profile",
+            "type": "string"
+          },
+          "embedding_model": {
+            "title": "Embedding Model",
+            "type": "string"
+          },
+          "embedding_provider": {
+            "title": "Embedding Provider",
+            "type": "string"
+          },
+          "is_admin": {
+            "title": "Is Admin",
+            "type": "boolean"
+          },
+          "persist_provider_credentials": {
+            "title": "Persist Provider Credentials",
+            "type": "boolean"
+          },
+          "storage_filings": {
+            "title": "Storage Filings",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "deployment_profile",
+          "embedding_provider",
+          "embedding_model",
+          "storage_filings",
+          "is_admin",
+          "persist_provider_credentials"
+        ],
+        "title": "StatusResponse",
+        "type": "object"
+      },
+      "TaskListResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/ingest/tasks``.\n\nCarries the *session-scoped* task list — the route filters by the\nserver-minted cookie before lifting to this schema. ``total`` is the\ncount of returned rows; there is no cross-session aggregate exposed\non this surface.",
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TaskStatusResponse"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tasks",
+          "total"
+        ],
+        "title": "TaskListResponse",
+        "type": "object"
+      },
+      "TaskProgressSchema": {
+        "additionalProperties": false,
+        "description": "Mutable progress snapshot exposed by the polling surface.\n\nMirrors :class:`sec_generative_search.api.tasks.TaskProgress`; the\nfields are individually scalar so a partial update on the worker side\ndoes not need any cross-field coordination at the schema layer.",
+        "properties": {
+          "current_form_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Form Type"
+          },
+          "current_ticker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Ticker"
+          },
+          "filings_done": {
+            "default": 0,
+            "title": "Filings Done",
+            "type": "integer"
+          },
+          "filings_failed": {
+            "default": 0,
+            "title": "Filings Failed",
+            "type": "integer"
+          },
+          "filings_skipped": {
+            "default": 0,
+            "title": "Filings Skipped",
+            "type": "integer"
+          },
+          "filings_total": {
+            "default": 0,
+            "title": "Filings Total",
+            "type": "integer"
+          },
+          "step_index": {
+            "default": 0,
+            "title": "Step Index",
+            "type": "integer"
+          },
+          "step_label": {
+            "default": "",
+            "title": "Step Label",
+            "type": "string"
+          },
+          "step_total": {
+            "default": 5,
+            "title": "Step Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "current_ticker",
+          "current_form_type",
+          "step_label",
+          "step_index",
+          "step_total",
+          "filings_done",
+          "filings_total",
+          "filings_skipped",
+          "filings_failed"
+        ],
+        "title": "TaskProgressSchema",
+        "type": "object"
+      },
+      "TaskStatusResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/ingest/tasks/{task_id}``.\n\nCarries everything a polling client needs to render the live progress\nsurface.  The fields mirror :class:`TaskInfo` minus the ownership\n(`session_id`) and the worker-internal fields (`cancel_event`,\n`_stored_accessions`, `_duration_timer`, `_message_queue`); the\nsession id is intentionally not echoed back because exposing it would\nlet a same-origin script read the cookie indirectly through the\npolling response body.",
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "form_types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Form Types",
+            "type": "array"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/TaskProgressSchema"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/IngestResultSchema"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "tickers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tickers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_id",
+          "status",
+          "tickers",
+          "form_types",
+          "progress",
+          "results",
+          "error",
+          "started_at",
+          "completed_at"
+        ],
+        "title": "TaskStatusResponse",
+        "type": "object"
+      },
+      "TokenUsageSchema": {
+        "additionalProperties": false,
+        "description": "Wire shape of :class:`~sec_generative_search.core.types.TokenUsage`.\n\n``total_tokens`` is computed by the dataclass; we surface it\nexplicitly on the wire so a client does not have to re-derive it\nfrom the two component counts.",
+        "properties": {
+          "input_tokens": {
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "total_tokens"
+        ],
+        "title": "TokenUsageSchema",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VaultUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/vault`` — re-upload an updated ciphertext.\n\nUsed by the provider-key write path and the EDGAR-identity update\npath. The IV is fresh per call (the client never reuses an IV\nagainst a given key — load-bearing for AES-GCM security).",
+        "properties": {
+          "ciphertext_vault": {
+            "maxLength": 65536,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Ciphertext Vault",
+            "type": "string"
+          },
+          "vault_iv": {
+            "maxLength": 16,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Vault Iv",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ciphertext_vault",
+          "vault_iv"
+        ],
+        "title": "VaultUpdateRequest",
+        "type": "object"
+      },
+      "VaultUpdateResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for a successful vault re-upload.",
+        "properties": {
+          "updated": {
+            "title": "Updated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "updated"
+        ],
+        "title": "VaultUpdateResponse",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "APIKeyHeader": {
+        "in": "header",
+        "name": "X-Admin-Key",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "REST API for retrieval-augmented generation over SEC filings. Health, status, session, provider validation, and retrieval routes.",
+    "title": "SEC-GenerativeSearch API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/admin/demo-reset": {
+      "post": {
+        "description": "Clear every filing from both stores, with ingest held off.\n\nA sync ``def`` (F1): the clear is blocking storage work and runs in the\nthreadpool.  Refuses with ``409`` while an ingest task is pending or\nrunning (the scheduler retries later) rather than clearing under it.",
+        "operationId": "demo_reset_api_admin_demo_reset_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoResetResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Reset the demo corpus (scheduler-triggered, token-gated)",
+        "tags": [
+          "admin-demo"
+        ]
+      }
+    },
+    "/api/admin/users": {
+      "post": {
+        "description": "Mint a single-use signed enrolment token bound to ``body.username``.\n\nThe token is HMAC'd under the deployment pepper and expires after\n:data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`\n(30 minutes by default).  If the username already corresponds to\nan enrolled user, the route refuses with ``409 username_exists`` —\nthe admin must DELETE the existing user first.",
+        "operationId": "create_user_api_admin_users_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUserCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserCreateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Mint an enrolment token for a fresh username",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
+    "/api/admin/users/{user_id}": {
+      "delete": {
+        "description": "Hard-delete the user row.\n\nNo undo — the encrypted vault goes with it. The recovery path is a\nfresh enrolment under the same username (which will mint a fresh\nsalt + KEK, so the old ciphertext was already unreadable even if\nan attacker had it).",
+        "operationId": "delete_user_api_admin_users__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a user row + their encrypted vault",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
+    "/api/admin/users/{user_id}/unlock": {
+      "post": {
+        "description": "Clear ``failed_login_count`` + ``locked_until`` for ``user_id``.\n\nIdempotent — a never-locked user returns ``unlocked=True``\nregardless. A non-existent user returns 404.",
+        "operationId": "unlock_user_api_admin_users__user_id__unlock_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserUnlockResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Clear the lockout state for a user",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
+    "/api/auth/enrol": {
+      "post": {
+        "description": "Verify the enrolment token and create the user row.\n\nThe token binds a username + expiry + nonce under the deployment\npepper. On verify, the route creates the row carrying ``salt_M``,\n``auth_hash`` (HMAC over the supplied ``auth_proof``), and the\ninitial empty ciphertext vault. The nonce is stored alongside so\na replayed token after the first successful login surfaces as\n``409 enrolment_already_completed``.",
+        "operationId": "complete_enrolment_api_auth_enrol_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolmentCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolmentCompleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Complete enrolment with a signed one-time token",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "description": "Validate the supplied ``auth_proof`` against the stored ``auth_hash``.\n\nWire contract on failure: every error mode (unknown user, wrong\nproof, locked account) returns the same opaque 401\n``login_refused`` envelope. The audit log carries enough detail to\ndistinguish them; the response does not.",
+        "operationId": "login_api_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Validate auth_proof and mint a session",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/login-params": {
+      "get": {
+        "description": "Return the parameters needed to derive ``auth_proof`` client-side.\n\nFor an enrolled user, returns the actual ``salt_M`` + the row's\nrecorded ``kdf_algo`` + ``pbkdf2_iterations``. For an unknown user,\nreturns a deterministic decoy salt computed from the username\nunder the deployment pepper, and the global default KDF params —\nsame shape, same timing, same bytes across calls.\n\n``Cache-Control: no-store`` so the response is never cached\nupstream (a cached real salt would be a privacy regression).",
+        "operationId": "login_params_api_auth_login_params_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "username",
+            "required": true,
+            "schema": {
+              "title": "Username",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginParamsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Return salt + KDF params for a username (real or decoy)",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/password": {
+      "post": {
+        "description": "Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.",
+        "operationId": "change_password_api_auth_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordChangeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Atomic password change",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/session": {
+      "delete": {
+        "description": "Sign-out: revoke the session in lockstep with the cookie.\n\nAliases ``POST /api/session/logout`` behaviour but lives under the\nuser-tier ``auth/`` prefix so the SPA can call a single endpoint.\nIdempotent — a request with no cookie still emits an expired cookie\nand returns ``{cleared: false}``.\n\nCredentials and EDGAR identity are dropped in lockstep, as on the\nlegacy seam.  The response body deliberately stays ``{cleared:\nbool}``: ``session.py``'s logout carries a second\n``cleared_edgar_identity`` field, but widening this one would be a\nschema change on a route the SPA already consumes, and the flag\nwould carry no information the caller can act on.",
+        "operationId": "sign_out_api_auth_session_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Sign Out Api Auth Session Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Revoke the active session (sign-out)",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/vault": {
+      "post": {
+        "description": "Replace the ciphertext + IV under the active session's user_id.\n\nThe route is the seam for the provider-key write path AND the\nEDGAR-identity update path: both flow through \"decrypt vault →\nmutate → re-encrypt → upload\". The IV is fresh per call (load-\nbearing for AES-GCM security — IV reuse against the same key\nbreaks confidentiality and integrity).",
+        "operationId": "update_vault_api_auth_vault_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VaultUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultUpdateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Re-upload an updated vault ciphertext blob",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/filings/": {
+      "delete": {
+        "description": "Wipe every filing across both stores.\n\nTwo safety gates:\n\n1. ``confirm=true`` MUST be present.  Without it the route returns\n   400 — preventing a stray ``curl -X DELETE`` from emptying the\n   corpus.\n2. ``API_DEMO_MODE=true`` returns 403 unconditionally — the demo is\n   wiped only by the scheduled, token-gated ``POST\n   /api/admin/demo-reset`` (F27), which holds ingest off while it\n   clears; a human-driven clear-all bypassing that schedule has\n   historically caused contention.",
+        "operationId": "clear_all_api_filings__delete",
+        "parameters": [
+          {
+            "description": "Safety flag — must be true to proceed.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Safety flag — must be true to proceed.",
+              "title": "Confirm",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearAllResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Clear every filing from both stores",
+        "tags": [
+          "filings"
+        ]
+      },
+      "get": {
+        "description": "List filings with optional filters, operator-chosen sort, and paging.\n\nSorting and pagination are resolved entirely in SQL — the registry\napplies ``ORDER BY … LIMIT … OFFSET`` (backed by\n``idx_filings_filing_date`` for the default sort) with a deterministic\n``id`` tie-breaker, so a page is stable across requests.\n\nPagination is **opt-in and additive**: omitting ``limit`` returns the\nfull ``DB_MAX_FILINGS``-bounded list exactly as before, so existing\ncallers are unaffected. ``total`` remains the count of *returned* rows\n(a page size when paginating), not the registry-wide cardinality —\noperators needing the global count use ``GET /api/status/``. A client\nwalking pages stops when a page returns fewer than ``limit`` rows.",
+        "operationId": "list_filings_api_filings__get",
+        "parameters": [
+          {
+            "description": "Filter by ticker symbol (case-insensitive).",
+            "in": "query",
+            "name": "ticker",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "pattern": "^[A-Za-z][A-Za-z0-9.\\-]{0,15}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by ticker symbol (case-insensitive).",
+              "title": "Ticker"
+            }
+          },
+          {
+            "description": "Filter by form type (e.g. 10-K, 10-K/A).",
+            "in": "query",
+            "name": "form_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 16,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9/\\-]{0,15}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by form type (e.g. 10-K, 10-K/A).",
+              "title": "Form Type"
+            }
+          },
+          {
+            "description": "Column to sort by.",
+            "in": "query",
+            "name": "sort_by",
+            "required": false,
+            "schema": {
+              "default": "filing_date",
+              "description": "Column to sort by.",
+              "enum": [
+                "filing_date",
+                "ticker",
+                "form_type",
+                "chunk_count",
+                "ingested_at"
+              ],
+              "title": "Sort By",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Sort order.",
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "description": "Sort order.",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "title": "Order",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum filings to return (one page). Omit for the full bounded list. Pair with 'offset' to page through results.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 10000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Maximum filings to return (one page). Omit for the full bounded list. Pair with 'offset' to page through results.",
+              "title": "Limit"
+            }
+          },
+          {
+            "description": "Number of filings to skip before the page starts.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Number of filings to skip before the page starts.",
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilingListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List ingested filings",
+        "tags": [
+          "filings"
+        ]
+      }
+    },
+    "/api/filings/bulk-delete": {
+      "post": {
+        "description": "Delete every filing matching the given filter.\n\nThe filter must narrow the result set — a fully-empty body is\nrejected at 400 so an unguarded \"delete everything\" is not\nreachable via this surface.  Wiping the entire registry has its own\nconfirm-gated route below.",
+        "operationId": "bulk_delete_api_filings_bulk_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDeleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Bulk delete filings by ticker / form_type filter",
+        "tags": [
+          "filings"
+        ]
+      }
+    },
+    "/api/filings/delete-by-ids": {
+      "post": {
+        "description": "Delete a bounded list of accession numbers in one round-trip.\n\nLooks up the registry once (single ``IN (?, ?, …)`` query) so the\nresponse can report the missing accessions without paying N\nindividual ``get_filing`` calls.  Pre-existence is required only for\n*reporting* — the underlying batch delete is idempotent on missing\naccessions because both stores treat them as no-ops.",
+        "operationId": "delete_by_ids_api_filings_delete_by_ids_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteByIdsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteByIdsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete filings by accession-number list",
+        "tags": [
+          "filings"
+        ]
+      }
+    },
+    "/api/filings/{accession}": {
+      "delete": {
+        "description": "Remove a single filing from both stores.\n\nThe pre-check via :meth:`MetadataRegistry.get_filing` lets us return\na clean 404 without paying the ChromaDB round-trip when the\naccession is not registered.  After the delete, the audit-log line\ncarries the chunk count so the operator can correlate the row count\nwith the ChromaDB segment delete reported in the storage logs.",
+        "operationId": "delete_filing_api_filings__accession__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "accession",
+            "required": true,
+            "schema": {
+              "maxLength": 20,
+              "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$",
+              "title": "Accession",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Delete a single filing",
+        "tags": [
+          "filings"
+        ]
+      },
+      "get": {
+        "description": "Return a single filing record or surface a 404 envelope.\n\nThe 404 hint deliberately steers the caller back to ``GET /api/filings/``\nrather than echoing ticker / form-type guesses; we do not enumerate\ncandidate matches here because that would let an unauthenticated\ndiscovery tool probe the corpus shape.",
+        "operationId": "get_filing_api_filings__accession__get",
+        "parameters": [
+          {
+            "description": "SEC accession number (NNNNNNNNNN-NN-NNNNNN).",
+            "in": "path",
+            "name": "accession",
+            "required": true,
+            "schema": {
+              "description": "SEC accession number (NNNNNNNNNN-NN-NNNNNN).",
+              "maxLength": 20,
+              "pattern": "^[0-9]{10}-[0-9]{2}-[0-9]{6}$",
+              "title": "Accession",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilingSchema"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get a single filing by accession number",
+        "tags": [
+          "filings"
+        ]
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health_api_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Liveness probe",
+        "tags": [
+          "meta",
+          "meta"
+        ]
+      }
+    },
+    "/api/ingest/add": {
+      "post": {
+        "description": "Start a single-ticker ingestion task.\n\nThe schema accepts ``tickers: list[str]`` (so the body shape is\nidentical to ``/batch``); the handler pins ``len == 1`` so a\nmulti-ticker payload routed to ``/add`` bounces with ``400`` rather\nthan silently consuming all of them.",
+        "operationId": "ingest_add_api_ingest_add_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestTaskResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Ingest filings for a single ticker",
+        "tags": [
+          "ingest"
+        ]
+      }
+    },
+    "/api/ingest/batch": {
+      "post": {
+        "description": "Start a multi-ticker ingestion task.",
+        "operationId": "ingest_batch_api_ingest_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IngestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestTaskResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Ingest filings for one or more tickers",
+        "tags": [
+          "ingest"
+        ]
+      }
+    },
+    "/api/ingest/tasks": {
+      "get": {
+        "description": "List the current session's ingestion tasks.\n\nCross-session enumeration is intentionally not exposed. Callers with\nno session cookie see tasks whose ``session_id`` is ``None``.",
+        "operationId": "list_tasks_api_ingest_tasks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List ingestion tasks owned by the current session",
+        "tags": [
+          "ingest"
+        ]
+      }
+    },
+    "/api/ingest/tasks/{task_id}": {
+      "delete": {
+        "description": "Cancel a pending or running task.\n\nReturns ``404 not_found`` for tasks the caller does not own, the\nsame shape as a genuinely missing task — that keeps the route from\nconfirming the existence of someone else's work. Already-terminal\ntasks surface as ``409 conflict`` so the UI can distinguish \"you\nwere too late\" from \"it never existed\".",
+        "operationId": "cancel_task_api_ingest_tasks__task_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestCancelResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Cancel a running task the caller owns",
+        "tags": [
+          "ingest"
+        ]
+      },
+      "get": {
+        "description": "Return the live progress + result set for a task the caller owns.",
+        "operationId": "get_task_api_ingest_tasks__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get a single task's status",
+        "tags": [
+          "ingest"
+        ]
+      }
+    },
+    "/api/metrics/": {
+      "get": {
+        "description": "Render the in-process metrics registry in the exposition format.\n\nReturns the bytes verbatim from\n:meth:`~sec_generative_search.core.metrics.Metrics.render_latest`;\nthe route never instantiates a provider, touches a credential, or\nmakes a network call.",
+        "operationId": "metrics_api_metrics__get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "text/plain": {}
+            },
+            "description": "OpenMetrics exposition."
+          },
+          "503": {
+            "description": "Metrics extra not installed."
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "OpenMetrics exposition (admin only)",
+        "tags": [
+          "metrics",
+          "metrics"
+        ]
+      }
+    },
+    "/api/providers/": {
+      "get": {
+        "description": "Return the curated provider catalogue.\n\nLifts every available entry from :class:`ProviderRegistry` onto the\nwire as ``(name, surface, supports_upstream_routing)``.  The wire\nschema is an explicit allow-list — never ``**asdict()`` of the\n:class:`ProviderEntry` dataclass — so future additions to the\nregistry shape do not leak through this surface.\n\nEntries gated behind an optional extra\n(``LocalEmbeddingProvider`` → ``sentence_transformers``) are filtered\nout when the extra is not importable.  That keeps the UI catalogue\naligned with what the API can actually serve; an un-installed entry\nwould 400 at validation time anyway.",
+        "operationId": "list_providers_api_providers__get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List registered providers",
+        "tags": [
+          "providers",
+          "providers"
+        ]
+      }
+    },
+    "/api/providers/catalogue/refresh": {
+      "post": {
+        "description": "Fetch, validate, and write a model-catalogue overlay, then reload it.\n\nA plain ``def`` so the ≤15 s bounded fetch runs in a worker thread and\nnever blocks the event loop.  Source, optional URL override, and overlay\npath all come from :class:`ProviderSettings`; the operator configures them\nvia ``PROVIDER_CATALOGUE_REFRESH_SOURCE`` / ``_URL`` / ``_OVERLAY_PATH``.\n\nThe handler takes no request input — there is nothing to reflect — and\nreturns the content-free :class:`CatalogueRefreshReport` counts behind\n``Cache-Control: no-store``.  Any failure surfaces as a ``502``\n``catalogue_refresh_failed`` envelope; the active catalogue keeps serving\nthe prior overlay + baseline.",
+        "operationId": "refresh_catalogue_api_providers_catalogue_refresh_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogueRefreshResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Refresh the model catalogue overlay (admin only)",
+        "tags": [
+          "providers",
+          "providers"
+        ]
+      }
+    },
+    "/api/providers/health": {
+      "get": {
+        "description": "Return the per-provider circuit-breaker + counter snapshot.\n\nLifts each\n:class:`~sec_generative_search.core.provider_health.ProviderHealthSnapshot`\nonto the wire as an explicit :class:`ProviderHealthSchema` — never an\n``**asdict()`` splat — so a future snapshot field cannot leak onto this\nsurface without a deliberate schema change.\n\nThe body is rendered through :class:`JSONResponse` so the\n``Cache-Control: no-store`` header rides every response without a\nsecond middleware hop; the route itself makes no upstream call and\nreads no credential.",
+        "operationId": "provider_health_api_providers_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderHealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Passive provider health snapshot (admin only)",
+        "tags": [
+          "providers",
+          "providers"
+        ]
+      }
+    },
+    "/api/providers/validate": {
+      "post": {
+        "description": "Round-trip a candidate key against the upstream provider.\n\nReturns ``valid=True`` when the provider accepts the key.  Returns\n``valid=False`` when the provider explicitly rejects it.  Any\nother failure (rate-limit, timeout, transport, content-filter)\nsurfaces as a 502 / 503 envelope so the caller can distinguish\na verdict from a transient failure.",
+        "operationId": "validate_provider_api_providers_validate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderValidateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderValidateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Validate a provider API key",
+        "tags": [
+          "providers",
+          "providers"
+        ]
+      }
+    },
+    "/api/providers/{provider}/models": {
+      "get": {
+        "description": "Return the LLM model catalogue of *provider* with tier + exact cost.\n\nEach row is an explicit ``(model, pricing_tier, input_cost_per_mtok,\noutput_cost_per_mtok)`` allow-list lift of the catalogue capability —\nnever an ``**asdict()`` of the capability matrix, so a future field added\nto :class:`~sec_generative_search.core.types.ProviderCapability` cannot\nleak onto this surface. The pricing tier is the same value the metrics\nfacade reads from :meth:`ProviderRegistry.get_capability`, and the cost is\nthe exact per-MTok figure the tier was derived from, so the web UI never\nderives cost from a second table and the two never contradict. Cost is\n``None`` for arbitrary-slug providers / overlay-only models — the rows\nwhose tier is ``UNKNOWN``.\n\nThe handler reads the registry's static class attributes only — it\nnever instantiates a provider, never makes a network call, and never\nreads a credential. A malformed slug is rejected by the path\nvalidator (422); an unregistered LLM-surface provider returns 404.\n\nMeta-providers with an intentionally empty catalogue\n(:class:`~sec_generative_search.providers.openrouter.OpenRouterProvider`)\nreturn an empty ``models`` list with ``supports_arbitrary_models``\nset — the UI renders a free-text slug input and treats any typed slug\nas ``UNKNOWN`` pricing.",
+        "operationId": "list_provider_models_api_providers__provider__models_get",
+        "parameters": [
+          {
+            "description": "Lower-case provider slug; must be registered on the LLM surface.",
+            "in": "path",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "description": "Lower-case provider slug; must be registered on the LLM surface.",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "title": "Provider",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderModelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List a provider's catalogued models and pricing tiers",
+        "tags": [
+          "providers",
+          "providers"
+        ]
+      }
+    },
+    "/api/rag/plan": {
+      "post": {
+        "description": "Run :func:`understand_query` and return the resulting plan.\n\nThe route is a thin adapter — every business rule (multilingual\nhandling, JSON-schema vs free-form fallback, parse-failure → minimal\nplan) lives in\n:func:`sec_generative_search.rag.query_understanding.understand_query`.\nKeeping the route this thin makes the resolver-chain seam explicit:\na future change to credential resolution does not need to touch\nroutes.",
+        "operationId": "plan_query_api_rag_plan_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagPlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagPlanResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Run query-understanding and return an editable plan",
+        "tags": [
+          "rag",
+          "rag"
+        ]
+      }
+    },
+    "/api/rag/query": {
+      "post": {
+        "description": "Run :meth:`RAGOrchestrator.generate` against the supplied plan.\n\nDeclared **sync** (``def``) so FastAPI dispatches it to the anyio\nthreadpool.  :meth:`RAGOrchestrator.generate` is a blocking chain —\nlocal-embedder inference (torch), a ChromaDB query, then a blocking\nLLM SDK call with ``resilient_call`` retry/backoff (10-60 s under a\ntransient upstream).  Running that on the single event loop of the\nsingle worker would freeze ``/api/health`` liveness probes\n(risking a probe-timeout container restart mid-generation), SSE\nheartbeats, and every other tenant's request.  Off-loading to the\nthreadpool bounds unrelated-endpoint latency to normal single-request\nlatency; the network waits release the GIL.  The per-request SDK\nclient is still closed in the ``finally`` below, and the\ncorrelation-ID ContextVar is copied into the worker thread so the\naudit line still carries the bound ID.\n\nThe route is a thin adapter — every business rule (context budgeting,\ncomparative fan-out, prompt assembly with the\n``<UNTRUSTED_FILING_CONTEXT>`` delimiter contract, hybrid citation\nextraction) lives in :class:`RAGOrchestrator`.  The route's job is\nto (1) wire credentials through the resolver chain, (2) translate\nthe wire schema to / from the dataclass surface, and (3) collapse\nthe full provider exception ladder into the structured envelope.\n\nWhy we accept a plan and not a raw query:\n\n    - The UI's editable-chips review is the human-in-the-loop step\n      that catches misparsed tickers, hallucinated date ranges, and\n      mode misclassification *before* the generation budget is\n      spent.  Accepting only a plan means a future client cannot\n      accidentally bypass that review.\n    - The plan carries ``query_en``; retrieval embeds the English\n      rendering even when the original query is in another\n      language.  A raw-query route would have to re-run\n      query-understanding to get there, doubling the LLM round-trip\n      on the user-facing path.",
+        "operationId": "generate_answer_api_rag_query_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RagQueryResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Generate an answer for an approved QueryPlan (non-streaming)",
+        "tags": [
+          "rag",
+          "rag"
+        ]
+      }
+    },
+    "/api/rag/stream": {
+      "post": {
+        "description": "Stream the orchestrator output as Server-Sent Events.\n\nThis route stays sync so blocking retrieval and generation work runs in\nthe threadpool.\n      they were already streamed as their own events.\n    - ``error`` — emitted in place of the trailing events when the\n      orchestrator raises after the SSE response is open.  Payload\n      matches the unified HTTP error envelope shape so the same\n      parser handles both surfaces.\n    - ``heartbeat`` — emitted every 15s of inter-event silence.\n    # Audit logs stay metadata-only; the raw query is returned in the\n    # response body.\nPre-stream errors (unknown provider, missing key, ProviderAuthError\nraised during LLM construction) surface as the regular HTTP error\nenvelope on a 4xx / 5xx status — the SSE response only opens when\nwe are committed to streaming.  Errors during streaming arrive as\n``error`` events instead so the client knows to stop reading deltas.\n\nSame auth, rate-limit, and resolver-chain semantics as\n:func:`generate_answer`; both routes are read-tier and both share\n:func:`_build_llm_for_request` so a misconfiguration cannot surface\nas ``provider_key_required`` from one and ``unknown_provider`` from\nthe other.\n\nThis handler stays async because the SSE body uses asyncio primitives\nand the blocking orchestrator already runs off-loop in\n:func:`_run_orchestrator_in_thread`.",
+        "operationId": "stream_answer_api_rag_stream_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RagQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Stream an answer for an approved QueryPlan via Server-Sent Events",
+        "tags": [
+          "rag",
+          "rag"
+        ]
+      }
+    },
+    "/api/resources/gpu": {
+      "get": {
+        "description": "Return the lifespan-managed embedder's load-state snapshot.\n\nThe route never triggers a model load — reading ``is_loaded`` and\nthe underlying private fields is a pure attribute access. Hosted\nembedders collapse to a static \"ready\" shape because they have no\nload state to surface.",
+        "operationId": "gpu_status_api_resources_gpu_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GpuStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Embedder load-state snapshot",
+        "tags": [
+          "resources",
+          "resources"
+        ]
+      }
+    },
+    "/api/search": {
+      "post": {
+        "description": "Run a single-query retrieval and return the ranked hits.\n\nThe route is a thin adapter around\n:meth:`RetrievalService.retrieve` — every business rule (token\nbudgeting, diversity caps, date validation, dedup) lives in the\nservice.  Keeping the route this thin makes the resolver-chain\nseam explicit: a future change to credential resolution does not\nneed to touch routes.",
+        "operationId": "search_filings_api_search_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Retrieve filing chunks for a natural-language query",
+        "tags": [
+          "search",
+          "search"
+        ]
+      }
+    },
+    "/api/session": {
+      "post": {
+        "description": "Issue a fresh ``session_id`` cookie.\n\nIdempotent rotation semantics: when the request already carries a\n``session_id`` cookie, the prior session's stored credentials *and*\nEDGAR identity are cleared from their in-memory stores before the\nnew id is minted.  An authenticating client sends the call once and\nthe rotation happens transparently.\n\nThe newly minted ``session_id`` is returned exclusively via the\n``Set-Cookie`` header — the JSON body never carries it.",
+        "operationId": "mint_session_api_session_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Mint a server-side session_id",
+        "tags": [
+          "session",
+          "session"
+        ]
+      }
+    },
+    "/api/session/edgar": {
+      "delete": {
+        "description": "Drop the EDGAR identity for the current ``session_id``.\n\nIdempotent — a request with no cookie or no stored identity returns\n``cleared=False`` without raising.  This route does NOT expire the\nsession cookie; ``POST /api/session/logout`` is the single seam that\ninvalidates the whole session.",
+        "operationId": "clear_edgar_identity_api_session_edgar_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EdgarIdentityClearResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Clear the active session's EDGAR identity",
+        "tags": [
+          "session",
+          "session"
+        ]
+      },
+      "post": {
+        "description": "Bind ``(name, email)`` to the current ``session_id``.\n\nThe body is validated by Pydantic at the schema boundary and again\nby :class:`EdgarIdentity.from_strings` for shape (control chars,\nsyntactically valid email).  Validation errors raise the unified\n400 envelope and never echo the supplied value back.\n\nAudit-log: emits a single ``edgar_identity_set`` line carrying only\nthe masked session-id tail.  Name and email are NEVER logged.",
+        "operationId": "register_edgar_identity_api_session_edgar_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EdgarIdentityRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EdgarIdentityRegisterResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register an EDGAR identity for the active session",
+        "tags": [
+          "session",
+          "session"
+        ]
+      }
+    },
+    "/api/session/logout": {
+      "post": {
+        "description": "Clear the session's credentials, EDGAR identity, and expire the cookie.\n\nIdempotent — a request with no cookie returns ``cleared=0`` and the\nexpired-cookie ``Set-Cookie`` is still emitted defensively.",
+        "operationId": "logout_session_api_session_logout_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionLogoutResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Invalidate the current session_id",
+        "tags": [
+          "session",
+          "session"
+        ]
+      }
+    },
+    "/api/status/": {
+      "get": {
+        "operationId": "status_api_status__get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Deployment status snapshot",
+        "tags": [
+          "status",
+          "status"
+        ]
+      }
+    }
+  }
+}

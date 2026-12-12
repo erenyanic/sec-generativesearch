@@ -1,0 +1,39 @@
+# The end-to-end test's additions to the Compose stack (D34, D129; WI-0.11).
+#
+# Used on top of the two shipped files, never alone, through tests/e2e/stack.sh:
+#
+#   deploy/docker-compose.yml + deploy/docker-compose.cpu.yml + this file
+#
+# It changes only what a test run needs, so the test exercises the stack customers
+# get: its own project, image tags and volume; the throwaway secrets and certificate
+# stack.sh writes into E2E_DIR; ports on loopback only; and the embedding model CI has
+# already fetched, loaded offline.
+name: sec-gs-e2e
+
+services:
+  api:
+    image: sec-gs-api:e2e
+    # Never a developer's deploy/.env: the test runs on the shipped defaults.
+    env_file: !reset []
+    environment:
+      HF_HOME: /app/data/hf
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      # Writable: docker-entrypoint.sh re-owns HF_HOME before it drops privileges.
+      - ${E2E_HF_HOME:?set by tests/e2e/stack.sh}:/app/data/hf
+
+  frontend:
+    image: sec-gs-frontend:e2e
+
+  nginx:
+    ports: !override
+      - "127.0.0.1:${E2E_HTTP_PORT:-8080}:80"
+      - "127.0.0.1:${E2E_HTTPS_PORT:-8443}:443"
+    volumes:
+      - ${E2E_DIR:?set by tests/e2e/stack.sh}/certs:/etc/nginx/certs:ro
+
+secrets:
+  db_encryption_key:
+    file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_encryption_key
+  api_auth_pepper:
+    file: ${E2E_DIR:?set by tests/e2e/stack.sh}/api_auth_pepper

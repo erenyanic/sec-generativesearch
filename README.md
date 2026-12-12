@@ -324,9 +324,23 @@ pnpm lint
 pnpm typecheck
 pnpm build
 pnpm audit:ci
+cd ..
+
+# After a change to the API: refresh the tracked schema and the frontend's types (CI fails while either is stale)
+.venv/bin/python tests/openapi_schema.py write
+(cd frontend && pnpm generate:api-types)
+
+# End-to-end — the Compose stack on a CPU with the real embedding model, and a browser (needs Docker).
+# HF_TOKEN_FILE names a file holding a Hugging Face token; fetch-model deletes that file.
+export E2E_DIR="$(mktemp -d)" E2E_HF_HOME="$(mktemp -d)"
+tests/e2e/stack.sh build
+HF_TOKEN_FILE=/path/to/a/copy/token tests/e2e/stack.sh fetch-model
+tests/e2e/stack.sh up
+tests/e2e/stack.sh test
+tests/e2e/stack.sh down
 ```
 
-**Backend:** 3324 tests, of which 1411 are security-regression locks (`@pytest.mark.security`). **Frontend:** 320 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3339 tests, of which 1417 are security-regression locks (`@pytest.mark.security`). **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

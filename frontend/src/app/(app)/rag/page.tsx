@@ -42,14 +42,14 @@ import {
   listProviders,
   planRagQuery,
   streamRagAnswer,
-  type RagStreamRequestBody,
+  type AnswerMode,
+  type RagStreamFinalPayload,
 } from "@/lib/api";
 import type {
-  AnswerMode,
   CitationSchema,
-  ProviderInfo,
+  ProviderInfoSchema,
   QueryPlanSchema,
-  RagStreamFinalPayload,
+  RagQueryRequest,
 } from "@/lib/api-types";
 import { ModelPicker, type ModelPickerValue } from "@/components/model-picker";
 import { formatUsd } from "@/lib/format";
@@ -80,7 +80,7 @@ const EMPTY_TUNING: RetrievalTuning = {
 };
 
 type RetrievalTuningBody = Pick<
-  RagStreamRequestBody,
+  RagQueryRequest,
   "max_per_section" | "max_per_filing" | "rerank_over_fetch_factor"
 >;
 
@@ -135,7 +135,7 @@ export default function RagPage(): JSX.Element {
     kind: "idle",
   });
   const [citations, setCitations] = useState<CitationSchema[]>([]);
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [providers, setProviders] = useState<ProviderInfoSchema[]>([]);
   const [pickerValue, setPickerValue] = useState<ModelPickerValue>({
     provider: "",
     model: "",
@@ -220,7 +220,7 @@ export default function RagPage(): JSX.Element {
         });
         setPlan(response.plan);
         setPlanMeta({ provider: response.provider, model: response.model });
-        setModeOverride(response.plan.suggested_answer_mode);
+        setModeOverride(response.plan.suggested_answer_mode as AnswerMode);
       } catch (exc) {
         const message =
           exc instanceof ApiError ? exc.message : "Could not plan the query.";

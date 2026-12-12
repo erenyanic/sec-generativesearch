@@ -88,6 +88,11 @@ jobs:
         # together with its inventory line.
         run: python tests/check_test_lists.py
 
+      - name: Check the tracked OpenAPI schema
+        # D34 (WI-0.11): exported from the app object, not over HTTP, and compared with
+        # frontend/openapi.json, which the frontend's types are generated from.
+        run: python tests/openapi_schema.py check
+
       - name: Cache tiktoken encodings
         # RetrievalService loads cl100k_base (~1.7 MB), the only encoding the
         # code reaches. With an empty cache tiktoken downloads it from Azure
@@ -465,6 +470,11 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Check the generated API types
+        # D34 (WI-0.11): fails when src/lib/api-types.ts is not what openapi.json
+        # generates. The type-check and the build then compile the frontend against it.
+        run: pnpm check:api-types
+
       - name: Type-check
         run: pnpm typecheck
 
@@ -513,6 +523,65 @@ jobs:
           path: ${{ runner.temp }}/frontend-build.tar
           if-no-files-found: error
           retention-days: 1
+
+  e2e:
+    # D34, D129, D37 (WI-0.11): the end-to-end smoke test. The Compose stack on its
+    # CPU override file, with the real embedding model, and a browser against it:
+    # open the app, pass WelcomeGate, run one search on an empty store. It asks no
+    # LLM question. tests/e2e/stack.sh holds every command, so a local run is the
+    # same run. The model needs the HF_TOKEN secret, so the job skips on a fork's
+    # pull request, as the embedder job does; a missing secret anywhere else fails.
+    name: End-to-end (Compose, CPU)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      # Throwaway secrets, certificate and weights: never in a cache or an artefact.
+      E2E_DIR: /tmp/e2e
+      E2E_HF_HOME: /tmp/e2e-hf-home
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install the locked frontend dependencies
+        # For @playwright/test; the browser comes from the pinned Playwright image.
+        working-directory: frontend
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.2.2 --activate
+          pnpm install --frozen-lockfile
+
+      - name: Build the images
+        run: tests/e2e/stack.sh build
+
+      - name: Write the Hugging Face token to a file
+        env:
+          HF_TOKEN_SECRET: ${{ secrets.HF_TOKEN }}
+          HF_TOKEN_FILE: ${{ runner.temp }}/hf-token/token
+        run: |
+          umask 077
+          mkdir "$(dirname "$HF_TOKEN_FILE")"
+          printf '%s' "$HF_TOKEN_SECRET" > "$HF_TOKEN_FILE"
+
+      - name: Fetch the pinned model
+        # Deletes the token file. Without a token it fails.
+        env:
+          HF_TOKEN_FILE: ${{ runner.temp }}/hf-token/token
+        run: tests/e2e/stack.sh fetch-model
+
+      - name: Start the stack
+        run: tests/e2e/stack.sh up
+
+      - name: Run the end-to-end test
+        run: tests/e2e/stack.sh test
+
+      - name: Show the stack's logs
+        if: failure()
+        run: tests/e2e/stack.sh logs
 
   signing:
     # D112 (WI-0.8): CI signs its test builds with throwaway keys and verifies the

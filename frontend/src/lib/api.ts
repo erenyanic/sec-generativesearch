@@ -13,39 +13,67 @@
 // notice; the offending value is intentionally not propagated.
 
 import type {
-  AdminUserCreateRequestBody,
-  AdminUserCreateResponseBody,
-  AdminUserDeleteResponseBody,
-  AdminUserUnlockResponseBody,
-  AnswerMode,
-  AuthSignOutResponseBody,
+  AdminUserCreateRequest,
+  AdminUserCreateResponse,
+  AdminUserDeleteResponse,
+  AdminUserUnlockResponse,
   CatalogueRefreshResponse,
   CitationSchema,
-  ConversationTurnSchema,
+  DeleteByIdsRequest,
+  DeleteByIdsResponse,
+  DeleteResponse,
+  EdgarIdentityClearResponse,
   EdgarIdentityRegisterResponse,
-  EnrolmentCompleteRequestBody,
-  EnrolmentCompleteResponseBody,
+  EdgarIdentityRequest,
+  EnrolmentCompleteRequest,
+  EnrolmentCompleteResponse,
   FilingListResponse,
+  IngestCancelResponse,
+  IngestRequest,
   IngestTaskResponse,
   LoginParamsResponse,
-  LoginRequestBody,
-  LoginResponseBody,
-  OpenRouterRoutingHintsSchema,
-  PasswordChangeRequestBody,
-  PasswordChangeResponseBody,
+  LoginRequest,
+  LoginResponse,
+  PasswordChangeRequest,
+  PasswordChangeResponse,
   ProviderListResponse,
   ProviderModelsResponse,
+  ProviderValidateRequest,
   ProviderValidateResponse,
-  QueryPlanSchema,
+  RagPlanRequest,
   RagPlanResponse,
-  RagStreamFinalPayload,
+  RagQueryRequest,
+  RagQueryResponse,
   StatusResponse,
   TaskListResponse,
   TaskStatusResponse,
-  VaultUpdateRequestBody,
-  VaultUpdateResponseBody,
+  VaultUpdateRequest,
+  VaultUpdateResponse,
+  paths,
 } from "@/lib/api-types";
 import { providerKeyHeaders } from "@/lib/provider-keys";
+
+// Wire types come from `api-types.ts`, generated from the backend's OpenAPI
+// schema (D34): never hand-write one here. The next three are the shapes the
+// schema does not name.
+
+/** The answer modes. The schema states them as a pattern, so it says `string`. */
+export type AnswerMode =
+  | "concise"
+  | "analytical"
+  | "extractive"
+  | "comparative";
+
+/**
+ * The SSE `final` event: the non-streaming response without its citations,
+ * which arrive as their own events. The schema does not describe event bodies;
+ * `tests/api/test_openapi_schema.py` holds the backend to this shape.
+ */
+export type RagStreamFinalPayload = Omit<RagQueryResponse, "citations">;
+
+/** `DELETE /api/auth/session` answers with an unnamed map. */
+type AuthSignOutResponse =
+  paths["/api/auth/session"]["delete"]["responses"]["200"]["content"]["application/json"];
 
 /** Error raised on any non-2xx response from the admin proxy. */
 export class ApiError extends Error {
@@ -156,13 +184,8 @@ export function getStatus(): Promise<StatusResponse> {
 // EDGAR identity — per-session SEC name + email
 // ---------------------------------------------------------------------------
 
-export interface EdgarIdentityRequestBody {
-  name: string;
-  email: string;
-}
-
 export function registerEdgarIdentity(
-  body: EdgarIdentityRequestBody,
+  body: EdgarIdentityRequest,
 ): Promise<EdgarIdentityRegisterResponse> {
   return apiFetch<EdgarIdentityRegisterResponse>("session/edgar", {
     method: "POST",
@@ -170,8 +193,8 @@ export function registerEdgarIdentity(
   });
 }
 
-export function clearEdgarIdentity(): Promise<{ cleared: boolean }> {
-  return apiFetch<{ cleared: boolean }>("session/edgar", {
+export function clearEdgarIdentity(): Promise<EdgarIdentityClearResponse> {
+  return apiFetch<EdgarIdentityClearResponse>("session/edgar", {
     method: "DELETE",
   });
 }
@@ -201,10 +224,7 @@ export function listFilings(
   );
 }
 
-export function deleteFiling(accession: string): Promise<{
-  accession_number: string;
-  chunks_deleted: number;
-}> {
+export function deleteFiling(accession: string): Promise<DeleteResponse> {
   return apiFetch(`filings/${encodeURIComponent(accession)}`, {
     method: "DELETE",
   });
@@ -212,14 +232,11 @@ export function deleteFiling(accession: string): Promise<{
 
 export function deleteFilingsByIds(
   accessionNumbers: string[],
-): Promise<{
-  filings_deleted: number;
-  chunks_deleted: number;
-  not_found: string[];
-}> {
+): Promise<DeleteByIdsResponse> {
+  const body: DeleteByIdsRequest = { accession_numbers: accessionNumbers };
   return apiFetch("filings/delete-by-ids", {
     method: "POST",
-    body: JSON.stringify({ accession_numbers: accessionNumbers }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -227,18 +244,8 @@ export function deleteFilingsByIds(
 // Ingest — submit task, poll status
 // ---------------------------------------------------------------------------
 
-export interface IngestRequestBody {
-  tickers: string[];
-  form_types: string[];
-  count_mode?: "latest" | "per_form" | "total";
-  count?: number;
-  year?: number;
-  start_date?: string;
-  end_date?: string;
-}
-
 export function submitIngestAdd(
-  body: IngestRequestBody,
+  body: IngestRequest,
 ): Promise<IngestTaskResponse> {
   return apiFetch<IngestTaskResponse>("ingest/add", {
     method: "POST",
@@ -247,7 +254,7 @@ export function submitIngestAdd(
 }
 
 export function submitIngestBatch(
-  body: IngestRequestBody,
+  body: IngestRequest,
 ): Promise<IngestTaskResponse> {
   return apiFetch<IngestTaskResponse>("ingest/batch", {
     method: "POST",
@@ -267,7 +274,7 @@ export function listIngestTasks(): Promise<TaskListResponse> {
 
 export function cancelIngestTask(
   taskId: string,
-): Promise<{ task_id: string; status: string }> {
+): Promise<IngestCancelResponse> {
   return apiFetch(`ingest/tasks/${encodeURIComponent(taskId)}`, {
     method: "DELETE",
   });
@@ -301,13 +308,6 @@ export function listProviderModels(
   );
 }
 
-export interface ProviderValidateRequestBody {
-  provider: string;
-  api_key: string;
-  surface?: "llm" | "embedding" | "reranker";
-  model?: string;
-}
-
 /**
  * Round-trip a candidate provider key against the upstream provider via
  * `POST /api/providers/validate`. Returns the verdict as
@@ -321,7 +321,7 @@ export interface ProviderValidateRequestBody {
  * is the documented happy path when a tenant validates their own key.
  */
 export function validateProvider(
-  body: ProviderValidateRequestBody,
+  body: ProviderValidateRequest,
 ): Promise<ProviderValidateResponse> {
   return apiFetch<ProviderValidateResponse>("providers/validate", {
     method: "POST",
@@ -370,9 +370,9 @@ export function apiFetchWithProviderKeys<T>(
 // User-tier authentication
 // ---------------------------------------------------------------------------
 //
-// Wire shapes are pinned in `api-types.ts`. Every request flows through
-// the admin proxy at `/api/admin/auth/*` so the operator's `X-API-Key`
-// is injected server-side — these routes are auth-gated at the backend.
+// Every request flows through the admin proxy at `/api/admin/auth/*` so the
+// operator's `X-API-Key` is injected server-side — these routes are
+// auth-gated at the backend.
 
 /**
  * Resolve `salt_M` + KDF params for a username. The backend returns a
@@ -393,9 +393,9 @@ export function loginParamsRequest(
  * `auth_proof` is the HKDF output the browser already derived.
  */
 export function loginRequest(
-  body: LoginRequestBody,
-): Promise<LoginResponseBody> {
-  return apiFetch<LoginResponseBody>("auth/login", {
+  body: LoginRequest,
+): Promise<LoginResponse> {
+  return apiFetch<LoginResponse>("auth/login", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -408,9 +408,9 @@ export function loginRequest(
  * persists the row.
  */
 export function enrolUserRequest(
-  body: EnrolmentCompleteRequestBody,
-): Promise<EnrolmentCompleteResponseBody> {
-  return apiFetch<EnrolmentCompleteResponseBody>("auth/enrol", {
+  body: EnrolmentCompleteRequest,
+): Promise<EnrolmentCompleteResponse> {
+  return apiFetch<EnrolmentCompleteResponse>("auth/enrol", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -422,9 +422,9 @@ export function enrolUserRequest(
  * new KEK — all in a single SQL transaction on the backend.
  */
 export function changePasswordRequest(
-  body: PasswordChangeRequestBody,
-): Promise<PasswordChangeResponseBody> {
-  return apiFetch<PasswordChangeResponseBody>("auth/password", {
+  body: PasswordChangeRequest,
+): Promise<PasswordChangeResponse> {
+  return apiFetch<PasswordChangeResponse>("auth/password", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -436,9 +436,9 @@ export function changePasswordRequest(
  * fresh one per write because AES-GCM IV reuse is catastrophic.
  */
 export function updateVaultRequest(
-  body: VaultUpdateRequestBody,
-): Promise<VaultUpdateResponseBody> {
-  return apiFetch<VaultUpdateResponseBody>("auth/vault", {
+  body: VaultUpdateRequest,
+): Promise<VaultUpdateResponse> {
+  return apiFetch<VaultUpdateResponse>("auth/vault", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -449,8 +449,8 @@ export function updateVaultRequest(
  * a request with no cookie still emits an expired cookie and returns
  * `{cleared: false}`.
  */
-export function signOutRequest(): Promise<AuthSignOutResponseBody> {
-  return apiFetch<AuthSignOutResponseBody>("auth/session", {
+export function signOutRequest(): Promise<AuthSignOutResponse> {
+  return apiFetch<AuthSignOutResponse>("auth/session", {
     method: "DELETE",
   });
 }
@@ -465,9 +465,9 @@ export function signOutRequest(): Promise<AuthSignOutResponseBody> {
  * TTL (default 30 min). Admin shares the resulting URL out-of-band.
  */
 export function createUserEnrolment(
-  body: AdminUserCreateRequestBody,
-): Promise<AdminUserCreateResponseBody> {
-  return apiFetch<AdminUserCreateResponseBody>("admin/users", {
+  body: AdminUserCreateRequest,
+): Promise<AdminUserCreateResponse> {
+  return apiFetch<AdminUserCreateResponse>("admin/users", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -476,8 +476,8 @@ export function createUserEnrolment(
 /** Hard-delete a user row + its encrypted vault. */
 export function deleteUserEnrolment(
   userId: number,
-): Promise<AdminUserDeleteResponseBody> {
-  return apiFetch<AdminUserDeleteResponseBody>(
+): Promise<AdminUserDeleteResponse> {
+  return apiFetch<AdminUserDeleteResponse>(
     `admin/users/${encodeURIComponent(String(userId))}`,
     { method: "DELETE" },
   );
@@ -486,8 +486,8 @@ export function deleteUserEnrolment(
 /** Clear the lockout state for a user (operator-driven early-clear). */
 export function unlockUserEnrolment(
   userId: number,
-): Promise<AdminUserUnlockResponseBody> {
-  return apiFetch<AdminUserUnlockResponseBody>(
+): Promise<AdminUserUnlockResponse> {
+  return apiFetch<AdminUserUnlockResponse>(
     `admin/users/${encodeURIComponent(String(userId))}/unlock`,
     { method: "POST" },
   );
@@ -497,12 +497,6 @@ export function unlockUserEnrolment(
 // RAG — plan + streaming generation
 // ---------------------------------------------------------------------------
 
-export interface RagPlanRequestBody {
-  query: string;
-  provider?: string;
-  model?: string;
-}
-
 /**
  * Run query-understanding for the editable chip UI. The raw query
  * travels in the body — never the URL — so it does not land in proxy
@@ -510,55 +504,13 @@ export interface RagPlanRequestBody {
  * resolver chain hits the per-request tier first.
  */
 export function planRagQuery(
-  body: RagPlanRequestBody,
+  body: RagPlanRequest,
 ): Promise<RagPlanResponse> {
   return apiFetch<RagPlanResponse>("rag/plan", {
     method: "POST",
     body: JSON.stringify(body),
     attachProviderKeys: true,
   });
-}
-
-export interface RagStreamRequestBody {
-  plan: QueryPlanSchema;
-  provider?: string;
-  model?: string;
-  mode?: AnswerMode;
-  max_output_tokens?: number;
-  /**
-   * Retrieval diversity cap: maximum chunks per section path; 0 disables.
-   * Omitted → backend uses `settings.search.max_per_section`. Bounded
-   * 0..50 at the API boundary.
-   */
-  max_per_section?: number;
-  /**
-   * Retrieval diversity cap: maximum chunks per filing; 0 disables.
-   * Omitted → backend uses `settings.search.max_per_filing`. Bounded
-   * 0..50 at the API boundary.
-   */
-  max_per_filing?: number;
-  /**
-   * Reranker over-fetch multiplier (top_k * factor); 1 disables. Only
-   * active when a reranker is bound on the backend. Omitted → backend
-   * uses `settings.search.rerank_over_fetch_factor`. Bounded 1..10.
-   */
-  rerank_over_fetch_factor?: number;
-  /**
-   * Prior `Q:/A:` turns from the browser-tab chat surface.
-   * The orchestrator renders these as a history block before retrieval
-   * and generation; retrieved chunks and citations from prior turns are
-   * intentionally not on the wire.
-   */
-  history?: ConversationTurnSchema[];
-  /**
-   * Optional OpenRouter upstream-provider routing hints. Only forwarded
-   * when `provider === "openrouter"` (or any future provider that
-   * advertises `supports_upstream_routing`); supplying hints against any
-   * other provider returns 400 `invalid_flag_combination` at the
-   * backend. The SPA's `ModelPicker` hides the hint UI for providers
-   * whose `supports_upstream_routing` flag is `false`.
-   */
-  routing_hints?: OpenRouterRoutingHintsSchema;
 }
 
 /**
@@ -647,7 +599,7 @@ function parseSseFrames(buffer: string): {
  * `X-Provider-Key-*` audit-log lineage would be lost.
  */
 export async function streamRagAnswer(
-  body: RagStreamRequestBody,
+  body: RagQueryRequest,
   handlers: RagStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {

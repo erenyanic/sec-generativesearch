@@ -24,11 +24,11 @@ import userEvent from "@testing-library/user-event";
 
 import { ProviderKeyRow } from "@/components/provider-key-row";
 import { resetLocalState } from "@/lib/user-vault";
-import type { ProviderInfo } from "@/lib/api-types";
+import type { ProviderInfoSchema } from "@/lib/api-types";
 
 const originalFetch = globalThis.fetch;
 
-const OPENAI: ProviderInfo = {
+const OPENAI: ProviderInfoSchema = {
   name: "openai",
   surface: "llm",
   supports_upstream_routing: false,

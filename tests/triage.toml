@@ -8,6 +8,17 @@
 # step = the build step(s) that change it; decisions = the decision IDs it relates to.
 # Checked by tests/check_test_lists.py: every test file on disk needs an entry.
 
+[files."frontend/tests/e2e/smoke.spec.ts"]
+class = "rewrite"
+step = "2, 4, 6"
+decisions = ["D034", "D123", "D129"]
+reason = "The end-to-end smoke test (Playwright); grows at WI-2.11, WI-4.11 and WI-6.14."
+
+[files."frontend/tests/functional/api-types.test.ts"]
+class = "keep"
+decisions = ["D034", "D129"]
+reason = "The generated API types match the tracked schema (WI-0.11)."
+
 [files."frontend/tests/functional/catalogue-refresh.test.tsx"]
 class = "rewrite"
 step = "6a"
@@ -300,6 +311,11 @@ class = "rewrite"
 step = "2"
 decisions = ["D025"]
 reason = "Middleware order and the per-IP limiter; the new order replaces it at WI-2.4."
+
+[files."tests/api/test_openapi_schema.py"]
+class = "keep"
+decisions = ["D034", "D129"]
+reason = "The tracked OpenAPI schema matches the app (WI-0.11)."
 
 [files."tests/api/test_policies.py"]
 class = "rewrite"
