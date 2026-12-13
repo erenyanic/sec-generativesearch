@@ -1,6 +1,6 @@
 """The tracked 1.0 gates file: exactly E1 to E17, three statuses (D118; WI-0.9).
 
-``.github/release-gates.toml`` holds each 1.0 gate's short name, its status (open,
+``release/release-gates.toml`` holds each 1.0 gate's short name, its status (open,
 passed or waived), a link to its evidence and a date. The ``v1.0.0`` tag run reads
 it (WI-7.8): it refuses while any gate is open and copies each waiver and its
 reason into the release notes. These static tests keep the file in the shape that
@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_GATES_FILE = _REPO_ROOT / ".github" / "release-gates.toml"
+_GATES_FILE = _REPO_ROOT / "release" / "release-gates.toml"
 
 _EXPECTED_IDS = [f"E{n}" for n in range(1, 18)]
 # Each ID's short name, so that no gate is renumbered or swapped for another.

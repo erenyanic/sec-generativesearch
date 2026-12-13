@@ -64,6 +64,7 @@ frontend/
 # --- VCS, CI, editor, tooling ---------------------------------------
 .git/
 .github/
+release/
 .gitignore
 .dockerignore
 docs/
