@@ -2025,8 +2025,8 @@ def test_scheduled_lock_audit_cannot_deploy_and_uses_the_reviewed_ignores() -> N
     assert len(audits) == 1, "dependency-audit.yml must run exactly one audit of the image lock"
     (command,) = audits
     assert "--disable-pip" in command, "the lock audit must be a pinned-version lookup"
-    assert set(_IGNORE_VULN_RE.findall(command)) == _EXPECTED_PIP_AUDIT_IGNORES, (
-        "the scheduled lock audit must carry exactly the reviewed chromadb ignore set"
+    assert set(_IGNORE_VULN_RE.findall(command)) == _EXPECTED_SCHEDULED_AUDIT_IGNORES, (
+        "the scheduled lock audit must carry exactly the ignore set reviewed for development"
     )
 
 
@@ -2535,6 +2535,15 @@ _EXPECTED_PIP_AUDIT_IGNORES = frozenset(
     }
 )
 
+# The scheduled audit reads development's lock, not main's, so it carries the four
+# orjson 3.13.0 advisories reviewed there as well. ci.yml keeps the set above.
+_EXPECTED_SCHEDULED_AUDIT_IGNORES = _EXPECTED_PIP_AUDIT_IGNORES | {
+    "CVE-2026-111182",
+    "CVE-2026-111186",
+    "CVE-2026-111189",
+    "CVE-2026-120506",
+}
+
 _IGNORE_VULN_RE = re.compile(r"--ignore-vuln\s+(\S+)")
 
 
@@ -2729,10 +2738,12 @@ def test_no_workflow_suppresses_an_unreviewed_cve(workflow: Path) -> None:
     # The reviewed set above is pinned against ci.yml; this closes the side door
     # of adding a fifth suppression in any other workflow (e.g. the scheduled
     # lock audit).
-    unreviewed = (
-        set(_IGNORE_VULN_RE.findall(workflow.read_text(encoding="utf-8")))
-        - _EXPECTED_PIP_AUDIT_IGNORES
+    reviewed = (
+        _EXPECTED_SCHEDULED_AUDIT_IGNORES
+        if workflow == _AUDIT_WORKFLOW
+        else _EXPECTED_PIP_AUDIT_IGNORES
     )
+    unreviewed = set(_IGNORE_VULN_RE.findall(workflow.read_text(encoding="utf-8"))) - reviewed
     assert not unreviewed, (
         f"{workflow.name} suppresses CVEs outside the reviewed set: {sorted(unreviewed)}"
     )
