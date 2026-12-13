@@ -11,8 +11,12 @@ name: Lock refresh (scheduled)
 #
 # Needs the repository setting "Allow GitHub Actions to create and approve pull
 # requests". A pull request opened with GITHUB_TOKEN starts no CI run: close and
-# reopen it to start one. Scheduled workflows run only from the default branch, so
-# this starts once the file is on main.
+# reopen it to start one.
+#
+# GitHub runs a scheduled workflow only from the default branch, so the copy on main
+# is the one that runs. It works on development until the 1.0 merge; keep the copies
+# on main and development identical. Right before development is merged into main for
+# 1.0, change every `development` in the steps below to `main`.
 #
 # Deliberately NOT named "CI": deploy.yml triggers on workflow_run of "CI".
 

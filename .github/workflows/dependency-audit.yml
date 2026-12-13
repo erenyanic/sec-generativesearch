@@ -8,6 +8,11 @@ name: Dependency audit (scheduled)
 # within a week even while nothing is being committed. The fix is a lock refresh
 # (deploy/compile-locks.sh --upgrade).
 #
+# GitHub runs a scheduled workflow only from the default branch, so the copy on main
+# is the one that runs. It works on development until the 1.0 merge; keep the copies
+# on main and development identical. Right before development is merged into main for
+# 1.0, change every `development` in the steps below to `main`.
+#
 # Deliberately NOT named "CI": deploy.yml triggers on workflow_run of "CI", and a
 # scheduled run must never deploy. Read-only token, no GCP credentials, actions
 # pinned by full commit SHA, no event data interpolated into a `run:` block.
@@ -28,9 +33,10 @@ jobs:
     name: pip-audit (API image lock)
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - name: Check out development
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
         with:
+          ref: development
           persist-credentials: false
 
       - name: Set up Python

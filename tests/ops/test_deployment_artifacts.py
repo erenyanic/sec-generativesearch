@@ -970,6 +970,29 @@ def test_lock_refresh_keeps_the_write_token_away_from_third_party_code() -> None
     ]
 
 
+# The branch the scheduled workflows audit and refresh. Becomes "main" right before
+# development is merged into main for 1.0, together with both workflows.
+_SCHEDULED_WORKFLOWS_BRANCH = "development"
+
+
+@pytest.mark.decision("D46")
+def test_scheduled_workflows_work_on_the_branch_under_development() -> None:
+    # Their copies on main are the ones GitHub runs, so a checkout without a ref
+    # would read main's locks, not the ones being developed.
+    for workflow, expected in ((_AUDIT_WORKFLOW, 1), (_LOCK_REFRESH_WORKFLOW, 2)):
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+        refs = [
+            step.get("with", {}).get("ref")
+            for job in jobs.values()
+            for step in job["steps"]
+            if step.get("uses", "").startswith("actions/checkout@")
+        ]
+        assert refs == [_SCHEDULED_WORKFLOWS_BRANCH] * expected, workflow.name
+    # The pull request is looked up and opened against the same branch.
+    bases = re.findall(r"--base (\S+)", _LOCK_REFRESH_WORKFLOW.read_text(encoding="utf-8"))
+    assert bases == [_SCHEDULED_WORKFLOWS_BRANCH] * 2
+
+
 @pytest.mark.parametrize(
     "path",
     [
