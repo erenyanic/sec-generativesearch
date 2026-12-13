@@ -9,9 +9,10 @@ name: Dependency audit (scheduled)
 # (deploy/compile-locks.sh --upgrade).
 #
 # GitHub runs a scheduled workflow only from the default branch, so the copy on main
-# is the one that runs. It works on development until the 1.0 merge; keep the copies
-# on main and development identical. Right before development is merged into main for
-# 1.0, change every `development` in the steps below to `main`.
+# is the one that runs. It works on development until the 1.0 merge. main takes no
+# commit before that, so every lock but the image's is matched by pattern: one added
+# or deleted on development needs no change here. Right before development is merged
+# into main for 1.0, change every `development` in the steps below to `main`.
 #
 # Deliberately NOT named "CI": deploy.yml triggers on workflow_run of "CI", and a
 # scheduled run must never deploy. Read-only token, no GCP credentials, actions
@@ -62,6 +63,10 @@ jobs:
             --ignore-vuln CVE-2026-111189 \
             --ignore-vuln CVE-2026-120506
 
-      - name: Audit the image's locked build backends
-        # Same command as the ci.yml step: hatchling and setuptools, by hash (D46).
-        run: python -m pip_audit -r deploy/requirements-build.txt -r deploy/requirements-sdist.txt --disable-pip
+      - name: Audit the other locks
+        # The tools lock and the image's build backends, with no ignores, as in the
+        # ci.yml steps (D46).
+        run: |
+          args=()
+          for lock in deploy/requirements-*.txt; do args+=(-r "$lock"); done
+          python -m pip_audit "${args[@]}" --disable-pip

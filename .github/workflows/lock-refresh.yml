@@ -14,15 +14,16 @@ name: Lock refresh (scheduled)
 # reopen it to start one.
 #
 # GitHub runs a scheduled workflow only from the default branch, so the copy on main
-# is the one that runs. It works on development until the 1.0 merge; keep the copies
-# on main and development identical. Right before development is merged into main for
+# is the one that runs. It works on development until the 1.0 merge. main takes no
+# commit before that, so the locks are matched by pattern: one added or deleted on
+# development needs no change here. Right before development is merged into main for
 # 1.0, change every `development` in the steps below to `main`.
 #
 # Deliberately NOT named "CI": deploy.yml triggers on workflow_run of "CI".
 
 on:
   schedule:
-    - cron: "41 5 * * 3"  # Wednesdays, 05:41 UTC
+    - cron: "41 5 * * 1"  # Mondays, 05:41 UTC
   workflow_dispatch:
 
 permissions:
@@ -58,11 +59,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: locks
-          path: |
-            deploy/requirements.txt
-            deploy/requirements-dev.txt
-            deploy/requirements-build.txt
-            deploy/requirements-sdist.txt
+          path: deploy/requirements*.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -89,14 +86,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet -- deploy/requirements.txt deploy/requirements-dev.txt deploy/requirements-build.txt deploy/requirements-sdist.txt; then
+          if git diff --quiet -- 'deploy/requirements*.txt'; then
             echo "The locks are current."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --quiet -m "chore(deps): refresh the hash-pinned locks" \
-            -- deploy/requirements.txt deploy/requirements-dev.txt deploy/requirements-build.txt deploy/requirements-sdist.txt
+            -- 'deploy/requirements*.txt'
           git push --force origin HEAD:refs/heads/bot/lock-refresh
           if [ "$(gh pr list --head bot/lock-refresh --base development --state open --json number --jq length)" = "0" ]; then
             gh pr create --base development --head bot/lock-refresh \
