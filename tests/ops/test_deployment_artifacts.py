@@ -993,6 +993,25 @@ def test_scheduled_workflows_work_on_the_branch_under_development() -> None:
     assert bases == [_SCHEDULED_WORKFLOWS_BRANCH] * 2
 
 
+@pytest.mark.decision("D46")
+def test_scheduled_workflows_match_the_locks_by_pattern() -> None:
+    # main's copies stay as they are until 1.0, so a lock deleted on development
+    # (requirements-sdist.txt at WI-1.5) must not be named in them. The image lock is
+    # the exception: the audit gives it alone the reviewed ignores.
+    named = re.compile(r"deploy/requirements[\w-]*\.txt")
+    refresh = yaml.safe_load(_LOCK_REFRESH_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    audit = yaml.safe_load(_AUDIT_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert named.findall(str(refresh)) == []
+    assert named.findall(str(audit)) == [_API_LOCK_IN_CONTEXT]
+    uploads = [
+        s["with"]["path"] for s in refresh["compile"]["steps"] if "path" in s.get("with", {})
+    ]
+    assert uploads == ["deploy/requirements*.txt"]
+    script = refresh["pull-request"]["steps"][-1]["run"]
+    assert script.count("-- 'deploy/requirements*.txt'") == 2
+    assert "for lock in deploy/requirements-*.txt" in str(audit)
+
+
 @pytest.mark.parametrize(
     "path",
     [
