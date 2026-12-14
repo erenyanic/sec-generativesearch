@@ -329,6 +329,15 @@ DB_CHROMA_PATH: Final = _terminal("DB_CHROMA_PATH", "database", Kind.STR, "./dat
 DB_METADATA_DB_PATH: Final = _terminal(
     "DB_METADATA_DB_PATH", "database", Kind.STR, "./data/metadata.sqlite"
 )
+# PostgreSQL (D69, D5).  Unset host: this process does not connect to it yet
+# (until WI-1.4 moves the stores there).  The password is only ever a file.
+DB_HOST: Final = _terminal("DB_HOST", "database", Kind.OPTIONAL_STR, None)
+DB_PORT: Final = _terminal(
+    "DB_PORT", "database", Kind.INT, 5432, bounds=Bounds(minimum=1, maximum=65535)
+)
+DB_NAME: Final = _terminal("DB_NAME", "database", Kind.STR, "sec_gs")
+DB_ROLE: Final = _terminal("DB_ROLE", "database", Kind.STR, "sec_gs_app")
+DB_PASSWORD_FILE: Final = _terminal("DB_PASSWORD_FILE", "database", Kind.OPTIONAL_STR, None)
 # The static default; the deployment profile fills it when it is not set.
 DB_MAX_FILINGS: Final = _terminal("DB_MAX_FILINGS", "database", Kind.INT, 2500)
 DB_RETENTION_MAX_AGE_DAYS: Final = _terminal(
@@ -592,6 +601,10 @@ def _persisted_credentials_hold(values: Mapping[str, object]) -> bool:
     return not values[DB_PERSIST_PROVIDER_CREDENTIALS.key] or bool(values[DB_ENCRYPTION_KEY.key])
 
 
+def _postgres_password_holds(values: Mapping[str, object]) -> bool:
+    return not values[DB_HOST.key] or bool(values[DB_PASSWORD_FILE.key])
+
+
 def _loopback_holds(values: Mapping[str, object]) -> bool:
     if values[LOCAL_LLM_ALLOW_NON_LOCAL.key] is True:
         return True
@@ -626,6 +639,16 @@ CROSS_CHECKS: Final[tuple[CrossCheck, ...]] = (
             "DB_PERSIST_PROVIDER_CREDENTIALS=false to disable the encrypted credential store."
         ),
         holds=_persisted_credentials_hold,
+    ),
+    CrossCheck(
+        rule_id="postgres-host-needs-password-file",
+        section="database",
+        keys=(DB_HOST.key, DB_PASSWORD_FILE.key),
+        rule=(
+            "DB_HOST needs DB_PASSWORD_FILE: the PostgreSQL role's password is read from a "
+            "file, never from a variable."
+        ),
+        holds=_postgres_password_holds,
     ),
     CrossCheck(
         rule_id="local-llm-loopback-unless-opted-in",

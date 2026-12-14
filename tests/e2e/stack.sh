@@ -33,15 +33,12 @@ compose() {
 
 write_secrets() {
     mkdir -p "${E2E_DIR}/certs"
-    openssl rand -hex 32 > "${E2E_DIR}/db_encryption_key"
-    openssl rand -hex 32 > "${E2E_DIR}/api_auth_pepper"
+    # The shipped script, so every run checks it. Random values that live for one run.
+    "${REPO}/deploy/create-secrets.sh" "${E2E_DIR}"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 \
         -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" \
         -keyout "${E2E_DIR}/certs/privkey.pem" -out "${E2E_DIR}/certs/fullchain.pem" \
         2>/dev/null
-    # Compose mounts a secret file with its host mode, and the API reads it as its own
-    # unprivileged user. The values are random and live for one run.
-    chmod 0644 "${E2E_DIR}/db_encryption_key" "${E2E_DIR}/api_auth_pepper"
 }
 
 case "${1:-}" in

@@ -255,6 +255,11 @@ _CROSS_CHECK_CASES: dict[str, tuple[dict[str, str], dict[str, str], tuple[str, .
         {"DB_ENCRYPTION_KEY": _DB_KEY},
         (),
     ),
+    "postgres-host-needs-password-file": (
+        {"DB_HOST": "postgres-host-for-the-catalogue"},
+        {"DB_PASSWORD_FILE": "/run/secrets/db_app_password"},
+        ("postgres-host-for-the-catalogue",),
+    ),
     "local-llm-loopback-unless-opted-in": (
         {"LOCAL_LLM_BASE_URL": f"http://{_LOOPBACK_DECOY_HOST}:11434/v1"},
         {"LOCAL_LLM_ALLOW_NON_LOCAL": "true"},

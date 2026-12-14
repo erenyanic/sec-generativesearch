@@ -1,10 +1,12 @@
 # ===========================================================================
 # SEC-GenerativeSearch — portable self-hosted stack
 # ===========================================================================
-# Three services, one private network, one durable volume:
+# Four services and one start-up job, two private networks, two durable volumes:
 #
 #   nginx (edge, :80/:443)  --/api/, /ws/-->  api       (FastAPI, internal :8000)
 #                           --/, /api/admin/->  frontend (Next.js, internal :3000)
+#   api  --backend network-->  postgres  (PostgreSQL, internal :5432)
+#   db-roles  --local socket-->  postgres  (the database roles, then exits)
 #
 # Platform-neutral — no GCP / cloud dependency. Scenario A (local) can skip
 # nginx entirely and use a lighter .env.
@@ -16,21 +18,86 @@
 #     task IDs in-process, so a second replica orphans them.
 #   - Only nginx publishes host ports; api + frontend stay on the internal
 #     network (the browser reaches the backend only through the Next proxy).
+#   - PostgreSQL publishes no port, ever. It is on the `backend` network, which
+#     has no route out and which only the api joins.
 #   - nginx terminates TLS and owns NO CSP — the Next middleware does.
 #
 # Bring up:   docker compose -f deploy/docker-compose.yml up -d --build
 # Tear down:  docker compose -f deploy/docker-compose.yml down
 # Logs:       docker compose -f deploy/docker-compose.yml logs -f api
 #
-# Prerequisites (operator-supplied, never committed):
+# Prerequisites (operator-supplied, never committed). deploy/create-secrets.sh makes
+# every file under deploy/secrets:
 #   - deploy/.env                      (Scenario B/C operator config)
 #   - deploy/secrets/db_encryption_key (DB_ENCRYPTION_KEY_FILE target)
 #   - deploy/secrets/api_auth_pepper   (API_AUTH_PEPPER_FILE target)
+#   - deploy/secrets/db_owner_password, db_app_password, db_maintenance_password
+#     (one per database role)
 #   - deploy/certs/fullchain.pem + privkey.pem  (TLS cert + key)
+# On an SELinux host with Podman, label what the containers read:
+#   chcon -R -t container_file_t deploy/secrets deploy/certs deploy/postgres deploy/nginx
 
 name: sec-generative-search
 
 services:
+  # -----------------------------------------------------------------------
+  # PostgreSQL (D69, D55). It holds no secret: the superuser has no password and
+  # signs in only over the local socket, as this image's own user.
+  # -----------------------------------------------------------------------
+  postgres:
+    # Digest-pinned, the same image CI runs the database tests on.
+    image: &postgres_image postgres:18.7-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: sec_gs
+      # The image refuses to initialise without a superuser password. It reads a
+      # random one that nobody sees, and db-roles then removes it.
+      POSTGRES_PASSWORD_FILE: /proc/sys/kernel/random/uuid
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+    volumes:
+      # The image keeps each major version in its own folder under this path.
+      - sec_gs_postgres:/var/lib/postgresql
+      - sec_gs_postgres_socket:/var/run/postgresql
+    expose:
+      - "5432"
+    # Start order only: PostgreSQL never talks to the frontend. Podman closes an
+    # internal network reliably only if an ordinary one is up before it.
+    depends_on:
+      - frontend
+    networks:
+      - backend
+    healthcheck:
+      # Over TCP: while the first start initialises the volume, the server listens on
+      # its local socket only, so it is not yet healthy.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "sec_gs"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # -----------------------------------------------------------------------
+  # One-shot job on every `up`: the three database roles and their passwords
+  # (postgres/). It reaches the server over the shared socket and has no network.
+  # After changing a password file, recreate what reads it:
+  #   docker compose -f deploy/docker-compose.yml up -d --force-recreate db-roles api
+  # -----------------------------------------------------------------------
+  db-roles:
+    image: *postgres_image
+    restart: "no"
+    user: postgres
+    network_mode: none
+    entrypoint: ["/opt/postgres/apply-roles.sh"]
+    secrets:
+      - db_owner_password
+      - db_app_password
+      - db_maintenance_password
+    volumes:
+      - sec_gs_postgres_socket:/var/run/postgresql
+      - ./postgres:/opt/postgres:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # -----------------------------------------------------------------------
   # FastAPI backend — single in-process-TaskManager replica.
   # -----------------------------------------------------------------------
@@ -63,6 +130,9 @@ services:
       # Point the secret-bearing knobs at the Docker-secret mount points below.
       DB_ENCRYPTION_KEY_FILE: /run/secrets/db_encryption_key
       API_AUTH_PEPPER_FILE: /run/secrets/api_auth_pepper
+      # PostgreSQL, as the role that only reads and writes rows.
+      DB_HOST: postgres
+      DB_PASSWORD_FILE: /run/secrets/db_app_password
       # Trusted-proxy set for uvicorn's --proxy-headers. MUST be a bounded
       # CIDR and MUST NEVER be "*": with "*" uvicorn trusts the LEFTMOST
       # X-Forwarded-For entry, which nginx leaves client-controlled (it appends
@@ -81,14 +151,19 @@ services:
     secrets:
       - db_encryption_key
       - api_auth_pepper
+      - db_app_password
     volumes:
       # Durable Tier-2/3 state: SQLite/SQLCipher + ChromaDB + the HF model cache.
       # task_history is the only crash-durable ingest record — keep it durable.
       - sec_gs_data:/app/data
     expose:
       - "8000"
+    depends_on:
+      db-roles:
+        condition: service_completed_successfully
     networks:
       - sec_gs
+      - backend
     # The image HEALTHCHECK probes /api/health; compose surfaces it as `healthy`.
 
   # -----------------------------------------------------------------------
@@ -106,8 +181,7 @@ services:
       SEC_API_BASE_URL: http://api:8000
     expose:
       - "3000"
-    depends_on:
-      - api
+    # Not on the api: it is asked per request, and postgres waits for this service.
     networks:
       - sec_gs
 
@@ -144,17 +218,31 @@ networks:
     ipam:
       config:
         - subnet: 10.201.7.0/24
+  # PostgreSQL's network: no route out, and never in FORWARDED_ALLOW_IPS.
+  backend:
+    driver: bridge
+    internal: true
 
 volumes:
   sec_gs_data:
     driver: local
+  sec_gs_postgres:
+    driver: local
+  # PostgreSQL's local socket, shared with the db-roles job and nothing else.
+  sec_gs_postgres_socket:
+    driver: local
 
 # Operator-supplied secret files — never committed (deploy/secrets/ is
-# git-ignored). Create them before `up`:
-#   printf '%s' "<32+ byte random>" > deploy/secrets/db_encryption_key
-#   printf '%s' "<32+ byte random>" > deploy/secrets/api_auth_pepper
+# git-ignored). Create them before `up` with deploy/create-secrets.sh, which never
+# changes an existing file.
 secrets:
   db_encryption_key:
     file: ./secrets/db_encryption_key
   api_auth_pepper:
     file: ./secrets/api_auth_pepper
+  db_owner_password:
+    file: ./secrets/db_owner_password
+  db_app_password:
+    file: ./secrets/db_app_password
+  db_maintenance_password:
+    file: ./secrets/db_maintenance_password

@@ -143,9 +143,9 @@ jobs:
         run: mypy
 
   postgres:
-    # D109, D55 (WI-0.5): CI's PostgreSQL service, on 18 and 19. Nothing uses it
-    # yet beyond this check; step 1 runs the database tests against it. Images by
-    # digest. The password is a throwaway for this job's own container.
+    # D109, D55 (WI-0.5, WI-1.1): the database tests on PostgreSQL 18 and 19. Images
+    # by digest; 18's is the one deploy/docker-compose.yml ships. The password is a
+    # throwaway for this job's own container.
     name: PostgreSQL ${{ matrix.postgres }}
     runs-on: ubuntu-latest
     strategy:
@@ -168,21 +168,51 @@ jobs:
           --health-interval 2s
           --health-timeout 5s
           --health-retries 30
+    env:
+      # libpq's variables: the superuser of this job's own container.
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: ci-throwaway  # pragma: allowlist secret
+      PGDATABASE: postgres
     steps:
       - name: Connect and check the server's major version
         # Over TCP with a password, as the app will connect. A server of another
         # major version fails the job.
         env:
-          PGHOST: localhost
-          PGPORT: "5432"
-          PGUSER: postgres
-          PGPASSWORD: ci-throwaway  # pragma: allowlist secret
-          PGDATABASE: postgres
           EXPECTED_MAJOR: ${{ matrix.postgres }}
         run: |
           version="$(psql -X -v ON_ERROR_STOP=1 -tAc 'SHOW server_version_num')"
           echo "server_version_num=$version"
           test "$((version / 10000))" -eq "$EXPECTED_MAJOR"
+
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12.16"
+          cache: pip
+
+      - name: Install the image lock and the locked test tools
+        # The same install as the test job: the image lock's versions, CPU torch.
+        env:
+          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
+        run: |
+          python tests/locked_env.py filter > "$IMAGE_LOCK"
+          python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
+          python -m pip install --no-deps -e .
+          python -m pip check
+
+      - name: Run the database tests
+        # With the flag a server that cannot be reached fails; without it (the test
+        # job, a local run) the PostgreSQL tests skip.
+        env:
+          SEC_GS_TEST_POSTGRES: "1"
+        run: pytest -n auto tests/database
 
   embedder:
     # D129 (WI-0.5): the real embedder with the product's own model on CPU, at the

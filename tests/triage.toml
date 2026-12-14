@@ -606,6 +606,11 @@ step = "5"
 decisions = ["D069"]
 reason = "Portable import service; reworded as a target rule at step 5."
 
+[files."tests/database/test_postgres.py"]
+class = "keep"
+decisions = ["D055", "D069"]
+reason = "The three database roles and the process pool (WI-1.1), on a live server."
+
 [files."tests/database/test_reindex.py"]
 class = "rewrite"
 step = "5"

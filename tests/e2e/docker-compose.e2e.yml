@@ -37,3 +37,9 @@ secrets:
     file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_encryption_key
   api_auth_pepper:
     file: ${E2E_DIR:?set by tests/e2e/stack.sh}/api_auth_pepper
+  db_owner_password:
+    file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_owner_password
+  db_app_password:
+    file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_app_password
+  db_maintenance_password:
+    file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_maintenance_password

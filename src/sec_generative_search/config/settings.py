@@ -308,6 +308,16 @@ class DatabaseSettings(BaseSettings):
     deployment_profile: str = cat.DB_DEPLOYMENT_PROFILE.default
     chroma_path: str = cat.DB_CHROMA_PATH.default
     metadata_db_path: str = cat.DB_METADATA_DB_PATH.default
+
+    # PostgreSQL, read by :func:`database.postgres.open_pool`.  No host = no
+    # connection.  ``role`` is the app role, which reads and writes rows only.
+    # The password has no value field: its file is read when the pool opens.
+    host: str | None = cat.DB_HOST.default
+    port: int = cat.DB_PORT.default
+    name: str = cat.DB_NAME.default
+    role: str = cat.DB_ROLE.default
+    password_file: str | None = cat.DB_PASSWORD_FILE.default
+
     max_filings: int = cat.DB_MAX_FILINGS.default
 
     # Time-based retention.  ``0`` disables eviction; the value is the

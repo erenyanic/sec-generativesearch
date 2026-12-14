@@ -43,6 +43,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from sec_generative_search.config import settings_catalogue
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_ROOT = _REPO_ROOT / "src" / "sec_generative_search"
 _DOCKERFILE_API = _REPO_ROOT / "deploy" / "Dockerfile.api"
@@ -1220,6 +1222,9 @@ _SECRET_ENV = (
     "API_ADMIN_KEY",
     "API_AUTH_PEPPER",
     "DB_ENCRYPTION_KEY",
+    "DB_PASSWORD",
+    "PGPASSWORD",
+    "POSTGRES_PASSWORD",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "HUGGING_FACE_TOKEN",
@@ -1361,7 +1366,7 @@ def test_compose_trusted_proxy_set_matches_the_pinned_subnet(
 @pytest.mark.security
 def test_compose_only_nginx_publishes_ports(compose: dict[str, Any]) -> None:
     services = _services(compose)
-    for name in ("api", "frontend"):
+    for name in set(services) - {"nginx"}:
         assert not services[name].get("ports"), (
             f"{name} publishes host ports — the browser must reach the backend only "
             "through the Next proxy; only nginx should publish ports."
@@ -1416,7 +1421,8 @@ def test_compose_api_uses_secret_file_indirection(compose: dict[str, Any]) -> No
 @pytest.mark.security
 def test_compose_top_level_secrets_are_file_sourced(compose: dict[str, Any]) -> None:
     secrets = compose.get("secrets", {})
-    for name in ("db_encryption_key", "api_auth_pepper"):
+    assert {"db_encryption_key", "api_auth_pepper", *_POSTGRES_SECRETS} == set(secrets)
+    for name in secrets:
         spec = secrets.get(name, {})
         assert "file" in spec, f"secret {name} must be file-sourced (operator-supplied), not inline"
         assert "environment" not in spec, (
@@ -1454,6 +1460,181 @@ def test_compose_api_persists_data_on_a_volume(compose: dict[str, Any]) -> None:
         "api must mount a durable volume at /app/data — task_history is the only "
         "crash-durable ingest record (until D16's queue)"
     )
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL (D69, D55, D5; WI-1.1): reachable by the api only, no superuser at run
+# time, one password file per role. What the roles may do is tested on a live server
+# (tests/database/test_postgres.py).
+# ---------------------------------------------------------------------------
+
+_POSTGRES_SECRETS = ("db_owner_password", "db_app_password", "db_maintenance_password")
+_ROLES_SQL = _REPO_ROOT / "deploy" / "postgres" / "roles.sql"
+_APPLY_ROLES = _REPO_ROOT / "deploy" / "postgres" / "apply-roles.sh"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D055", "D069")
+def test_compose_postgres_is_the_image_ci_tests(compose: dict[str, Any], ci_workflow: str) -> None:
+    image = _services(compose)["postgres"]["image"]
+    assert _services(compose)["db-roles"]["image"] == image
+    assert _DIGEST_PINNED_IMAGE_RE.match(image), image
+    matrix = yaml.safe_load(ci_workflow)["jobs"]["postgres"]["strategy"]["matrix"]["include"]
+    assert image in [row["image"] for row in matrix], "ship the image the database tests run on"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D069")
+def test_compose_postgres_is_reachable_by_the_api_only(compose: dict[str, Any]) -> None:
+    services = _services(compose)
+    assert services["postgres"]["networks"] == ["backend"]
+    assert compose["networks"]["backend"]["internal"] is True, "no route out"
+    joined = {
+        name for name, service in services.items() if "backend" in service.get("networks", [])
+    }
+    assert joined == {"api", "postgres"}
+    assert "network_mode" not in services["postgres"]
+    # The local socket is the superuser's way in: the server and the one job, no other.
+    socket = "sec_gs_postgres_socket:/var/run/postgresql"
+    assert {n for n, s in services.items() if socket in (s.get("volumes") or [])} == {
+        "postgres",
+        "db-roles",
+    }
+    assert services["db-roles"]["network_mode"] == "none"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D069", "D005")
+def test_compose_api_is_the_app_role_and_holds_no_other_password(
+    compose: dict[str, Any],
+) -> None:
+    services = _services(compose)
+    api = services["api"]
+    assert api["environment"]["DB_PASSWORD_FILE"] == "/run/secrets/db_app_password"
+    # The role is the catalogue's default, the one roles.sql creates.
+    assert "DB_ROLE" not in api["environment"]
+    assert settings_catalogue.DB_ROLE.default == "sec_gs_app"
+    assert settings_catalogue.DB_NAME.default == services["postgres"]["environment"]["POSTGRES_DB"]
+    assert set(api["secrets"]) & set(_POSTGRES_SECRETS) == {"db_app_password"}
+    for name in ("frontend", "nginx", "postgres"):
+        assert not services[name].get("secrets"), name
+    # The API starts only once the roles and their passwords are in place.
+    assert api["depends_on"] == {"db-roles": {"condition": "service_completed_successfully"}}
+    assert services["db-roles"]["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+
+
+@pytest.mark.security
+@pytest.mark.decision("D069", "D005")
+def test_compose_postgres_has_no_superuser_password_and_no_trust(
+    compose: dict[str, Any],
+) -> None:
+    postgres = _services(compose)["postgres"]
+    assert postgres["environment"] == {
+        "POSTGRES_DB": "sec_gs",
+        # Random, read once by the image, known to nobody; db-roles then removes it.
+        "POSTGRES_PASSWORD_FILE": "/proc/sys/kernel/random/uuid",
+        "POSTGRES_INITDB_ARGS": "--auth-local=peer --auth-host=scram-sha-256",
+    }
+    assert "docker-entrypoint-initdb.d" not in str(postgres["volumes"])
+    script = _APPLY_ROLES.read_text(encoding="utf-8")
+    assert re.search(r"^ALTER ROLE CURRENT_USER PASSWORD NULL;$", script, re.M)
+    # Healthy over TCP only: during the first start the server listens on its socket.
+    assert postgres["healthcheck"]["test"][:4] == ["CMD", "pg_isready", "-h", "127.0.0.1"]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D069", "D005")
+def test_compose_applies_the_roles_on_every_start(compose: dict[str, Any]) -> None:
+    job = _services(compose)["db-roles"]
+    assert job["restart"] == "no", "a one-shot job: it ends, and the next `up` runs it again"
+    assert job["entrypoint"] == ["/opt/postgres/apply-roles.sh"] and "command" not in job
+    assert job["user"] == "postgres", "peer authentication: the server's own user"
+    assert set(job["secrets"]) == set(_POSTGRES_SECRETS)
+    assert "./postgres:/opt/postgres:ro" in job["volumes"]
+    assert "environment" not in job and "env_file" not in job
+    script = _APPLY_ROLES.read_text(encoding="utf-8")
+    assert "--single-transaction -v ON_ERROR_STOP=1" in script, "all of it or nothing"
+    assert r"\i /opt/postgres/roles.sql" in script
+    assert _APPLY_ROLES.stat().st_mode & 0o111
+
+
+@pytest.mark.security
+@pytest.mark.decision("D069")
+def test_compose_brings_up_an_ordinary_network_before_the_internal_one(
+    compose: dict[str, Any],
+) -> None:
+    # SV-F14: Podman leaves an internal network open to the other containers when it
+    # is the first network up. The frontend starts first, on sec_gs.
+    services = _services(compose)
+    assert services["postgres"]["depends_on"] == ["frontend"]
+    assert services["frontend"]["networks"] == ["sec_gs"]
+    assert "depends_on" not in services["frontend"]
+    assert not compose["networks"]["sec_gs"].get("internal")
+
+
+_CREATE_SECRETS = _REPO_ROOT / "deploy" / "create-secrets.sh"
+
+
+def _create_secrets(directory: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 — a tracked script
+        [str(_CREATE_SECRETS), str(directory)], capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.security
+@pytest.mark.decision("D005")
+def test_create_secrets_makes_every_compose_secret(compose: dict[str, Any], tmp_path: Path) -> None:
+    directory = tmp_path / "secrets"
+    result = _create_secrets(directory)
+    assert result.returncode == 0, result.stderr
+    files = {path.name: path for path in directory.iterdir()}
+    assert set(files) == set(compose["secrets"])
+    assert directory.stat().st_mode & 0o777 == 0o700
+    values = {path.read_text(encoding="utf-8").strip() for path in files.values()}
+    assert len(values) == len(files), "each secret its own value"
+    for path in files.values():
+        assert path.stat().st_mode & 0o777 == 0o444, "the containers' own users read it"
+    for value in values:
+        assert re.fullmatch(r"[0-9a-f]{64}", value)
+        assert value not in result.stdout + result.stderr
+
+
+@pytest.mark.security
+@pytest.mark.decision("D005")
+def test_create_secrets_never_changes_an_existing_file(tmp_path: Path) -> None:
+    kept = tmp_path / "db_encryption_key"
+    kept.write_text("already-here", encoding="utf-8")
+    assert _create_secrets(tmp_path).returncode == 0
+    first = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    assert first["db_encryption_key"] == b"already-here"
+    assert _create_secrets(tmp_path).returncode == 0
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == first
+    # An empty file is a mistake to look at, not a secret to keep or to replace.
+    (tmp_path / "api_auth_pepper").unlink()
+    (tmp_path / "api_auth_pepper").touch()
+    refused = _create_secrets(tmp_path)
+    assert refused.returncode == 1 and "api_auth_pepper" in refused.stderr
+
+
+@pytest.mark.security
+@pytest.mark.decision("D005", "D069")
+def test_postgres_passwords_reach_no_log_and_no_argument_list() -> None:
+    script = _APPLY_ROLES.read_text(encoding="utf-8")
+    command, _, statements = script.partition("<<'SQL'\n")
+    assert statements, "the here-document is quoted: the shell expands nothing in it"
+    assert "/run/secrets" not in command and "PASSWORD" not in command
+    logging_off = [
+        "SET LOCAL log_statement = 'none';",
+        "SET LOCAL log_min_error_statement = 'panic';",
+        "SET LOCAL log_min_duration_statement = -1;",
+    ]
+    assert statements.splitlines()[:3] == logging_off, "before any password is read"
+    for secret in _POSTGRES_SECRETS:
+        assert f"`cat /run/secrets/{secret}`" in statements
+    roles = _ROLES_SQL.read_text(encoding="utf-8")
+    code = [line for line in roles.splitlines() if not line.lstrip().startswith("--")]
+    assert "password" not in "\n".join(code).lower(), "a customer runs it on their own server"
+    assert "DEFAULT PRIVILEGES" not in "\n".join(code).upper(), "each migration grants (D69)"
 
 
 # ---------------------------------------------------------------------------
@@ -2552,7 +2733,7 @@ def test_ci_workflow_carries_supply_chain_scan_gates(ci_workflow: str) -> None:
 
 
 # The jobs that install the project on the image lock's versions (WI-0.3, WI-0.5).
-_LOCKED_INSTALL_JOBS = ("test", "mypy", "embedder")
+_LOCKED_INSTALL_JOBS = ("test", "mypy", "postgres", "embedder")
 
 
 def _job_install_lines(job: dict[str, Any]) -> list[str]:
@@ -2591,7 +2772,8 @@ def test_ci_workflow_torch_is_cpu_only(ci_workflow: str, dockerfile: str) -> Non
 def test_ci_tests_run_on_the_image_lock(ci_workflow: str) -> None:
     jobs = yaml.safe_load(ci_workflow)["jobs"]
     # Everything third-party is hash-checked and nothing resolves outside the locks, in
-    # every job that installs the project: the tests, mypy and the real embedder.
+    # every job that installs the project: the tests, mypy, the database tests and the
+    # real embedder.
     for name in _LOCKED_INSTALL_JOBS:
         runs = [step["run"] for step in jobs[name]["steps"] if "run" in step]
         installs = [line for line in _job_install_lines(jobs[name]) if "torch==" not in line]
@@ -2883,12 +3065,25 @@ def test_ci_runs_a_postgres_service_on_18_and_19(ci_workflow: str) -> None:
     assert "pg_isready" in job["services"]["postgres"]["options"]
     # The check connects over TCP with a password and compares the server's major
     # version with the matrix entry, so a wrong image cannot pass.
-    (step,) = [s for s in job["steps"] if "run" in s]
-    assert step["env"]["PGHOST"] == "localhost" and "PGPASSWORD" in step["env"]
+    assert job["env"]["PGHOST"] == "localhost" and "PGPASSWORD" in job["env"]
+    step = _step(job, "Connect and check the server's major version")
     assert step["env"]["EXPECTED_MAJOR"] == "${{ matrix.postgres }}"
     assert "SHOW server_version_num" in step["run"] and "$EXPECTED_MAJOR" in step["run"]
-    assert "if" not in step and "if" not in job
+    assert "if" not in job
+    assert not [s.get("name") for s in job["steps"] if "if" in s or "continue-on-error" in s]
     assert "POSTGRES_HOST_AUTH_METHOD" not in str(job["services"]), "no trust authentication"
+
+
+@pytest.mark.security
+@pytest.mark.decision("D055", "D069")
+def test_ci_runs_the_database_tests_on_every_postgres_major(ci_workflow: str) -> None:
+    jobs = yaml.safe_load(ci_workflow)["jobs"]
+    tests = _step(jobs["postgres"], "Run the database tests")
+    assert tests["run"] == "pytest -n auto tests/database"
+    # With the flag a missing server fails instead of skipping; no other job sets it.
+    assert tests["env"] == {"SEC_GS_TEST_POSTGRES": "1"}
+    asking = [name for name, job in jobs.items() if "SEC_GS_TEST_POSTGRES" in str(job)]
+    assert asking == ["postgres"]
 
 
 @pytest.mark.security
@@ -3109,7 +3304,8 @@ def test_e2e_stack_is_the_shipped_compose_files_plus_test_inputs() -> None:
     assert isinstance(services["api"]["env_file"], _Reset), "a local deploy/.env is never read"
     assert all(port.startswith("127.0.0.1:") for port in services["nginx"]["ports"])
     # Its secrets come from the run's own directory, never from deploy/secrets.
-    assert set(override["secrets"]) == {"db_encryption_key", "api_auth_pepper"}
+    shipped = yaml.safe_load(_COMPOSE.read_text(encoding="utf-8"))["secrets"]
+    assert set(override["secrets"]) == set(shipped), "every shipped secret is replaced"
     for name, secret in override["secrets"].items():
         assert re.fullmatch(rf"\$\{{E2E_DIR:\?[^}}]+\}}/{name}", secret["file"]), secret
 

@@ -35,6 +35,11 @@ dependencies = [
     # Vector store and metadata
     "chromadb>=1.0",
 
+    # PostgreSQL driver and the connection pool inside each process (D69).
+    # ``binary`` carries its own libpq, so the client library is part of the
+    # hash-pinned lock and the image needs no system package for it.
+    "psycopg[binary,pool]>=3.3",
+
     # API framework
     # ``!=0.136.3`` excludes the single compromised release flagged by
     # MAL-2026-4750 (osv.dev malicious-package advisory). Drop the
@@ -197,6 +202,7 @@ module = [
     "sec_generative_search.config.settings",
     "sec_generative_search.config.settings_catalogue",
     "sec_generative_search.database.credentials",
+    "sec_generative_search.database.postgres",
     "sec_generative_search.database.users",
 ]
 disallow_untyped_defs = true

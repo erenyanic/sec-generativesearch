@@ -278,7 +278,9 @@ docker run --rm -p 8000:8000 --gpus all \
 
 The image ships CUDA torch because the on-device embedder is meant to run on a GPU; `--gpus all` needs the NVIDIA Container Toolkit. Without a GPU the container still starts but embeds on the CPU, which is slow. For a CPU-only host, build with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu` (smaller image) and use `deploy/docker-compose.cpu.yml` with Compose. `HF_TOKEN` is needed because the default embedding model is gated.
 
-All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
+The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_encryption_key`, `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API joins. The API connects as a role that can read and write rows but not change the schema.
+
+All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
 
 ---
 
@@ -310,6 +312,14 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 # Backend — opt-in load / throughput suite
 .venv/bin/python -m pytest -m load
 
+# Backend — the PostgreSQL tests: they need psql and a throwaway server (they create and drop
+# databases and roles on it). CI runs them on 18 and 19; without the flag they skip.
+docker run -d --rm --name sec-gs-test-postgres -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_PASSWORD=throwaway postgres:18.7-bookworm
+SEC_GS_TEST_POSTGRES=1 PGHOST=localhost PGPORT=55432 PGUSER=postgres PGPASSWORD=throwaway \
+  .venv/bin/python -m pytest -n auto tests/database
+docker stop sec-gs-test-postgres
+
 # Lint and format
 .venv/bin/python -m ruff check .
 .venv/bin/python -m ruff format --check .
@@ -340,7 +350,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3341 tests, of which 1417 are security-regression locks (`@pytest.mark.security`). **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3365 tests, of which 1439 are security-regression locks (`@pytest.mark.security`), and 66 more, all security locks, that need PostgreSQL. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 
@@ -377,6 +387,7 @@ SEC-GenerativeSearch/
 | Local embeddings | [sentence-transformers](https://sbert.net/)                                       | `google/embeddinggemma-300m` (768-dim)    |
 | Vector database  | [ChromaDB](https://www.trychroma.com/)                                            | Persistent local store, cosine similarity |
 | Metadata store   | SQLite / [SQLCipher](https://www.zetetic.net/sqlcipher/)                          | Registry, retention, encrypted vault      |
+| Database server  | [PostgreSQL](https://www.postgresql.org/) 18 / 19 + [psycopg](https://www.psycopg.org/) | In the Compose stack; holds no data yet   |
 | LLM providers    | `openai`, `anthropic`, `google-genai` (+ OpenAI-compatible vendors)               | Answer generation                         |
 | REST API         | [FastAPI](https://fastapi.tiangolo.com/)                                          | Backend with WebSocket + SSE streaming    |
 | Frontend         | [Next.js](https://nextjs.org/) 16 + [React](https://react.dev/) 19                | App Router, Tailwind CSS, React Query     |

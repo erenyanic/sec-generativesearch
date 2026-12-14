@@ -67,6 +67,7 @@ from sec_generative_search.core.logging import get_logger
 from sec_generative_search.core.types import EmbedderStamp
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
 from sec_generative_search.database.credentials import EncryptedCredentialStore
+from sec_generative_search.database.postgres import API_POOL_SIZE, PostgresPool, open_pool
 from sec_generative_search.database.users import UserStore
 from sec_generative_search.pipeline.fetch import FilingFetcher
 from sec_generative_search.pipeline.orchestrator import PipelineOrchestrator
@@ -134,6 +135,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
        warmed (``EMBEDDING_WARM_ON_BOOT``), failing the boot on error.
     2. ``EmbedderStamp`` from the registry — the storage seal.
     3. ``ChromaDBClient`` — opens (or creates) the sealed collection.
+    3b. The PostgreSQL pool, when ``DB_HOST`` is set: refuses to start when
+       the server is unreachable or the role is not the app role.  No store
+       uses it before WI-1.4.
     4. ``MetadataRegistry`` — opens SQLite/SQLCipher and applies
        migrations including v2 (``provider_credentials``).
     5. ``FilingStore`` — coordinator over the two stores above.
@@ -166,6 +170,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 3-5. Storage chain.
     chroma = ChromaDBClient(stamp)
+    postgres: PostgresPool | None = None
+    if settings.database.host:
+        postgres = await asyncio.to_thread(
+            open_pool,
+            settings.database,
+            application_name="sec-gs-api",
+            max_size=API_POOL_SIZE,
+        )
     registry = MetadataRegistry()
     filing_store = FilingStore(chroma, registry)
 
@@ -257,6 +269,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.settings = settings
     app.state.embedder = embedder
     app.state.chroma = chroma
+    app.state.postgres = postgres
     app.state.registry = registry
     app.state.filing_store = filing_store
     app.state.retrieval_service = retrieval_service
@@ -299,6 +312,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # the encrypted store also uses — close it here, never inside
         # the encrypted store, so we don't double-close from two sites.
         registry.close()
+        if postgres is not None:
+            postgres.close()
 
 
 # ---------------------------------------------------------------------------

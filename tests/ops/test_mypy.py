@@ -31,6 +31,7 @@ STRICT_MODULES = {
     "sec_generative_search.config.settings",
     "sec_generative_search.config.settings_catalogue",
     "sec_generative_search.database.credentials",
+    "sec_generative_search.database.postgres",
     "sec_generative_search.database.users",
 }
 # mypy's --strict, as per-module flags (`strict` itself is global-only).
