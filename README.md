@@ -200,6 +200,9 @@ sec-rag provider list
 sec-rag provider validate anthropic
 sec-rag provider set anthropic
 
+# Database schema: apply new migrations, as the owner role (the Compose stack runs it on every start)
+DB_HOST=<server> DB_ROLE=sec_gs_owner DB_PASSWORD_FILE=<owner's password file> sec-rag migrate
+
 # Evaluation, reindex, backup
 sec-rag evaluate retrieval --cases tests/fixtures/retrieval_eval_cases.json
 sec-rag manage reindex            # re-embed the corpus under a new model
@@ -278,7 +281,7 @@ docker run --rm -p 8000:8000 --gpus all \
 
 The image ships CUDA torch because the on-device embedder is meant to run on a GPU; `--gpus all` needs the NVIDIA Container Toolkit. Without a GPU the container still starts but embeds on the CPU, which is slow. For a CPU-only host, build with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu` (smaller image) and use `deploy/docker-compose.cpu.yml` with Compose. `HF_TOKEN` is needed because the default embedding model is gated.
 
-The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_encryption_key`, `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API joins. The API connects as a role that can read and write rows but not change the schema.
+The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_encryption_key`, `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects.
 
 All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
 
@@ -350,7 +353,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3365 tests, of which 1439 are security-regression locks (`@pytest.mark.security`), and 66 more, all security locks, that need PostgreSQL. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3393 tests, of which 1463 are security-regression locks (`@pytest.mark.security`), and 92 more, all security locks, that need PostgreSQL. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

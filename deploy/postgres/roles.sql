@@ -18,6 +18,10 @@
 -- stack sets them in apply-roles.sh; on your own server use psql's \password, which
 -- never sends the password in clear.
 
+-- Wait while a migrate job runs, and make it wait for this transaction: the migration
+-- runner's advisory lock (database/migrate.py, MIGRATION_LOCK_KEY), held until commit.
+DO $$ BEGIN PERFORM pg_advisory_xact_lock(8315161548418149735); END $$;
+
 DO $$
 DECLARE
     product_role text;

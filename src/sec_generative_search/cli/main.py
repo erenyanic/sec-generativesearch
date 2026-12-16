@@ -20,6 +20,7 @@ from sec_generative_search.cli.evaluate import evaluate_app
 from sec_generative_search.cli.evict import evict
 from sec_generative_search.cli.ingest import ingest_app
 from sec_generative_search.cli.manage import manage_app
+from sec_generative_search.cli.migrate import migrate
 from sec_generative_search.cli.portable import export, import_
 from sec_generative_search.cli.provider import provider_app
 from sec_generative_search.cli.rag import rag_app
@@ -129,6 +130,7 @@ app.command(name="backup")(backup)
 app.command(name="restore")(restore)
 app.command(name="export")(export)
 app.command(name="import")(import_)
+app.command(name="migrate")(migrate)
 app.command(name="search")(search)
 
 # ``ingest`` is a sub-Typer (``ingest add`` / ``ingest batch``) — it is

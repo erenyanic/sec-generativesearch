@@ -22,6 +22,10 @@ services:
       # Writable: docker-entrypoint.sh re-owns HF_HOME before it drops privileges.
       - ${E2E_HF_HOME:?set by tests/e2e/stack.sh}:/app/data/hf
 
+  # The api's image: the migrate job runs from it.
+  migrate:
+    image: sec-gs-api:e2e
+
   frontend:
     image: sec-gs-frontend:e2e
 

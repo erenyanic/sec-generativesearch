@@ -1486,13 +1486,16 @@ def test_compose_postgres_is_the_image_ci_tests(compose: dict[str, Any], ci_work
 @pytest.mark.security
 @pytest.mark.decision("D069")
 def test_compose_postgres_is_reachable_by_the_api_only(compose: dict[str, Any]) -> None:
+    """The api is the one running process on PostgreSQL's network; the migrate job, which
+    runs before it and exits, is the one other client (D54), and is on no other network."""
     services = _services(compose)
     assert services["postgres"]["networks"] == ["backend"]
     assert compose["networks"]["backend"]["internal"] is True, "no route out"
     joined = {
         name for name, service in services.items() if "backend" in service.get("networks", [])
     }
-    assert joined == {"api", "postgres"}
+    assert joined == {"api", "migrate", "postgres"}
+    assert services["migrate"]["networks"] == ["backend"]
     assert "network_mode" not in services["postgres"]
     # The local socket is the superuser's way in: the server and the one job, no other.
     socket = "sec_gs_postgres_socket:/var/run/postgresql"
@@ -1518,9 +1521,38 @@ def test_compose_api_is_the_app_role_and_holds_no_other_password(
     assert set(api["secrets"]) & set(_POSTGRES_SECRETS) == {"db_app_password"}
     for name in ("frontend", "nginx", "postgres"):
         assert not services[name].get("secrets"), name
-    # The API starts only once the roles and their passwords are in place.
-    assert api["depends_on"] == {"db-roles": {"condition": "service_completed_successfully"}}
+    # The API starts only once the roles, their passwords and the schema are in place.
+    assert api["depends_on"] == {"migrate": {"condition": "service_completed_successfully"}}
+    assert services["migrate"]["depends_on"] == {
+        "db-roles": {"condition": "service_completed_successfully"}
+    }
     assert services["db-roles"]["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+
+
+@pytest.mark.security
+@pytest.mark.decision("D54", "D69", "D5")
+def test_compose_migrates_as_the_owner_with_nothing_else(compose: dict[str, Any]) -> None:
+    """The migrate job: the only holder of the owner's password besides db-roles, the
+    only path that changes the schema, run from the api's own image and files (D54)."""
+    services = _services(compose)
+    job, api = services["migrate"], services["api"]
+    assert job["image"] == api["image"] and "build" not in job
+    assert job["pull_policy"] == "never", "built by the api service, never fetched"
+    assert job["restart"] == "no", "a one-shot job: it ends, and the next `up` runs it again"
+    assert job["entrypoint"] == ["sec-rag", "migrate"] and "command" not in job
+    assert job["user"] == "appuser", "the image's unprivileged user, no root entrypoint"
+    assert job["environment"] == {
+        "DB_HOST": "postgres",
+        "DB_ROLE": "sec_gs_owner",
+        "DB_PASSWORD_FILE": "/run/secrets/db_owner_password",
+    }
+    assert re.search(r"'sec_gs_owner'", _ROLES_SQL.read_text(encoding="utf-8"))
+    assert job["secrets"] == ["db_owner_password"]
+    owners = {name for name, s in services.items() if "db_owner_password" in s.get("secrets", [])}
+    assert owners == {"db-roles", "migrate"}
+    # No GPU, no data, no host port, no operator .env: it needs the database only.
+    for key in ("deploy", "volumes", "env_file", "ports", "expose"):
+        assert key not in job, key
 
 
 @pytest.mark.security
@@ -3296,9 +3328,11 @@ def test_e2e_stack_is_the_shipped_compose_files_plus_test_inputs() -> None:
     services = override["services"]
     assert {name: set(service) for name, service in services.items()} == {
         "api": {"image", "env_file", "environment", "volumes"},
+        "migrate": {"image"},
         "frontend": {"image"},
         "nginx": {"ports", "volumes"},
     }
+    assert services["migrate"]["image"] == services["api"]["image"], "the image under test"
     # No key, pepper, provider or auth setting is slipped in beside the shipped ones.
     assert services["api"]["environment"] == {"HF_HOME": "/app/data/hf", "HF_HUB_OFFLINE": "1"}
     assert isinstance(services["api"]["env_file"], _Reset), "a local deploy/.env is never read"

@@ -7,14 +7,19 @@ connection that stays the same one (D32).
 Commits are synchronous: accounts, settings, the audit trail and the ledger
 survive a power loss.  :func:`ingest_transaction` is the one exception, for a
 filing that can be ingested again.
+
+The app never changes the schema.  The pool opens only on the schema version
+this release expects; the ``migrate`` job moves it (D54).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from psycopg import Connection
+from psycopg.errors import InsufficientPrivilege
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool, PoolTimeout
 
@@ -24,8 +29,16 @@ from sec_generative_search.config.settings import (
 )
 from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
 from sec_generative_search.core.logging import get_logger
+from sec_generative_search.database.schema import expected_version
 
-__all__ = ["API_POOL_SIZE", "PostgresPool", "ingest_transaction", "open_pool"]
+__all__ = [
+    "API_POOL_SIZE",
+    "PostgresPool",
+    "check_schema_version",
+    "connection_kwargs",
+    "ingest_transaction",
+    "open_pool",
+]
 
 logger = get_logger(__name__)
 
@@ -38,12 +51,10 @@ API_POOL_SIZE = 10
 _OPEN_TIMEOUT_SECONDS = 10.0
 
 
-def open_pool(settings: DatabaseSettings, *, application_name: str, max_size: int) -> PostgresPool:
-    """Open this process's pool, or refuse to start.
+def connection_kwargs(settings: DatabaseSettings, *, application_name: str) -> dict[str, Any]:
+    """libpq's connection parameters from the ``DB_*`` settings, or refuse.
 
-    Refuses when the server cannot be reached or rejects the role, and when
-    the role holds more than the app's rights (:func:`_refuse_privileged_role`).
-    No message carries the password.
+    The password is read from ``DB_PASSWORD_FILE``; no message carries it.
     """
     if not settings.host:
         raise ConfigurationError("PostgreSQL is not configured: set DB_HOST.")
@@ -61,16 +72,26 @@ def open_pool(settings: DatabaseSettings, *, application_name: str, max_size: in
         ) from None
     if password is None:
         raise ConfigurationError("PostgreSQL has no password: set DB_PASSWORD_FILE.")
+    return {
+        "host": settings.host,
+        "port": settings.port,
+        "dbname": settings.name,
+        "user": settings.role,
+        "password": password,
+        "application_name": application_name,
+    }
 
+
+def open_pool(settings: DatabaseSettings, *, application_name: str, max_size: int) -> PostgresPool:
+    """Open this process's pool, or refuse to start.
+
+    Refuses when the server cannot be reached or rejects the role, when the
+    role holds more than the app's rights (:func:`_refuse_privileged_role`),
+    and when the schema is not at the version this release expects
+    (:func:`check_schema_version`).  No message carries the password.
+    """
     pool: PostgresPool = ConnectionPool(
-        kwargs={
-            "host": settings.host,
-            "port": settings.port,
-            "dbname": settings.name,
-            "user": settings.role,
-            "password": password,
-            "application_name": application_name,
-        },
+        kwargs=connection_kwargs(settings, application_name=application_name),
         min_size=1,
         max_size=max_size,
         open=False,
@@ -80,6 +101,7 @@ def open_pool(settings: DatabaseSettings, *, application_name: str, max_size: in
         pool.open(wait=True, timeout=_OPEN_TIMEOUT_SECONDS)
         with pool.connection() as conn:
             _refuse_privileged_role(conn)
+            check_schema_version(conn)
     except PoolTimeout:
         pool.close()
         raise DatabaseError(
@@ -123,6 +145,42 @@ def _refuse_privileged_role(conn: Connection[TupleRow]) -> None:
                 "create objects, never a superuser or the database's owner."
             ),
         )
+
+
+def check_schema_version(conn: Connection[TupleRow], expected: int | None = None) -> None:
+    """Refuse to run unless the schema is at the version this release expects (D54).
+
+    *expected* defaults to the highest migration file shipped with this
+    release.  The app only reads the ``migrate`` job's table; a database behind
+    or ahead of the release is refused, and the message names both versions.
+    """
+    want = expected_version() if expected is None else expected
+    table = conn.execute("SELECT to_regclass('public.schema_migrations')").fetchone()
+    found: int | None = None
+    if table is not None and table[0] is not None:
+        try:
+            row = conn.execute("SELECT max(version) FROM public.schema_migrations").fetchone()
+        except InsufficientPrivilege:
+            raise DatabaseError(
+                "The schema version could not be read.",
+                details="The app role may not read schema_migrations: run the migrate job.",
+            ) from None
+        found = None if row is None else row[0]
+    if found == want:
+        return
+    if found is None or found < want:
+        raise DatabaseError(
+            f"The database schema is at version {found or 'none'}; "
+            f"this release expects version {want}.",
+            details="Run the migrate job (sec-rag migrate, as the owner role) first.",
+        )
+    raise DatabaseError(
+        f"The database schema is at version {found}; this release expects version {want}.",
+        details=(
+            "The database is newer than this release. Run the release that migrated it, "
+            "or restore the backup taken before the upgrade."
+        ),
+    )
 
 
 @contextmanager

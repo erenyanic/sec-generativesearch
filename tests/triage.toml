@@ -448,6 +448,11 @@ class = "keep"
 decisions = []
 reason = "CLI entry exit codes; convention, unchanged by the rebuild."
 
+[files."tests/cli/test_migrate.py"]
+class = "keep"
+decisions = ["D054"]
+reason = "sec-rag migrate, the migrate job's command (WI-1.2)."
+
 [files."tests/cli/test_manage.py"]
 class = "rewrite"
 step = "1, 2, 5"
@@ -594,11 +599,16 @@ step = "1"
 decisions = ["D054", "D064", "D126"]
 reason = "Mixed: the SQLite pragma and SQLCipher key classes retire at WI-1.5 (retire list); the registry is rebuilt on PostgreSQL at WI-1.4."
 
+[files."tests/database/test_migrate.py"]
+class = "keep"
+decisions = ["D054"]
+reason = "The migration runner and the app's schema-version check (WI-1.2), on a live server."
+
 [files."tests/database/test_migrations.py"]
 class = "rewrite"
 step = "1"
 decisions = ["D054"]
-reason = "SQLite MIGRATIONS list; replaced by numbered SQL migrations at WI-1.2."
+reason = "SQLite MIGRATIONS list; the numbered SQL migrations arrived at WI-1.2, and the SQLite tuple and these tests retire at WI-1.4 with the SQLite stores (owner, 2026-12-15)."
 
 [files."tests/database/test_portable.py"]
 class = "rewrite"
@@ -608,8 +618,13 @@ reason = "Portable import service; reworded as a target rule at step 5."
 
 [files."tests/database/test_postgres.py"]
 class = "keep"
-decisions = ["D055", "D069"]
-reason = "The three database roles and the process pool (WI-1.1), on a live server."
+decisions = ["D054", "D055", "D069"]
+reason = "The three database roles and the process pool (WI-1.1), on a live server; the pool refuses another schema version (WI-1.2)."
+
+[files."tests/database/test_schema.py"]
+class = "keep"
+decisions = ["D054"]
+reason = "The numbered migration files: names, versions, checksums, the no-transaction mark and their grants (WI-1.2)."
 
 [files."tests/database/test_reindex.py"]
 class = "rewrite"

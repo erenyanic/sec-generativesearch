@@ -1,12 +1,13 @@
 # ===========================================================================
 # SEC-GenerativeSearch — portable self-hosted stack
 # ===========================================================================
-# Four services and one start-up job, two private networks, two durable volumes:
+# Four services and two start-up jobs, two private networks, two durable volumes:
 #
 #   nginx (edge, :80/:443)  --/api/, /ws/-->  api       (FastAPI, internal :8000)
 #                           --/, /api/admin/->  frontend (Next.js, internal :3000)
 #   api  --backend network-->  postgres  (PostgreSQL, internal :5432)
 #   db-roles  --local socket-->  postgres  (the database roles, then exits)
+#   migrate   --backend network-->  postgres  (the schema migrations, then exits)
 #
 # Platform-neutral — no GCP / cloud dependency. Scenario A (local) can skip
 # nginx entirely and use a lighter .env.
@@ -19,7 +20,9 @@
 #   - Only nginx publishes host ports; api + frontend stay on the internal
 #     network (the browser reaches the backend only through the Next proxy).
 #   - PostgreSQL publishes no port, ever. It is on the `backend` network, which
-#     has no route out and which only the api joins.
+#     has no route out and which only the api and the migrate job join.
+#   - Only the migrate job changes the schema, as the owner role; the api reads
+#     and writes rows and refuses to start on another schema version.
 #   - nginx terminates TLS and owns NO CSP — the Next middleware does.
 #
 # Bring up:   docker compose -f deploy/docker-compose.yml up -d --build
@@ -78,8 +81,9 @@ services:
   # -----------------------------------------------------------------------
   # One-shot job on every `up`: the three database roles and their passwords
   # (postgres/). It reaches the server over the shared socket and has no network.
-  # After changing a password file, recreate what reads it:
-  #   docker compose -f deploy/docker-compose.yml up -d --force-recreate db-roles api
+  # After changing a password file, recreate what reads it, and nginx, which looks up
+  # the api's address only when it starts:
+  #   docker compose -f deploy/docker-compose.yml up -d --force-recreate db-roles api nginx
   # -----------------------------------------------------------------------
   db-roles:
     image: *postgres_image
@@ -105,7 +109,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.api
-    image: sec-gs-api:local
+    image: &api_image sec-gs-api:local
     restart: unless-stopped
     # Exactly one replica — the in-process TaskManager mints task IDs in-process.
     # GPU by default: the embedder is too slow on a CPU for real use, so the
@@ -159,12 +163,40 @@ services:
     expose:
       - "8000"
     depends_on:
-      db-roles:
+      migrate:
         condition: service_completed_successfully
     networks:
       - sec_gs
       - backend
     # The image HEALTHCHECK probes /api/health; compose surfaces it as `healthy`.
+
+  # -----------------------------------------------------------------------
+  # One-shot job on every `up`, after db-roles: the pending schema migrations (D54),
+  # as the owner role, from the files inside the api image. The only path that
+  # changes the schema; the api starts only after it succeeds. A second `up`
+  # applies nothing.
+  # -----------------------------------------------------------------------
+  migrate:
+    # The api's image, built by the api service; never pulled.
+    image: *api_image
+    pull_policy: never
+    restart: "no"
+    # Straight to the command as the image's unprivileged user: no data volume to re-own.
+    user: appuser
+    entrypoint: ["sec-rag", "migrate"]
+    environment:
+      DB_HOST: postgres
+      DB_ROLE: sec_gs_owner
+      DB_PASSWORD_FILE: /run/secrets/db_owner_password
+    secrets:
+      - db_owner_password
+    healthcheck:
+      disable: true
+    depends_on:
+      db-roles:
+        condition: service_completed_successfully
+    networks:
+      - backend
 
   # -----------------------------------------------------------------------
   # Next.js SPA — stateless, keyless. Reaches the API server-side only.

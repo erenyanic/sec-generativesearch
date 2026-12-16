@@ -228,6 +228,7 @@ class TestRoles:
 
 
 class TestOpenPool:
+    @pytest.mark.usefixtures("migrated_database")
     def test_it_connects_as_the_app_role(self, postgres_database: PostgresDatabase) -> None:
         pool = postgres.open_pool(
             postgres_database.settings(), application_name="pool-test", max_size=2
@@ -340,6 +341,7 @@ def _synchronous_commit(conn: psycopg.Connection) -> str:
 
 
 class TestAsynchronousCommitIsForIngestOnly:
+    @pytest.mark.usefixtures("migrated_database")
     def test_it_is_off_inside_and_on_again_after(
         self, postgres_database: PostgresDatabase, notes: str
     ) -> None:
@@ -359,6 +361,7 @@ class TestAsynchronousCommitIsForIngestOnly:
                 assert _synchronous_commit(conn) == "on"
                 assert conn.execute("SELECT count(*) FROM notes").fetchone() == (2,)
 
+    @pytest.mark.usefixtures("migrated_database")
     def test_a_failed_ingest_rolls_back_and_leaves_it_on(
         self, postgres_database: PostgresDatabase, notes: str
     ) -> None:
@@ -385,10 +388,15 @@ class TestAsynchronousCommitIsForIngestOnly:
 
 
 class TestConnectionsComeFromThePool:
+    @pytest.mark.decision("D54")
     def test_no_module_opens_a_connection_of_its_own(self) -> None:
-        """A direct connection would skip the pool's refusal of a privileged role."""
-        offenders = [
-            f"{path.name}:{node.lineno}"
+        """A direct connection would skip the pool's refusal of a privileged role.
+
+        The one exception is the migrate job's runner, which connects as the owner
+        the pool refuses, and does so once (D54).
+        """
+        connects = [
+            f"{path.relative_to(_SRC).as_posix()}:{node.lineno}"
             for path in sorted(_SRC.rglob("*.py"))
             if "psycopg" in (text := path.read_text(encoding="utf-8"))
             for node in ast.walk(ast.parse(text))
@@ -404,7 +412,7 @@ class TestConnectionsComeFromThePool:
                 and any(alias.name == "connect" for alias in node.names)
             )
         ]
-        assert offenders == []
+        assert [c.split(":")[0] for c in connects] == ["database/migrate.py"], connects
 
 
 class TestApiLifespan:
@@ -429,6 +437,7 @@ class TestApiLifespan:
 
         return asyncio.run(boot())
 
+    @pytest.mark.usefixtures("migrated_database")
     def test_it_connects_as_the_app_role(
         self,
         postgres_database: PostgresDatabase,
@@ -443,6 +452,21 @@ class TestApiLifespan:
         pool, user = self._run(clean_env, tmp_path)
         assert user == postgres_database.app
         assert pool.closed
+
+    @pytest.mark.decision("D54")
+    def test_an_unmigrated_database_refuses_start(
+        self,
+        fresh_database: PostgresDatabase,
+        clean_env: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        clean_env.setenv("DB_HOST", fresh_database.host)
+        clean_env.setenv("DB_PORT", str(fresh_database.port))
+        clean_env.setenv("DB_NAME", fresh_database.name)
+        clean_env.setenv("DB_ROLE", fresh_database.app)
+        clean_env.setenv("DB_PASSWORD_FILE", str(fresh_database.password_file))
+        with pytest.raises(DatabaseError, match="at version none; this release expects"):
+            self._run(clean_env, tmp_path)
 
     def test_without_a_host_there_is_no_pool(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path

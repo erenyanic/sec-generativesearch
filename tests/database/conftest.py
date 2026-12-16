@@ -7,6 +7,7 @@ seed for registration-based tests.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import secrets
 import shutil
@@ -22,6 +23,8 @@ from psycopg import sql
 
 from sec_generative_search.config.settings import DatabaseSettings
 from sec_generative_search.core.types import FilingIdentifier
+from sec_generative_search.database.migrate import run_migrations
+from sec_generative_search.database.schema import shipped_migrations
 
 _ROLES_SQL = Path(__file__).resolve().parents[2] / "deploy" / "postgres" / "roles.sql"
 _POSTGRES_FLAG = "SEC_GS_TEST_POSTGRES"
@@ -42,6 +45,11 @@ class PostgresDatabase:
     @property
     def password(self) -> str:
         return self.password_file.read_text(encoding="utf-8")
+
+    @property
+    def prefix(self) -> str:
+        """What replaces ``sec_gs_`` in the role names of the shipped files."""
+        return self.owner.removesuffix("owner")
 
     def connect(self, role: str) -> psycopg.Connection:
         return psycopg.connect(
@@ -64,11 +72,19 @@ class PostgresDatabase:
         shipped = _ROLES_SQL.read_text(encoding="utf-8")
         return subprocess.run(  # noqa: S603 — a fixed command
             [psql, "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-d", self.name, "-f", "-"],
-            input=shipped.replace("sec_gs_", f"{self.name}_"),
+            input=shipped.replace("sec_gs_", self.prefix),
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def migration_files(self, directory: Path) -> Path:
+        """The shipped migration files, written to *directory* with this database's roles."""
+        directory.mkdir(parents=True, exist_ok=True)
+        for entry in shipped_migrations().iterdir():
+            text = entry.read_text(encoding="utf-8").replace("sec_gs_", self.prefix)
+            (directory / entry.name).write_text(text, encoding="utf-8")
+        return directory
 
 
 @pytest.fixture(scope="session")
@@ -119,6 +135,35 @@ def postgres_database(
         postgres_admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(tag)))
         for role in roles:
             postgres_admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+@pytest.fixture(scope="module")
+def migrated_database(
+    postgres_database: PostgresDatabase, tmp_path_factory: pytest.TempPathFactory
+) -> PostgresDatabase:
+    """The module's database at this release's schema version, as the migrate job leaves it."""
+    files = postgres_database.migration_files(tmp_path_factory.mktemp("migrations"))
+    run_migrations(postgres_database.settings(postgres_database.owner), directory=files)
+    return postgres_database
+
+
+@pytest.fixture
+def fresh_database(
+    postgres_database: PostgresDatabase, postgres_admin: psycopg.Connection
+) -> Iterator[PostgresDatabase]:
+    """An empty database of its own, owned by the module's roles, for one test."""
+    database = dataclasses.replace(
+        postgres_database, name=f"{postgres_database.name}_{secrets.token_hex(4)}"
+    )
+    postgres_admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(database.name)))
+    try:
+        result = database.run_role_script()
+        assert result.returncode == 0, result.stderr
+        yield database
+    finally:
+        postgres_admin.execute(
+            sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(database.name))
+        )
 
 
 @pytest.fixture
