@@ -28,7 +28,8 @@ Exception hierarchy:
     │   └── ProviderContentFilterError — Content blocked by provider safety filter
     ├── GenerationError — RAG answer generation failures
     ├── PromptError — Prompt template or injection-detection failures
-    └── CitationError — Citation extraction or validation failures
+    ├── CitationError — Citation extraction or validation failures
+    └── ColumnEncryptionError — A column value or data key cannot be opened
 """
 
 from __future__ import annotations
@@ -380,4 +381,13 @@ class EnrolmentTokenError(AuthError):
     ``401 enrolment_token_invalid`` envelope; the subclass exists so the
     audit log can distinguish "expired" from "tampered" without echoing
     that distinction to the caller.
+    """
+
+
+class ColumnEncryptionError(SECGenerativeSearchError):
+    """
+    Raised when a column-encrypted value or a locked data key cannot be opened.
+
+    The message names the table and column at most, never the row, the value
+    or a key: a row id can be a username, and rule C keeps it out of logs.
     """

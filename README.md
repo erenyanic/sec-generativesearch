@@ -353,7 +353,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3393 tests, of which 1463 are security-regression locks (`@pytest.mark.security`), and 92 more, all security locks, that need PostgreSQL. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3471 tests, of which 1541 are security-regression locks (`@pytest.mark.security`), and 92 more, all security locks, that need PostgreSQL. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

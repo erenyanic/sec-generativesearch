@@ -529,6 +529,11 @@ step = "2, 4"
 decisions = ["D002", "D018"]
 reason = "Mixed: the in-memory session store classes retire at WI-2.2 (retire list); the validators stay; the identity moves to the job row at step 4."
 
+[files."tests/core/test_envelope.py"]
+class = "keep"
+decisions = ["D006", "D061", "D126"]
+reason = "The envelope-encryption library for column values: format vectors, binding to table, column and row, tampering, the master-key file (WI-1.3)."
+
 [files."tests/core/test_exceptions.py"]
 class = "keep"
 decisions = []

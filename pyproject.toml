@@ -40,6 +40,11 @@ dependencies = [
     # hash-pinned lock and the image needs no system package for it.
     "psycopg[binary,pool]>=3.3",
 
+    # AES-256-GCM for the envelope encryption of column values (D61,
+    # ``core/envelope.py``).  It came in through google-auth before; the
+    # library imports it, so it is named here.
+    "cryptography>=51",
+
     # API framework
     # ``!=0.136.3`` excludes the single compromised release flagged by
     # MAL-2026-4750 (osv.dev malicious-package advisory). Drop the
@@ -199,6 +204,7 @@ module = [
     "sec_generative_search.core.security",
     "sec_generative_search.core.user_auth",
     "sec_generative_search.core.credentials",
+    "sec_generative_search.core.envelope",
     "sec_generative_search.config.settings",
     "sec_generative_search.config.settings_catalogue",
     "sec_generative_search.database.credentials",

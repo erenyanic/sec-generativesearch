@@ -28,6 +28,7 @@ STRICT_MODULES = {
     "sec_generative_search.core.security",
     "sec_generative_search.core.user_auth",
     "sec_generative_search.core.credentials",
+    "sec_generative_search.core.envelope",
     "sec_generative_search.config.settings",
     "sec_generative_search.config.settings_catalogue",
     "sec_generative_search.database.credentials",
