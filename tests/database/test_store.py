@@ -12,7 +12,6 @@ SQLite side depending on the path under test.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -34,7 +33,9 @@ from sec_generative_search.database import (
     FilingStore,
     MetadataRegistry,
 )
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.pipeline.orchestrator import ProcessedFiling
+from tests.conftest import PostgresDatabase
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -64,15 +65,10 @@ def chroma(stamp: EmbedderStamp, chroma_path: str) -> ChromaDBClient:
 
 
 @pytest.fixture
-def registry(tmp_db_path: str) -> Iterator[MetadataRegistry]:
-    """SQLite registry over a temporary file.
-
-    Uses the shared ``tmp_db_path`` fixture from
-    ``tests/database/conftest.py`` so the path is isolated per test.
-    """
-    reg = MetadataRegistry(db_path=tmp_db_path)
-    yield reg
-    reg.close()
+def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> MetadataRegistry:
+    """The registry on the module's PostgreSQL database, its tables emptied
+    for the test (WI-1.4; skips without a throwaway server)."""
+    return MetadataRegistry(app_pool)
 
 
 @pytest.fixture
@@ -614,12 +610,12 @@ def _backdate_filing(registry: MetadataRegistry, accession: str, days: int) -> N
     duplicate it here rather than cross-importing because the test
     packages avoid sharing private helpers.
     """
-    sql = (
-        "UPDATE filings SET ingested_at = datetime('now', '-' || ? || ' days') "
-        "WHERE accession_number = ?"
-    )
-    with registry._lock, registry._conn:
-        registry._conn.execute(sql, (days, accession))
+    with registry.pool.connection() as conn:
+        conn.execute(
+            "UPDATE filings SET ingested_at = now() - make_interval(days => %s) "
+            "WHERE accession_number = %s",
+            (days, accession),
+        )
 
 
 class TestEvictExpired:

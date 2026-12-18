@@ -98,7 +98,7 @@ router = APIRouter(dependencies=[Depends(verify_api_key)])
 
 
 def _record_to_schema(record: FilingRecord) -> FilingSchema:
-    """Lift the SQLite-backed dataclass to the wire shape.
+    """Lift the registry's dataclass to the wire shape.
 
     The auto-increment ``id`` is intentionally dropped — it is an
     internal sequence number that has no meaning to API consumers.

@@ -16,7 +16,7 @@ Exception hierarchy:
     ├── ParseError — HTML parsing failures (doc2dict)
     ├── ChunkingError — Text chunking failures
     ├── EmbeddingError — Embedding generation failures
-    ├── DatabaseError — ChromaDB or SQLite failures
+    ├── DatabaseError — ChromaDB or PostgreSQL failures
     │   ├── FilingLimitExceededError — Maximum filing count reached
     │   └── EmbeddingCollectionMismatchError — Collection stamp disagrees with configured embedder
     ├── SearchError — Search operation failures
@@ -121,7 +121,7 @@ class DatabaseError(SECGenerativeSearchError):
 
     Examples:
         - ChromaDB connection failures
-        - SQLite write errors
+        - PostgreSQL query errors
         - Collection not found
     """
 

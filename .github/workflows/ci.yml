@@ -143,9 +143,10 @@ jobs:
         run: mypy
 
   postgres:
-    # D109, D55 (WI-0.5, WI-1.1): the database tests on PostgreSQL 18 and 19. Images
-    # by digest; 18's is the one deploy/docker-compose.yml ships. The password is a
-    # throwaway for this job's own container.
+    # D109, D55 (WI-0.5, WI-1.1, WI-1.4): the default suite on PostgreSQL 18 and 19,
+    # so every test that needs the server runs (the stores, the user tier, the
+    # integration tests). Images by digest; 18's is the one deploy/docker-compose.yml
+    # ships. The password is a throwaway for this job's own container.
     name: PostgreSQL ${{ matrix.postgres }}
     runs-on: ubuntu-latest
     strategy:
@@ -188,6 +189,10 @@ jobs:
 
       - name: Check out repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8  # v5.0.0
+        with:
+          # Full history: the suite includes the test-list check's end-to-end test,
+          # which reads every version of the inventory.
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
@@ -207,12 +212,20 @@ jobs:
           python -m pip install --no-deps -e .
           python -m pip check
 
-      - name: Run the database tests
-        # With the flag a server that cannot be reached fails; without it (the test
-        # job, a local run) the PostgreSQL tests skip.
+      - name: Cache tiktoken encodings
+        # As in the test job: the retrieval tests load cl100k_base.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tiktoken-cache
+          key: tiktoken-${{ runner.os }}-cl100k_base-v2
+
+      - name: Run the test suite on PostgreSQL
+        # The default suite with the flag: a server that cannot be reached fails;
+        # without it (the test job, a local run) the PostgreSQL tests skip.
         env:
           SEC_GS_TEST_POSTGRES: "1"
-        run: pytest -n auto tests/database
+          TIKTOKEN_CACHE_DIR: ${{ runner.temp }}/tiktoken-cache
+        run: pytest -n auto
 
   embedder:
     # D129 (WI-0.5): the real embedder with the product's own model on CPU, at the

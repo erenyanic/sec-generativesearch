@@ -407,12 +407,6 @@ step = "6"
 decisions = ["D032"]
 reason = "WebSocket progress route; replaced by server-sent events at step 6."
 
-[files."tests/cli/test_backup.py"]
-class = "retire"
-step = "1"
-decisions = ["D128"]
-reason = "CLI backup and restore; retire at WI-1.5."
-
 [files."tests/cli/test_errors.py"]
 class = "rewrite"
 step = "6a"
@@ -580,12 +574,6 @@ step = "2"
 decisions = ["D011", "D061"]
 reason = "Password hashing and HMAC separators; versioned pepper at WI-2.6."
 
-[files."tests/database/test_backup.py"]
-class = "retire"
-step = "1"
-decisions = ["D128"]
-reason = "SQLite snapshot backup and restore; retire at WI-1.5."
-
 [files."tests/database/test_client.py"]
 class = "retire"
 step = "5"
@@ -593,27 +581,20 @@ decisions = ["D056"]
 reason = "ChromaDB client; ChromaDB is removed at step 5."
 
 [files."tests/database/test_credentials.py"]
-class = "rewrite"
-step = "1"
+class = "keep"
 decisions = ["D006", "D061", "D126"]
-reason = "Mixed: the SQLCipher guard and SQLite migration classes retire at WI-1.4 (retire list); the store is rebuilt column-encrypted on PostgreSQL."
+reason = "The stored LLM keys, column-encrypted on PostgreSQL (rewritten at WI-1.4; the SQLCipher guard and SQLite migration classes retired)."
 
 [files."tests/database/test_metadata.py"]
 class = "rewrite"
-step = "1"
+step = "4"
 decisions = ["D054", "D064", "D126"]
-reason = "Mixed: the SQLite pragma and SQLCipher key classes retire at WI-1.5 (retire list); the registry is rebuilt on PostgreSQL at WI-1.4."
+reason = "The registry and task history on PostgreSQL (rewritten at WI-1.4; the SQLite pragma and SQLCipher key classes retired); task history moves to the job rows at step 4."
 
 [files."tests/database/test_migrate.py"]
 class = "keep"
 decisions = ["D054"]
 reason = "The migration runner and the app's schema-version check (WI-1.2), on a live server."
-
-[files."tests/database/test_migrations.py"]
-class = "rewrite"
-step = "1"
-decisions = ["D054"]
-reason = "SQLite MIGRATIONS list; the numbered SQL migrations arrived at WI-1.2, and the SQLite tuple and these tests retire at WI-1.4 with the SQLite stores (owner, 2026-12-15)."
 
 [files."tests/database/test_portable.py"]
 class = "rewrite"
@@ -637,12 +618,6 @@ step = "5"
 decisions = ["D056"]
 reason = "ReindexService on ChromaDB; replaced by re-embedding into a generation at WI-5.7."
 
-[files."tests/database/test_sqlite_floor.py"]
-class = "retire"
-step = "1"
-decisions = ["D126"]
-reason = "SQLite 3.15.2 floor; SQLite is removed at WI-1.5."
-
 [files."tests/database/test_store.py"]
 class = "rewrite"
 step = "5"
@@ -651,9 +626,9 @@ reason = "FilingStore over SQLite and ChromaDB (rule W); rebuilt on PostgreSQL a
 
 [files."tests/database/test_users.py"]
 class = "rewrite"
-step = "1, 2"
+step = "2"
 decisions = ["D001", "D006", "D126"]
-reason = "User store on SQLCipher; the SQLCipher guard retires at WI-1.5 (retire list); accounts at WI-2.1."
+reason = "Today's user store on PostgreSQL (rewritten at WI-1.4; the SQLCipher guard retired); accounts at WI-2.1."
 
 [files."tests/integration/test_citation_integrity_integration.py"]
 class = "rewrite"

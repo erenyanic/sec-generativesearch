@@ -3,7 +3,7 @@
 All dependencies read pre-initialised singletons from
 ``request.app.state`` (set during the lifespan startup in
 :mod:`sec_generative_search.api.app`). This keeps the API on a single
-ChromaDB connection, a single SQLite registry, and a single embedding
+ChromaDB connection, one PostgreSQL pool, and a single embedding
 model across the process.
 
 Security contract:
@@ -182,8 +182,8 @@ def client_ip(connection: HTTPConnection) -> str:
 def require_user_store(store: UserStore | None) -> UserStore:
     """Refuse user-tier routes when the user tier is disabled.
 
-    A deployment without SQLCipher or without the pepper has ``None`` on
-    ``app.state.user_store``; surface a 503 so the SPA shows a coherent
+    A deployment whose users are enrolled but whose pepper is unset has
+    ``None`` on ``app.state.user_store``; surface a 503 so the SPA shows a coherent
     "feature not available" message rather than a 500 trace.
     """
     if store is None:
@@ -191,10 +191,7 @@ def require_user_store(store: UserStore | None) -> UserStore:
             status_code=503,
             error="user_tier_disabled",
             message="User-tier authentication is not available on this deployment.",
-            hint=(
-                "Configure SQLCipher (DB_ENCRYPTION_KEY) and the auth "
-                "pepper (API_AUTH_PEPPER) and restart the API."
-            ),
+            hint="Configure the auth pepper (API_AUTH_PEPPER) and restart the API.",
         )
     return store
 
@@ -439,9 +436,8 @@ def get_task_manager(request: Request) -> TaskManager:
 def get_user_store(request: Request):
     """Return the user store, or ``None`` when not configured.
 
-    The user store is gated on SQLCipher + the pepper; deployments
-    running a pre-13.11 baseline (no users enrolled, no pepper
-    configured) will see ``None`` here. The auth route handlers refuse
+    The user store refuses to start when users are enrolled but the
+    pepper is unset; such a deployment sees ``None`` here. The auth route handlers refuse
     with a 503 ``user_tier_disabled`` envelope when this is ``None``.
     """
     return getattr(request.app.state, "user_store", None)

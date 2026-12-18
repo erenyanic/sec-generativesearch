@@ -818,20 +818,6 @@ class TestProviderCredentialPersistenceToggle:
         s = DatabaseSettings()
         assert s.persist_provider_credentials is False
 
-    @pytest.mark.security
-    def test_persist_true_without_sqlcipher_rejected(
-        self,
-        clean_env: pytest.MonkeyPatch,
-    ) -> None:
-        """The encrypted store must never write to a plaintext SQLite
-        file.  Settings load is the load-bearing refusal seam — without
-        it, the operator could inadvertently store provider keys
-        unencrypted."""
-        clean_env.setenv("DB_PERSIST_PROVIDER_CREDENTIALS", "true")
-        # No encryption key.
-        with pytest.raises(ValidationError, match="requires SQLCipher"):
-            DatabaseSettings()
-
     def test_persist_true_with_key_file_path_resolves(
         self,
         clean_env: pytest.MonkeyPatch,
@@ -1088,6 +1074,10 @@ class TestRemovedKnobsAreIgnored:
 # ``settings.py``, or by a cross-check in the settings catalogue.
 _READER_ALLOW_LIST = {
     ("database", "encryption_key_file"): "resolved into encryption_key by a validator",
+    # Unread since WI-1.4 moved the registry to PostgreSQL; WI-1.5 deletes both
+    # settings with the rest of SQLCipher (D126).
+    ("database", "encryption_key"): "the SQLCipher key; deleted at WI-1.5",
+    ("database", "metadata_db_path"): "the SQLite file; deleted at WI-1.5",
     ("api", "auth_pepper_file"): "resolved into auth_pepper by a validator",
     ("local_llm", "allow_non_local"): "read by the catalogue's loopback cross-check",
     ("api", "demo_reset_token_file"): "resolved into demo_reset_token by a validator",

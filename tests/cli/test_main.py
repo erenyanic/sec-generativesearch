@@ -303,12 +303,12 @@ class TestCommandRegistration:
         assert {
             "reindex",
             "evict",
-            "backup",
-            "restore",
             "export",
             "import",
             "search",
         } <= names
+        # D128: `backup` and `restore` retired at step 1 (WI-1.4), without a bridge.
+        assert not {"backup", "restore"} & names
 
     def test_ingest_sub_typer_registered(self) -> None:
         """The ingest shell must surface ``ingest`` as a group carrying

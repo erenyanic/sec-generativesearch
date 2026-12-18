@@ -13,22 +13,20 @@ Three subcommands live here:
   operator-scope chain ``rag query`` / ``rag chat`` use
   (``encrypted-user (ADMIN_USER_ID="__admin__") → admin-env``).
 - ``sec-rag provider set`` — write a credential into the
-  :class:`EncryptedCredentialStore`.  **Hard-fails** with a single
-  hint when any of the three opt-in steps is missing (install the
-  ``[encryption]`` extra, set ``DB_ENCRYPTION_KEY`` /
-  ``DB_ENCRYPTION_KEY_FILE``, set
-  ``DB_PERSIST_PROVIDER_CREDENTIALS=true``).  Never falls back to
-  plaintext on disk.
+  :class:`EncryptedCredentialStore`, column-encrypted.  **Hard-fails**
+  with a single hint when either opt-in step is missing (set
+  ``DB_PERSIST_PROVIDER_CREDENTIALS=true``, and the column master key
+  file ``DB_COLUMN_MASTER_KEY_FILE``).  Never stores a key in
+  plaintext.
 
 Trust model and load-bearing rules:
 
 1. ``set`` MUST hard-fail when the encrypted-credential store is not
-   available — silently writing to a plaintext sqlite3 file would
-   defeat the entire point of opting in.  Contrast with
-   ``cli/rag.py``'s read-path resolver chain, which silently degrades
-   to admin-env when the encrypted tier is absent (settings validation
-   should make that unreachable in practice; reading admin-env is the
-   documented Scenario A path).
+   available (no column master key, or persistence off) — a stored key
+   is always ciphertext.  Contrast with ``cli/rag.py``'s read-path
+   resolver chain, which silently degrades to admin-env when the
+   encrypted tier is absent (reading admin-env is the documented
+   Scenario A path).
 2. No ``--api-key`` flag on ``set`` (shell-history /
    ``/proc/<pid>/environ`` footgun).  The key is prompted on stdin via
    :func:`typer.prompt` with ``hide_input=True``; piped invocations
@@ -66,6 +64,7 @@ from sec_generative_search.core.credentials import (
 )
 from sec_generative_search.core.exceptions import (
     CatalogueRefreshError,
+    ColumnEncryptionError,
     ConfigurationError,
     DatabaseError,
     ProviderError,
@@ -102,11 +101,11 @@ _ADMIN_USER_ID = "__admin__"
 # and we refuse to leak which one because the most useful diagnostic
 # is the full list every time.
 _HARD_FAIL_SET_HINT = (
-    "Encrypted-credential storage requires all three opt-in steps: "
-    "(1) install the `[encryption]` extra (`uv pip install -e '.[encryption]'`), "
-    "(2) set DB_ENCRYPTION_KEY or DB_ENCRYPTION_KEY_FILE, "
-    "(3) set DB_PERSIST_PROVIDER_CREDENTIALS=true.  "
-    "Refusing to fall back to plaintext on disk."
+    "Stored credentials need both opt-in steps: "
+    "(1) set DB_PERSIST_PROVIDER_CREDENTIALS=true, "
+    "(2) set DB_COLUMN_MASTER_KEY_FILE to the column master key file "
+    "(deploy/create-secrets.sh makes it).  "
+    "Refusing to store a key in plaintext."
 )
 
 
@@ -150,18 +149,15 @@ def _build_read_resolver(
 
     Read paths (``list`` shows ``key resolves?``; ``validate`` resolves
     before round-trip) silently degrade to admin-env alone when the
-    encrypted tier is unavailable — same behaviour as ``cli.rag``'s
-    read-path resolver.  Contrast with ``provider set`` below which
-    hard-fails under the same conditions because *writing* to a
-    non-encrypted store would silently land on plaintext.
+    encrypted tier is unavailable (no database, persistence off, or no
+    column master key) — same behaviour as ``cli.rag``'s read-path
+    resolver.  Contrast with ``provider set`` below, which hard-fails
+    under the same conditions.  A stored value that does not decrypt
+    is an error, never a fall-through.
     """
     settings = get_settings()
     chain: list = []
-    if (
-        registry is not None
-        and settings.database.persist_provider_credentials
-        and registry.encrypted
-    ):
+    if registry is not None and settings.database.persist_provider_credentials:
         # Local import keeps the encrypted-store dependency off the
         # admin-env-only operator's import path.
         from sec_generative_search.database.credentials import (
@@ -172,9 +168,7 @@ def _build_read_resolver(
             store = EncryptedCredentialStore(registry)
             chain.append(encrypted_user_resolver(store, _ADMIN_USER_ID))
         except ConfigurationError:
-            # Defensive: settings validation should make this
-            # unreachable, but a hand-crafted registry could land
-            # here.  Read paths silently fall through to admin-env.
+            # No column master key: read paths fall through to admin-env.
             pass
     chain.append(default_api_key_resolver)
     return chain_resolvers(*chain)
@@ -183,15 +177,15 @@ def _build_read_resolver(
 def _open_registry_or_none() -> MetadataRegistry | None:
     """Open the registry handle, or return ``None`` for the admin-env-only path.
 
-    ``provider list`` runs even when the database is unavailable —
-    enumerating registered adapters and admin-env vars is useful for
-    bootstrapping a fresh deployment where the SQLite file does not
-    yet exist.  We swallow :class:`DatabaseError` here and the read
-    resolver collapses to admin-env alone.
+    ``provider list`` runs even when the database is unavailable or not
+    configured — enumerating registered adapters and admin-env vars is
+    useful for bootstrapping a fresh deployment.  We swallow
+    :class:`DatabaseError` and :class:`ConfigurationError` here and the
+    read resolver collapses to admin-env alone.
     """
     try:
         return MetadataRegistry()
-    except DatabaseError:
+    except (DatabaseError, ConfigurationError):
         return None
 
 
@@ -533,15 +527,12 @@ def validate(
 def _refuse_set_unless_encrypted_ready() -> MetadataRegistry:
     """Hard-fail when the encrypted-credential store is not available.
 
-    Returns an *open* :class:`MetadataRegistry` on success; the caller
-    owns closing it.
+    Returns an *open* :class:`MetadataRegistry` on success, with the
+    process's column key ring open; the caller owns closing it.
 
-    The single hint names all three opt-in steps every time (install
-    extra, set encryption key, set persist toggle) so the operator does
-    not have to play guess-the-missing-step — diagnosing which one is
-    missing requires probing the import state and reading the live
-    settings, which is exactly the kind of multi-step diagnosis we
-    flatten into one error.
+    The single hint names both opt-in steps every time (persist toggle,
+    column master key) so the operator does not have to play
+    guess-the-missing-step.
     """
     settings = get_settings()
     if not settings.database.persist_provider_credentials:
@@ -552,35 +543,31 @@ def _refuse_set_unless_encrypted_ready() -> MetadataRegistry:
         )
         raise typer.Exit(code=1)
 
-    # Settings load already rejects ``persist=true`` without an
-    # encryption key, so reaching this point implies the key is set.
-    # The next failure mode is ``pysqlcipher3`` missing — open the
-    # registry and check ``encrypted`` to catch it.
     try:
         registry = MetadataRegistry()
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Storage initialisation failed",
             exc.message,
             details=exc.details,
-            hint="Check DB_METADATA_DB_PATH is writable.",
+            hint="Check DB_HOST, DB_PORT, DB_NAME, DB_ROLE and DB_PASSWORD_FILE.",
         )
         raise typer.Exit(code=1) from None
 
-    if not registry.encrypted:
-        # Either pysqlcipher3 is not installed (settings let through
-        # because the import probe runs at registry construction, not
-        # at settings load) or the key was supplied but somehow the
-        # registry opened without it.  Either way, refuse — writing
-        # plaintext is not an acceptable fallback.
+    # The column key ring: without the master key file, or with one that
+    # does not open the stored data keys, refuse before the key prompt.
+    from sec_generative_search.database.column_keys import process_key_ring
+
+    try:
+        process_key_ring(registry.pool)
+    except (ConfigurationError, ColumnEncryptionError, DatabaseError) as exc:
         registry.close()
         print_error(
             "Encrypted credential storage unavailable",
-            "MetadataRegistry opened without SQLCipher — `provider set` "
-            "refuses to write a credential to plaintext SQLite.",
+            exc.message,
             hint=_HARD_FAIL_SET_HINT,
         )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     return registry
 
@@ -650,9 +637,9 @@ def set_key(
 ) -> None:
     """Store an admin-default provider credential in the encrypted store.
 
-    Hard-fails (exit 1) when any of the three opt-in steps is missing.
-    Never silently falls back to a plaintext SQLite path — that is the
-    failure mode operating this command exists to prevent.
+    Hard-fails (exit 1) when either opt-in step is missing.  Never
+    stores a key in plaintext — that is the failure mode operating this
+    command exists to prevent.
 
     The API key is prompted on stdin (hidden echo); there is no
     ``--api-key`` flag.  Pipe-friendly: ``echo sk-... | sec-rag
@@ -693,9 +680,8 @@ def set_key(
         try:
             store = EncryptedCredentialStore(registry)
         except ConfigurationError as exc:
-            # Defensive: settings + registry checks above should make
-            # this unreachable, but a torn-down config could still land
-            # here.  Refuse — never fall back.
+            # Defensive: the checks above should make this unreachable.
+            # Refuse — never fall back.
             print_error(
                 "Encrypted credential storage unavailable",
                 exc.message,

@@ -287,7 +287,7 @@
       },
       "DeleteByIdsRequest": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/filings/delete-by-ids``.\n\nBounded list length (1..500) keeps a single request from monopolising\nthe SQLite write lock or generating a many-MB ChromaDB ``$in``\nclause.  Each accession is pinned to the SEC shape at schema time so\nthe registry never sees a malformed identifier.",
+        "description": "Body for ``POST /api/filings/delete-by-ids``.\n\nBounded list length (1..500) keeps a single request from holding the\ndatabase for long or generating a many-MB ChromaDB ``$in``\nclause.  Each accession is pinned to the SEC shape at schema time so\nthe registry never sees a malformed identifier.",
         "properties": {
           "accession_numbers": {
             "description": "Accession numbers to delete (1..500 per request).",
@@ -547,7 +547,7 @@
       },
       "FilingSchema": {
         "additionalProperties": false,
-        "description": "Single filing row as exposed to the API.\n\nStrictly mirrors :class:`FilingRecord` minus the auto-increment\n``id`` — the integer PK is an internal SQLite detail that does not\nbelong on the wire.",
+        "description": "Single filing row as exposed to the API.\n\nStrictly mirrors :class:`FilingRecord` minus the auto-increment\n``id`` — the integer PK is an internal database detail that does not\nbelong on the wire.",
         "properties": {
           "accession_number": {
             "title": "Accession Number",

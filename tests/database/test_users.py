@@ -1,34 +1,31 @@
-"""Tests for :mod:`sec_generative_search.database.users` + migration v3.
+"""Tests for :mod:`sec_generative_search.database.users` on PostgreSQL (WI-1.4).
 
 Coverage:
 
-- Migration v3 creates the ``users`` table on first open and is
-  idempotent across re-opens.
+- Migration ``0002``'s ``users`` table holds no EDGAR identity column.
 - :class:`UserStore` refuses construction when ``users`` is non-empty
   and the pepper is unset (the load-bearing pepper-required-at-runtime
   contract).
-- :class:`UserStore` refuses construction without SQLCipher.
 - CRUD round-trips: enrolment → login → vault read/write → password
   change → delete.
 - Lockout state machine: 10 consecutive failures inside a sliding
   window soft-locks the row; admin unlock clears.
 - Single-use enrolment nonce: a second consume on the same nonce
   returns ``False``.
+- Concurrent failed logins on separate connections never lose a count.
 - Audit-log discipline: no auth_proof / ciphertext / IV / salt appears
   in any audit line; the username is masked.
 
-SQLCipher carve-out: ``pysqlcipher3`` is not in CI's install set; the
-registry is force-flagged ``encrypted=True`` so the SQL paths can be
-exercised on plain sqlite3 — mirrors the existing ``test_credentials``
-posture.
+The tests need a throwaway PostgreSQL server (``app_pool``) and skip
+without one.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -41,33 +38,27 @@ from sec_generative_search.core.user_auth import (
     derive_auth_hash,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import (
     DEFAULT_LOCKOUT_THRESHOLD,
     DEFAULT_LOCKOUT_WINDOW_MINUTES,
     UserStore,
 )
+from tests.conftest import PostgresDatabase
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+pytestmark = pytest.mark.decision("D001", "D006", "D126")
 
 
 _PEPPER = "pepper-not-a-secret"
 
 
 @pytest.fixture
-def db_settings(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> DatabaseSettings:
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "chroma").mkdir()
-    return DatabaseSettings(
-        chroma_path="./chroma",
-        metadata_db_path="./meta.sqlite",
-        encryption_key="unit-test-key-not-a-secret",
-        persist_provider_credentials=True,
-    )
+def db_settings() -> DatabaseSettings:
+    return DatabaseSettings(persist_provider_credentials=True)
 
 
 @pytest.fixture
@@ -81,28 +72,19 @@ def api_settings_without_pepper() -> ApiSettings:
 
 
 @pytest.fixture
-def encrypted_registry(
-    db_settings: DatabaseSettings,
-) -> Iterator[MetadataRegistry]:
-    registry = MetadataRegistry(
-        db_path=db_settings.metadata_db_path,
-        encryption_key=db_settings.encryption_key,
-    )
-    registry._encrypted = True
-    try:
-        yield registry
-    finally:
-        registry.close()
+def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> MetadataRegistry:
+    """The registry on the module's database, its tables emptied for the test."""
+    return MetadataRegistry(app_pool)
 
 
 @pytest.fixture
 def user_store(
-    encrypted_registry: MetadataRegistry,
+    registry: MetadataRegistry,
     api_settings_with_pepper: ApiSettings,
     db_settings: DatabaseSettings,
 ) -> UserStore:
     return UserStore(
-        encrypted_registry,
+        registry,
         api_settings=api_settings_with_pepper,
         db_settings=db_settings,
     )
@@ -151,59 +133,26 @@ def _seed_user(
 
 
 # ---------------------------------------------------------------------------
-# Migration v3
+# The users table (migration 0002)
 # ---------------------------------------------------------------------------
 
 
 class TestMigrationV3:
-    def test_creates_users_table(self, tmp_path: Path) -> None:
-        registry = MetadataRegistry(db_path=str(tmp_path / "meta.sqlite"))
-        try:
-            row = registry._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='users'"
-            ).fetchone()
-            assert row is not None
-        finally:
-            registry.close()
-
-    def test_stamps_schema_version_at_v3(self, tmp_path: Path) -> None:
-        registry = MetadataRegistry(db_path=str(tmp_path / "meta.sqlite"))
-        try:
-            versions = [
-                row[0]
-                for row in registry._conn.execute(
-                    "SELECT version FROM schema_version ORDER BY version"
-                ).fetchall()
-            ]
-            assert 3 in versions
-        finally:
-            registry.close()
-
-    def test_migration_is_idempotent(self, tmp_path: Path) -> None:
-        path = str(tmp_path / "meta.sqlite")
-        MetadataRegistry(db_path=path).close()
-        registry = MetadataRegistry(db_path=path)
-        try:
-            stamps = registry._conn.execute(
-                "SELECT COUNT(*) FROM schema_version WHERE version = 3"
-            ).fetchone()[0]
-            assert stamps == 1
-        finally:
-            registry.close()
-
     @pytest.mark.security
-    def test_users_table_has_no_edgar_columns(self, tmp_path: Path) -> None:
-        """Load-bearing privacy: EDGAR name / email must NOT be separate
-        columns. The columns don't exist, so they trivially cannot leak
-        via a future misconfigured-log incident.
-        """
-        registry = MetadataRegistry(db_path=str(tmp_path / "meta.sqlite"))
-        try:
-            cols = {row[1] for row in registry._conn.execute("PRAGMA table_info(users)").fetchall()}
-            assert "edgar_name" not in cols
-            assert "edgar_email" not in cols
-        finally:
-            registry.close()
+    @pytest.mark.decision("D126")
+    def test_users_table_has_no_edgar_columns(self, migrated_database: PostgresDatabase) -> None:
+        """The EDGAR identity lives inside the encrypted vault only: no column
+        could leak it through a query, a log or a backup."""
+        with migrated_database.connect(migrated_database.owner) as conn:
+            columns = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'users'"
+                ).fetchall()
+            }
+        assert "ciphertext_vault" in columns
+        assert not {c for c in columns if "edgar" in c or "email" in c or c == "name"}
 
 
 # ---------------------------------------------------------------------------
@@ -213,30 +162,9 @@ class TestMigrationV3:
 
 class TestConstructionGuards:
     @pytest.mark.security
-    def test_refuses_without_sqlcipher(
-        self,
-        db_settings: DatabaseSettings,
-        api_settings_with_pepper: ApiSettings,
-    ) -> None:
-        registry = MetadataRegistry(
-            db_path=db_settings.metadata_db_path,
-            encryption_key=db_settings.encryption_key,
-        )
-        try:
-            registry._encrypted = False
-            with pytest.raises(ConfigurationError, match="SQLCipher"):
-                UserStore(
-                    registry,
-                    api_settings=api_settings_with_pepper,
-                    db_settings=db_settings,
-                )
-        finally:
-            registry.close()
-
-    @pytest.mark.security
     def test_refuses_when_users_non_empty_and_pepper_missing(
         self,
-        encrypted_registry: MetadataRegistry,
+        registry: MetadataRegistry,
         api_settings_with_pepper: ApiSettings,
         api_settings_without_pepper: ApiSettings,
         db_settings: DatabaseSettings,
@@ -249,7 +177,7 @@ class TestConstructionGuards:
         """
         # Seed a row with the pepper present so the auth_hash is valid.
         store = UserStore(
-            encrypted_registry,
+            registry,
             api_settings=api_settings_with_pepper,
             db_settings=db_settings,
         )
@@ -257,14 +185,14 @@ class TestConstructionGuards:
         # Now re-construct without a pepper.  Must refuse.
         with pytest.raises(ConfigurationError, match="API_AUTH_PEPPER"):
             UserStore(
-                encrypted_registry,
+                registry,
                 api_settings=api_settings_without_pepper,
                 db_settings=db_settings,
             )
 
     def test_accepts_when_users_empty_and_pepper_missing(
         self,
-        encrypted_registry: MetadataRegistry,
+        registry: MetadataRegistry,
         api_settings_without_pepper: ApiSettings,
         db_settings: DatabaseSettings,
     ) -> None:
@@ -275,7 +203,7 @@ class TestConstructionGuards:
         never enrol a user.
         """
         store = UserStore(
-            encrypted_registry,
+            registry,
             api_settings=api_settings_without_pepper,
             db_settings=db_settings,
         )
@@ -458,6 +386,34 @@ class TestLockoutStateMachine:
     def test_unlock_nonexistent_user_returns_false(self, user_store: UserStore) -> None:
         assert user_store.unlock(99999) is False
 
+    @pytest.mark.security
+    @pytest.mark.decision("D126")
+    def test_concurrent_failures_never_lose_a_count(self, user_store: UserStore) -> None:
+        """Failed logins on separate pooled connections at once all count: the
+        counter is one atomic UPDATE, so a burst cannot slip under the lock."""
+        user_id = _seed_user(user_store)
+        start = threading.Barrier(4)
+        errors: list[BaseException] = []
+
+        def fail_five_times() -> None:
+            try:
+                start.wait()
+                for _ in range(5):
+                    user_store._record_failure(user_id, datetime.now(UTC))
+            except BaseException as exc:  # reported by the assertion below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=fail_five_times) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert errors == []
+        record = user_store.get_by_id(user_id)
+        assert record is not None
+        assert record.failed_login_count == 20
+        assert record.locked_until is not None
+
 
 class TestVaultMutation:
     @pytest.mark.security
@@ -516,7 +472,7 @@ class TestAuthHashOnTheWire:
     @pytest.mark.security
     def test_stored_hash_is_pepper_dependent(
         self,
-        encrypted_registry: MetadataRegistry,
+        registry: MetadataRegistry,
         db_settings: DatabaseSettings,
     ) -> None:
         """A stolen ``users`` row remains opaque without the pepper —
@@ -524,7 +480,7 @@ class TestAuthHashOnTheWire:
         password without recovering the pepper too.
         """
         store_a = UserStore(
-            encrypted_registry,
+            registry,
             api_settings=ApiSettings(auth_pepper="pepper-one"),
             db_settings=db_settings,
         )
@@ -532,7 +488,7 @@ class TestAuthHashOnTheWire:
         _seed_user(store_a, auth_proof=proof)
         # Validation under a different pepper must fail.
         store_b = UserStore(
-            encrypted_registry,
+            registry,
             api_settings=ApiSettings(auth_pepper="pepper-two"),
             db_settings=db_settings,
         )
@@ -542,21 +498,21 @@ class TestAuthHashOnTheWire:
     @pytest.mark.security
     def test_stored_hash_length_matches_constant(
         self,
-        encrypted_registry: MetadataRegistry,
+        registry: MetadataRegistry,
         api_settings_with_pepper: ApiSettings,
         db_settings: DatabaseSettings,
     ) -> None:
         store = UserStore(
-            encrypted_registry,
+            registry,
             api_settings=api_settings_with_pepper,
             db_settings=db_settings,
         )
         proof = b"p" * 32
         user_id = _seed_user(store, auth_proof=proof)
-        row = encrypted_registry._conn.execute(
-            "SELECT auth_hash FROM users WHERE id = ?", (user_id,)
-        ).fetchone()
-        assert len(bytes(row["auth_hash"])) == AUTH_HASH_BYTES
+        with registry.pool.connection() as conn:
+            row = conn.execute("SELECT auth_hash FROM users WHERE id = %s", (user_id,)).fetchone()
+        assert row is not None
+        assert len(bytes(row[0])) == AUTH_HASH_BYTES
 
 
 # ---------------------------------------------------------------------------

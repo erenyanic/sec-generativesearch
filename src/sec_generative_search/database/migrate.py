@@ -14,7 +14,10 @@ role, never by the app.  One run:
    gone, and a database newer than this release;
 5. runs each pending file in one transaction together with its record
    (version, name, SHA-256), or, for a file marked "no transaction", on its
-   own and records it after it succeeds.
+   own and records it after it succeeds.  A file that ends or starts a
+   transaction itself is refused before it runs (a text scan), and again
+   after it, when the server's transaction ID changed; a failure then says
+   whether part of the file may be committed.
 
 It opens one direct connection instead of the pool: the pool refuses the
 owner role by design.  Messages never carry the password, a statement or the
@@ -38,6 +41,7 @@ from sec_generative_search.database.postgres import connection_kwargs
 from sec_generative_search.database.schema import (
     NO_TRANSACTION_MARK,
     Migration,
+    find_transaction_control,
     load_migrations,
 )
 
@@ -193,30 +197,81 @@ def _refuse_changed(applied: list[tuple[int, str, str]], migrations: tuple[Migra
 
 def _apply(conn: Connection[TupleRow], migration: Migration) -> None:
     logger.info("Applying migration %s", migration.name)
-    try:
-        if not migration.transactional:
+    if not migration.transactional:
+        try:
             conn.execute(migration.body)
             _record(conn, migration)
-            return
-        with conn.transaction():
-            conn.execute(migration.body)
-            if conn.info.transaction_status != TransactionStatus.INTRANS:
-                raise DatabaseError(
-                    "A migration file ended its own transaction.",
-                    details=(
-                        f"{migration.name}: remove its COMMIT or ROLLBACK, or mark it "
-                        f"'{NO_TRANSACTION_MARK}'."
-                    ),
-                )
-            _record(conn, migration)
-    except psycopg.Error as exc:
+        except psycopg.Error as exc:
+            raise _failed(migration, exc, partly_committed=False) from None
+        return
+    control = find_transaction_control(migration.body.decode("utf-8"))
+    if control is not None:
         raise DatabaseError(
-            "A migration failed and was not recorded.",
+            "A migration file controls its own transaction; nothing of it was run.",
             details=(
-                f"{migration.name}: SQLSTATE {exc.sqlstate or 'none'} ({type(exc).__name__}). "
-                "The PostgreSQL server's log has the error."
+                f"{migration.name}, line {control.line}: remove its {control.statement}, "
+                f"or mark the file '{NO_TRANSACTION_MARK}'."
             ),
-        ) from None
+        )
+    started: str | None = None
+    try:
+        with conn.transaction():
+            started = _transaction_id(conn, "pg_current_xact_id")
+            conn.execute(migration.body)
+            if (
+                conn.info.transaction_status != TransactionStatus.INTRANS
+                or _transaction_id(conn, "pg_current_xact_id_if_assigned") != started
+            ):
+                raise _ended_its_own(migration)
+            _record(conn, migration)
+    except DatabaseError as exc:
+        if started is not None and _committed(conn, started):
+            raise _ended_its_own(migration, partly_committed=True) from None
+        raise exc from None
+    except psycopg.Error as exc:
+        partly = started is not None and _committed(conn, started)
+        raise _failed(migration, exc, partly_committed=partly) from None
+
+
+def _transaction_id(conn: Connection[TupleRow], function: str) -> str | None:
+    """The server's ID of the current transaction (``pg_current_xact_id`` or ``…_if_assigned``)."""
+    row = conn.execute(sql.SQL("SELECT {}()::text").format(sql.Identifier(function))).fetchone()
+    return None if row is None or row[0] is None else str(row[0])
+
+
+def _committed(conn: Connection[TupleRow], transaction: str) -> bool:
+    """Whether the file's first transaction committed, after its own rollback.
+
+    A ``COMMIT`` (``… AND CHAIN``) inside the file commits its first part; the
+    runner's rollback then undoes only the rest.
+    """
+    try:
+        row = conn.execute("SELECT pg_xact_status(%s::xid8)", (transaction,)).fetchone()
+    except psycopg.Error:
+        return True  # unknown: say that part of it may be committed
+    return row is None or row[0] != "aborted"
+
+
+def _ended_its_own(migration: Migration, *, partly_committed: bool = False) -> DatabaseError:
+    return DatabaseError(
+        "A migration file ended its own transaction"
+        + ("; part of it may be committed." if partly_committed else "."),
+        details=(
+            f"{migration.name}: remove its COMMIT or ROLLBACK, or mark it "
+            f"'{NO_TRANSACTION_MARK}'. The record was not written."
+        ),
+    )
+
+
+def _failed(migration: Migration, exc: psycopg.Error, *, partly_committed: bool) -> DatabaseError:
+    return DatabaseError(
+        "A migration failed and was not recorded"
+        + ("; part of it may be committed." if partly_committed else "."),
+        details=(
+            f"{migration.name}: SQLSTATE {exc.sqlstate or 'none'} ({type(exc).__name__}). "
+            "The PostgreSQL server's log has the error."
+        ),
+    )
 
 
 def _record(conn: Connection[TupleRow], migration: Migration) -> None:

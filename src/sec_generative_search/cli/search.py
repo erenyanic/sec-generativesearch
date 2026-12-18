@@ -143,7 +143,7 @@ def _build_service(*, output: OutputFormat = OutputFormat.TEXT) -> RetrievalServ
        client's ``_verify_stamp`` refuses any mismatch.
 
     The :class:`MetadataRegistry` is not opened — search is a read-only
-    path over ChromaDB and never touches SQLite directly.
+    path over ChromaDB and never touches PostgreSQL directly.
     """
     settings = get_settings()
     embedding = settings.embedding

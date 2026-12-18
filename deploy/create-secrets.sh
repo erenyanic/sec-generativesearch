@@ -13,7 +13,7 @@ umask 077
 
 # Every secret of deploy/docker-compose.yml.
 SECRETS=(
-    db_encryption_key api_auth_pepper
+    db_encryption_key db_column_master_key api_auth_pepper
     db_owner_password db_app_password db_maintenance_password
 )
 

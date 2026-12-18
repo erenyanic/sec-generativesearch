@@ -19,10 +19,10 @@ Coverage:
 - ``POST /api/auth/vault`` requires an active session and rejects
   malformed IVs / oversize ciphertexts.
 
-The fixtures build a fresh FastAPI app per test, force the registry
-into the ``encrypted=True`` state (SQLCipher is not in CI's install
-set), and attach a real :class:`UserStore` plus the per-username
-sliding window onto ``app.state``.
+The fixtures build a fresh FastAPI app per test and attach a real
+:class:`UserStore` on PostgreSQL (``app_pool``; the tests skip without a
+throwaway server) plus the per-username sliding window onto
+``app.state``.
 """
 
 from __future__ import annotations
@@ -49,7 +49,9 @@ from sec_generative_search.core.user_auth import (
     mint_enrolment_token,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
+from tests.conftest import PostgresDatabase
 
 _PEPPER = "pepper-not-a-secret"
 
@@ -63,16 +65,14 @@ def auth_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[None]:
-    """Reset settings + chdir + configure pepper + DB encryption knobs."""
+    """Reset settings + chdir + configure the pepper."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "chroma").mkdir()
     for key in list(os.environ.keys()):
         if key.startswith(("API_", "DB_")):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("API_AUTH_PEPPER", _PEPPER)
-    monkeypatch.setenv("DB_ENCRYPTION_KEY", "test-encryption-key-not-a-secret")
     monkeypatch.setenv("DB_CHROMA_PATH", "./chroma")
-    monkeypatch.setenv("DB_METADATA_DB_PATH", "./meta.sqlite")
     # Relax per-IP login bucket so tests can hit the per-username gate
     # without tripping the IP limiter first.
     monkeypatch.setenv("API_RATE_LIMIT_LOGIN", "0")
@@ -82,16 +82,13 @@ def auth_env(
 
 
 @pytest.fixture
-def auth_app(auth_env: None):
+def auth_app(auth_env: None, app_pool: PostgresPool, empty_tables: PostgresDatabase):
     from sec_generative_search.api.app import create_app
 
     app = create_app()
 
-    # Open a registry against the test DB and force-encrypt (SQLCipher
-    # is unavailable in CI; the wire-level encryption is exercised in
-    # ``test_metadata``).
-    registry = MetadataRegistry()
-    registry._encrypted = True
+    # The registry on the module's PostgreSQL database, its tables emptied.
+    registry = MetadataRegistry(app_pool)
 
     # Build the real UserStore + per-username window.
     user_store = UserStore(registry)
@@ -109,8 +106,6 @@ def auth_app(auth_env: None):
     app.state.login_username_window = username_window
 
     yield app
-
-    registry.close()
 
 
 @pytest.fixture

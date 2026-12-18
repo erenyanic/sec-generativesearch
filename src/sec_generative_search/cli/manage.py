@@ -45,7 +45,7 @@ from sec_generative_search.cli._json import (
     print_json,
 )
 from sec_generative_search.config.settings import get_settings
-from sec_generative_search.core.exceptions import DatabaseError
+from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
 from sec_generative_search.database import (
     ChromaDBClient,
     FilingRecord,
@@ -60,7 +60,7 @@ console = Console()
 
 manage_app = typer.Typer(
     name="manage",
-    help="Inspect and prune the local ChromaDB + SQLite filing store.",
+    help="Inspect and prune the ChromaDB + PostgreSQL filing store.",
     no_args_is_help=True,
 )
 
@@ -75,7 +75,7 @@ def _record_to_dict(record: FilingRecord) -> dict[str, Any]:
 
     Mirrors :class:`api.schemas.FilingSchema` exactly (allow-list lift)
     — the auto-increment ``id`` is dropped because it is an internal
-    SQLite detail.  Used by ``manage list --output json``.
+    database detail.  Used by ``manage list --output json``.
     """
     return {
         "ticker": record.ticker,
@@ -104,12 +104,12 @@ def _open_registry_only(*, output: OutputFormat = OutputFormat.TEXT) -> Metadata
     """
     try:
         return MetadataRegistry()
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Registry initialisation failed",
             exc.message,
             details=exc.details,
-            hint="Check DB_METADATA_DB_PATH is readable and SQLCipher is set up if encrypted.",
+            hint="Check DB_HOST, DB_PORT, DB_NAME, DB_ROLE and DB_PASSWORD_FILE.",
             output=output,
             error_code="registry_initialisation_failed",
         )
@@ -132,14 +132,15 @@ def _open_store(
     try:
         chroma = ChromaDBClient(stamp)
         registry = MetadataRegistry()
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Storage initialisation failed",
             exc.message,
             details=exc.details,
             hint=(
-                "Check DB_CHROMA_PATH / DB_METADATA_DB_PATH are accessible and "
-                "that the existing collection's embedder stamp matches EMBEDDING_*."
+                "Check DB_CHROMA_PATH is accessible, that PostgreSQL is reachable "
+                "(DB_HOST, DB_PASSWORD_FILE) and that the existing collection's "
+                "embedder stamp matches EMBEDDING_*."
             ),
             output=output,
             error_code="storage_initialisation_failed",
@@ -403,7 +404,7 @@ def remove(
     Every write flows through :class:`FilingStore` — never a direct
     :class:`ChromaDBClient` / :class:`MetadataRegistry` mutation.  The
     coordinator owns the ChromaDB-first delete order and rolls back
-    SQLite-side on a ChromaDB failure.
+    the registry on a ChromaDB failure.
 
     Examples:
 
@@ -560,8 +561,8 @@ def clear(
 ) -> None:
     """Drop every filing from both backing stores.
 
-    Delegates to :meth:`FilingStore.clear_all`, which truncates the
-    SQLite ``filings`` table (``schema_version`` is preserved) and
+    Delegates to :meth:`FilingStore.clear_all`, which deletes every
+    row of the PostgreSQL ``filings`` table (the schema is untouched) and
     re-seals the ChromaDB ``sec_filings`` collection.
 
     The CLI is operator-scope and does **not** honour

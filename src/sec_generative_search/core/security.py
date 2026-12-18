@@ -59,8 +59,9 @@ class DataTier(Enum):
         APP_GENERATED: Tier 2. Application-generated records such as
             the filings registry, task history, and audit logs.  Not
             secrets, but disclosure to other tenants is undesirable in
-            team/cloud deployments.  Encrypted at rest when SQLCipher
-            is enabled.
+            team/cloud deployments.  Stored in PostgreSQL; at rest they
+            rely on the server's disk encryption, an install
+            requirement (D6).
         USER_GENERATED: Tier 3. Anything supplied by the user —
             search/RAG queries, prompts, provider API keys, and the
             EDGAR identity.  Must be redacted at log sites, never

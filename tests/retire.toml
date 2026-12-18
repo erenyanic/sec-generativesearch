@@ -19,7 +19,7 @@
 test = "tests/cli/test_backup.py"
 decision = "D128"
 step = "1"
-work_item = "WI-1.5"
+work_item = "WI-1.4"
 
 [[retire]]
 test = "tests/config/test_settings.py::TestProviderCredentialPersistenceToggle::test_persist_true_without_sqlcipher_rejected"
@@ -31,7 +31,7 @@ work_item = "WI-1.4"
 test = "tests/database/test_backup.py"
 decision = "D128"
 step = "1"
-work_item = "WI-1.5"
+work_item = "WI-1.4"
 
 [[retire]]
 test = "tests/database/test_credentials.py::TestConstructionGuards"
@@ -49,25 +49,43 @@ work_item = "WI-1.4"
 test = "tests/database/test_metadata.py::TestConnectionPragmas"
 decision = "D126"
 step = "1"
-work_item = "WI-1.5"
+work_item = "WI-1.4"
 
 [[retire]]
 test = "tests/database/test_metadata.py::TestEncryptionKeyHandling"
 decision = "D126"
 step = "1"
-work_item = "WI-1.5"
+work_item = "WI-1.4"
 
 [[retire]]
 test = "tests/database/test_sqlite_floor.py"
 decision = "D126"
 step = "1"
-work_item = "WI-1.5"
+work_item = "WI-1.4"
 
 [[retire]]
-test = "tests/database/test_users.py::TestConstructionGuards"
+test = "tests/database/test_users.py::TestConstructionGuards::test_refuses_without_sqlcipher"
 decision = "D126"
 step = "1"
-work_item = "WI-1.5"
+work_item = "WI-1.4"
+
+[[retire]]
+test = "tests/config/test_settings_catalogue.py::TestEveryCrossCheck::test_sqlcipher_rule_sees_the_key_read_from_its_file"
+decision = "D126"
+step = "1"
+work_item = "WI-1.4"
+
+[[retire]]
+test = "tests/database/test_migrations.py"
+decision = "D054"
+step = "1"
+work_item = "WI-1.4"
+
+[[retire]]
+test = "tests/database/test_postgres.py::TestApiLifespan::test_without_a_host_there_is_no_pool"
+decision = "D126"
+step = "1"
+work_item = "WI-1.4"
 
 [[retire]]
 test = "tests/ops/test_deployment_artifacts.py::test_cloud_api_hf_cache_is_not_on_the_fuse_volume"

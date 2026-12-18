@@ -14,17 +14,21 @@ this release expects; the ``migrate`` job moves it (D54).
 
 from __future__ import annotations
 
+import atexit
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
 from psycopg import Connection
+from psycopg import Error as PsycopgError
 from psycopg.errors import InsufficientPrivilege
 from psycopg.rows import TupleRow
 from psycopg_pool import ConnectionPool, PoolTimeout
 
 from sec_generative_search.config.settings import (
     DatabaseSettings,
+    get_settings,
     resolve_secret_from_value_or_file,
 )
 from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
@@ -33,11 +37,15 @@ from sec_generative_search.database.schema import expected_version
 
 __all__ = [
     "API_POOL_SIZE",
+    "CLI_POOL_SIZE",
     "PostgresPool",
     "check_schema_version",
+    "close_process_pool",
     "connection_kwargs",
+    "database_error",
     "ingest_transaction",
     "open_pool",
+    "process_pool",
 ]
 
 logger = get_logger(__name__)
@@ -47,8 +55,22 @@ type PostgresPool = ConnectionPool[Connection[TupleRow]]
 # The API process's largest number of connections.  Initial value: the installer
 # adds up what every process may open (D74, WI-7.1).
 API_POOL_SIZE = 10
+# A ``sec-rag`` command's: it runs one thing at a time.
+CLI_POOL_SIZE = 2
 
 _OPEN_TIMEOUT_SECONDS = 10.0
+
+
+def database_error(message: str, exc: PsycopgError) -> DatabaseError:
+    """A :class:`DatabaseError` for a failed query that names its SQLSTATE and class only.
+
+    PostgreSQL's error text quotes row values (``Key (username)=(…) already
+    exists``), so it never goes into a message or a log (rule C); the server's
+    log has it.
+    """
+    return DatabaseError(
+        message, details=f"SQLSTATE {exc.sqlstate or 'none'} ({type(exc).__name__})."
+    )
 
 
 def connection_kwargs(settings: DatabaseSettings, *, application_name: str) -> dict[str, Any]:
@@ -181,6 +203,45 @@ def check_schema_version(conn: Connection[TupleRow], expected: int | None = None
             "or restore the backup taken before the upgrade."
         ),
     )
+
+
+_process_pool: PostgresPool | None = None
+_process_pool_lock = threading.Lock()
+
+
+def process_pool(
+    settings: DatabaseSettings | None = None,
+    *,
+    application_name: str = "sec-gs-cli",
+    max_size: int = CLI_POOL_SIZE,
+) -> PostgresPool:
+    """This process's one pool, opened on first use and kept until the process ends.
+
+    The API opens it in its lifespan (``sec-gs-api``); a ``sec-rag`` command
+    opens it with its first store.  Later calls return the same pool, whatever
+    they pass.  Refuses as :func:`open_pool` does; there is no SQLite fallback.
+    """
+    global _process_pool
+    with _process_pool_lock:
+        if _process_pool is None:
+            if settings is None:
+                settings = get_settings().database
+            _process_pool = open_pool(
+                settings, application_name=application_name, max_size=max_size
+            )
+        return _process_pool
+
+
+def close_process_pool() -> None:
+    """Close this process's pool, if it is open (the API's shutdown; process exit)."""
+    global _process_pool
+    with _process_pool_lock:
+        pool, _process_pool = _process_pool, None
+    if pool is not None:
+        pool.close()
+
+
+atexit.register(close_process_pool)
 
 
 @contextmanager

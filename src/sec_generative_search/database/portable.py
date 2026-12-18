@@ -19,14 +19,15 @@ Output layout (and import input layout):
 The import is **idempotent at the filing grain** — every accession is
 written through :meth:`FilingStore.store_filing` with
 ``register_if_new=True``, so duplicate accessions on the host are
-skipped without overwrite.  The atomic SQLite-first claim path is the
+skipped without overwrite.  The atomic registry-first claim path is the
 only safe shape against concurrent writers because ChromaDB's ``add()``
 silently no-ops duplicate IDs (see
 :class:`FilingStore` module docstring for the rationale).
 
-Surface-agnostic and credential-free; the CLI / admin API / web UI all
-drive the same :meth:`PortableExportService.export` and
-:meth:`PortableImportService.import_`.  This module pulls no ``rich``,
+Surface-agnostic and credential-free.  Only the CLI (``sec-rag export``
+and ``import``) drives :meth:`PortableExportService.export` and
+:meth:`PortableImportService.import_`; the filing rows are read from and
+written to PostgreSQL through the process's pool (D69, D133).  This module pulls no ``rich``,
 ``typer``, ``edgartools``, or ingestion-pipeline imports — a
 source-level ``@pytest.mark.security`` test pins that.
 """
@@ -55,6 +56,7 @@ from sec_generative_search.core.types import (
     ImportReport,
     IngestResult,
 )
+from sec_generative_search.database.metadata import MetadataRegistry
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -102,9 +104,9 @@ def _refuse_symlink_lexical_parents(path: Path, *, label: str) -> None:
 class PortableExportService:
     """Export filings as JSONL chunks plus a manifest.
 
-    Constructed with paths only; opens the registry and the raw
-    ChromaDB client lazily inside :meth:`export`.  No embedder is
-    needed — export only reads.
+    Reads the filing rows through the registry (the process's pool unless
+    one is given) and opens the raw ChromaDB client lazily inside
+    :meth:`export`.  No embedder is needed — export only reads.
 
     Example:
         >>> service = PortableExportService()
@@ -123,24 +125,22 @@ class PortableExportService:
         self,
         *,
         chroma_path: str | None = None,
-        metadata_db_path: str | None = None,
+        registry: MetadataRegistry | None = None,
     ) -> None:
-        """Construct the exporter over the configured storage paths.
+        """Construct the exporter over the configured stores.
 
         Args:
             chroma_path: ChromaDB persistence directory.  Falls
                 through to ``settings.database.chroma_path`` when
                 ``None``.
-            metadata_db_path: SQLite file path.  Falls through to
-                ``settings.database.metadata_db_path`` when ``None``.
+            registry: The filing registry.  ``None`` opens one on the
+                process's pool when :meth:`export` runs.
         """
         settings = get_settings()
         self._chroma_path = Path(
             chroma_path if chroma_path is not None else settings.database.chroma_path
         )
-        self._metadata_db_path = Path(
-            metadata_db_path if metadata_db_path is not None else settings.database.metadata_db_path
-        )
+        self._registry = registry
 
     def export(
         self,
@@ -181,11 +181,6 @@ class PortableExportService:
             DatabaseError: Source storage missing or unreadable, output
                 path refused, or the ChromaDB scan failed.
         """
-        # Local imports to keep the module's import graph small at
-        # process start — these collaborators pull SQLite and Chroma
-        # respectively, neither of which the type hints alone need.
-        from sec_generative_search.database.metadata import MetadataRegistry
-
         started_at = time.monotonic()
         output_dir = Path(output_dir)
 
@@ -208,11 +203,6 @@ class PortableExportService:
                 f"ChromaDB path not found at '{self._chroma_path}'. "
                 "Cannot export from an empty deployment.",
             )
-        if not self._metadata_db_path.exists():
-            raise DatabaseError(
-                f"Metadata SQLite file not found at '{self._metadata_db_path}'. "
-                "Cannot export from an empty deployment.",
-            )
 
         source_stamp = self._read_embedder_stamp()
 
@@ -222,16 +212,13 @@ class PortableExportService:
         # for the JSONL.  ChromaDB filtering by accession is cheaper
         # than per-chunk Python filtering and matches the existing
         # delete-batch pattern in :class:`ChromaDBClient`.
-        registry = MetadataRegistry(db_path=str(self._metadata_db_path))
-        try:
-            filings_by_accession = self._resolve_filings(
-                registry=registry,
-                tickers=tickers,
-                form_types=form_types,
-                accessions=accessions,
-            )
-        finally:
-            registry.close()
+        registry = self._registry if self._registry is not None else MetadataRegistry()
+        filings_by_accession = self._resolve_filings(
+            registry=registry,
+            tickers=tickers,
+            form_types=form_types,
+            accessions=accessions,
+        )
 
         if progress_callback is not None:
             progress_callback(
@@ -369,10 +356,9 @@ class PortableExportService:
 
         Pages through ChromaDB with a ``where={"accession_number":
         {"$in": [...]}}`` filter so the wire request stays bounded.
-        ChromaDB's ``$in`` is itself bounded by SQLite's 999-parameter
-        cap on the underlying filter — we mirror the registry's
-        chunking behaviour by splitting large accession sets into
-        sub-batches.
+        ChromaDB's ``$in`` is itself bounded by the 999-parameter cap of
+        the SQLite store inside ChromaDB — we split large accession sets
+        into sub-batches.
         """
         if not filings_by_accession:
             chunks_path.write_bytes(b"")
@@ -392,9 +378,8 @@ class PortableExportService:
 
         accessions = list(filings_by_accession.keys())
         chunk_count = 0
-        # 999 mirrors the SQLite parameter cap that the registry uses;
-        # ChromaDB's ``$in`` operator goes through the same SQLite
-        # backend in the persistent driver, so the same bound applies.
+        # 999: ChromaDB's ``$in`` operator goes through the SQLite store
+        # inside ChromaDB's persistent driver, whose parameter cap it is.
         sub_batch = 999
 
         try:
@@ -632,7 +617,7 @@ class PortableImportService:
                     details=str(exc),
                 ) from exc
 
-            # ``register_if_new=True`` is the atomic SQLite-first
+            # ``register_if_new=True`` is the atomic registry-first
             # path — the loser of a same-accession race gets ``False``
             # back without any ChromaDB write.  See
             # :class:`FilingStore` for the full rationale.

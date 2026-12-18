@@ -116,8 +116,8 @@ def http_error(
 def database_error() -> HTTPException:
     """The one ``500 database_error`` envelope for a storage failure.
 
-    Fixed text: never echo ``DatabaseError.details`` (SQLite / ChromaDB
-    driver strings carry file paths and SQL fragments) — the caller logs
+    Fixed text: never echo ``DatabaseError.details`` (PostgreSQL / ChromaDB
+    driver strings carry file paths, SQL fragments and row values) — the caller logs
     it.  Shared by every route so the wording cannot drift (F33).
     """
     return http_error(

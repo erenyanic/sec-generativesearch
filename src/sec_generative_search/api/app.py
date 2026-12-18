@@ -17,6 +17,10 @@ Notes for the lifespan:
     *administrative* default-env-var resolver. A startup failure here
     is the right behaviour: a deployment that cannot embed will not
     serve correct retrievals; refuse early.
+    - The API refuses to start without PostgreSQL (``DB_HOST``) at this
+      release's schema version, or without the column master key
+      (``DB_COLUMN_MASTER_KEY_FILE``); there is no SQLite and no plaintext
+      fallback.
     - ``EncryptedCredentialStore`` is optional and gated by
       ``DB_PERSIST_PROVIDER_CREDENTIALS``.  When disabled, the resolver
       chain falls through to the session store and the admin-env
@@ -66,8 +70,13 @@ from sec_generative_search.core.exceptions import ConfigurationError
 from sec_generative_search.core.logging import get_logger
 from sec_generative_search.core.types import EmbedderStamp
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
+from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.credentials import EncryptedCredentialStore
-from sec_generative_search.database.postgres import API_POOL_SIZE, PostgresPool, open_pool
+from sec_generative_search.database.postgres import (
+    API_POOL_SIZE,
+    close_process_pool,
+    process_pool,
+)
 from sec_generative_search.database.users import UserStore
 from sec_generative_search.pipeline.fetch import FilingFetcher
 from sec_generative_search.pipeline.orchestrator import PipelineOrchestrator
@@ -135,15 +144,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
        warmed (``EMBEDDING_WARM_ON_BOOT``), failing the boot on error.
     2. ``EmbedderStamp`` from the registry — the storage seal.
     3. ``ChromaDBClient`` — opens (or creates) the sealed collection.
-    3b. The PostgreSQL pool, when ``DB_HOST`` is set: refuses to start when
-       the server is unreachable or the role is not the app role.  No store
-       uses it before WI-1.4.
-    4. ``MetadataRegistry`` — opens SQLite/SQLCipher and applies
-       migrations including v2 (``provider_credentials``).
-    5. ``FilingStore`` — coordinator over the two stores above.
+    3b. The process's PostgreSQL pool: refuses to start without ``DB_HOST``,
+       when the server is unreachable, when the role is not the app role,
+       or when the schema is not at this release's version.
+    3c. The column-encryption key ring: refuses to start without the column
+       master key file, or when it cannot open the stored data keys.
+    4. ``MetadataRegistry`` — on the pool.
+    5. ``FilingStore`` — coordinator over ChromaDB and the registry.
     6. ``RetrievalService`` — pre-built single-query primitive.
     7. ``InMemorySessionCredentialStore`` — in-memory session store.
     8. ``EncryptedCredentialStore`` — optional, gated by settings.
+    9. ``UserStore`` — the user tier, on the pool.
     """
     settings = get_settings()
     logger.info("SEC-GenerativeSearch API starting up (v%s)", __version__)
@@ -170,15 +181,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 3-5. Storage chain.
     chroma = ChromaDBClient(stamp)
-    postgres: PostgresPool | None = None
-    if settings.database.host:
-        postgres = await asyncio.to_thread(
-            open_pool,
-            settings.database,
-            application_name="sec-gs-api",
-            max_size=API_POOL_SIZE,
-        )
-    registry = MetadataRegistry()
+    postgres = await asyncio.to_thread(
+        process_pool,
+        settings.database,
+        application_name="sec-gs-api",
+        max_size=API_POOL_SIZE,
+    )
+    try:
+        key_ring = await asyncio.to_thread(process_key_ring, postgres, settings.database)
+    except BaseException:
+        close_process_pool()
+        raise
+    registry = MetadataRegistry(postgres)
     filing_store = FilingStore(chroma, registry)
 
     # 6. Retrieval — pre-built; provider-neutral by design.
@@ -199,13 +213,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         ttl_seconds=settings.api.session_ttl_seconds,
     )
 
-    # 8. Optional encrypted store.  Settings validation already rejected
-    # ``persist=true`` without SQLCipher at load time; we still defend
-    # at this seam by letting the store's own constructor refuse loudly.
+    # 8. Optional stored-credential store, column-encrypted under the key
+    # ring opened above.
     encrypted_store: EncryptedCredentialStore | None = None
     if settings.database.persist_provider_credentials:
         try:
-            encrypted_store = EncryptedCredentialStore(registry)
+            encrypted_store = EncryptedCredentialStore(registry, key_ring=key_ring)
         except Exception:  # pragma: no cover - defensive log
             logger.exception(
                 "Encrypted credential store failed to initialise — "
@@ -213,21 +226,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             encrypted_store = None
 
-    # UserStore is gated on SQLCipher (the table holds ``auth_hash`` +
-    # the ciphertext vault; plaintext is unacceptable) and on the
+    # 9. UserStore.  The API has already refused to start without the
+    # column master key; the store itself refuses on the
     # pepper-required-when-non-empty contract. When construction refuses
-    # (for example, users are enrolled but the pepper is unset), startup
-    # logs the error and the API keeps running with the user tier off:
-    # every user-tier route then answers 503 ``user_tier_disabled``.
+    # (users are enrolled but the pepper is unset), startup logs the
+    # error and the API keeps running with the user tier off: every
+    # user-tier route then answers 503 ``user_tier_disabled``.
     user_store: UserStore | None = None
-    if registry.encrypted:
-        try:
-            user_store = UserStore(registry)
-        except Exception:  # pragma: no cover — defensive log
-            logger.exception(
-                "UserStore failed to initialise — user-tier auth surface will not be available."
-            )
-            user_store = None
+    try:
+        user_store = UserStore(registry)
+    except Exception:
+        logger.exception(
+            "UserStore failed to initialise — user-tier auth surface will not be available."
+        )
+        user_store = None
 
     # Per-username login rate limiter. Sibling to the ``validate``
     # per-session window in :class:`RateLimitMiddleware` — built here
@@ -308,12 +320,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # daemon worker threads will reach their own teardown when the
         # interpreter exits — that is the documented behaviour.
         task_manager.shutdown()
-        # ``MetadataRegistry`` owns the SQLite/SQLCipher connection that
-        # the encrypted store also uses — close it here, never inside
-        # the encrypted store, so we don't double-close from two sites.
-        registry.close()
-        if postgres is not None:
-            postgres.close()
+        # Every store shares the process's pool; it closes once, here.
+        close_process_pool()
 
 
 # ---------------------------------------------------------------------------

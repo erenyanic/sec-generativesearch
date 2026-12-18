@@ -31,6 +31,7 @@ STRICT_MODULES = {
     "sec_generative_search.core.envelope",
     "sec_generative_search.config.settings",
     "sec_generative_search.config.settings_catalogue",
+    "sec_generative_search.database.column_keys",
     "sec_generative_search.database.credentials",
     "sec_generative_search.database.migrate",
     "sec_generative_search.database.postgres",

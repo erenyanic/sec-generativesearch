@@ -30,7 +30,9 @@ from sec_generative_search.core.user_auth import (
     verify_enrolment_token,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
+from tests.conftest import PostgresDatabase
 
 _PEPPER = "pepper-not-a-secret"
 _API_KEY = "test-api-key-not-a-secret"  # pragma: allowlist secret
@@ -54,21 +56,18 @@ def admin_env(
     monkeypatch.setenv("API_KEY", _API_KEY)
     monkeypatch.setenv("API_ADMIN_KEY", _ADMIN_KEY)
     monkeypatch.setenv("API_AUTH_PEPPER", _PEPPER)
-    monkeypatch.setenv("DB_ENCRYPTION_KEY", "test-encryption-key-not-a-secret")
     monkeypatch.setenv("DB_CHROMA_PATH", "./chroma")
-    monkeypatch.setenv("DB_METADATA_DB_PATH", "./meta.sqlite")
     reload_settings()
     yield
     reload_settings()
 
 
 @pytest.fixture
-def admin_app(admin_env: None):
+def admin_app(admin_env: None, app_pool: PostgresPool, empty_tables: PostgresDatabase):
     from sec_generative_search.api.app import create_app
 
     app = create_app()
-    registry = MetadataRegistry()
-    registry._encrypted = True
+    registry = MetadataRegistry(app_pool)
     user_store = UserStore(registry)
     app.state.registry = registry
     app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=3600)
@@ -77,7 +76,6 @@ def admin_app(admin_env: None):
     app.state.user_store = user_store
     app.state.login_username_window = None
     yield app
-    registry.close()
 
 
 @pytest.fixture

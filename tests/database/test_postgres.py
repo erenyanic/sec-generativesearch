@@ -12,6 +12,7 @@ import asyncio
 import importlib
 import inspect
 import logging
+import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,9 +23,13 @@ from fastapi import FastAPI
 from psycopg import errors, sql
 
 from sec_generative_search.config.settings import DatabaseSettings, reload_settings
-from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
+from sec_generative_search.core.exceptions import (
+    ColumnEncryptionError,
+    ConfigurationError,
+    DatabaseError,
+)
 from sec_generative_search.database import postgres
-from tests.database.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D69")]
 
@@ -415,13 +420,37 @@ class TestConnectionsComeFromThePool:
         assert [c.split(":")[0] for c in connects] == ["database/migrate.py"], connects
 
 
+def _point_at(env: pytest.MonkeyPatch, database: PostgresDatabase, master_key: Path | None) -> None:
+    env.setenv("DB_HOST", database.host)
+    env.setenv("DB_PORT", str(database.port))
+    env.setenv("DB_NAME", database.name)
+    env.setenv("DB_ROLE", database.app)
+    env.setenv("DB_PASSWORD_FILE", str(database.password_file))
+    if master_key is not None:
+        env.setenv("DB_COLUMN_MASTER_KEY_FILE", str(master_key))
+
+
+@pytest.fixture
+def master_key_file(tmp_path: Path) -> Path:
+    """A column master key file as deploy/create-secrets.sh writes one."""
+    path = tmp_path / "db_column_master_key"
+    path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.decision("D55")
 class TestApiLifespan:
-    """The API opens the pool at start and closes it at shutdown."""
+    """The API opens the pool and the column key ring at start, refuses to start
+    without either, and closes the pool at shutdown."""
 
     @staticmethod
     def _run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[object, object]:
         app_module = importlib.import_module("sec_generative_search.api.app")
-        monkeypatch.chdir(tmp_path)  # the SQLite and ChromaDB files stay in tmp_path
+        monkeypatch.chdir(tmp_path)  # DB_CHROMA_PATH must lie inside the working directory
+        # Absolute: ChromaDB shares one open store per path string in a process, so the
+        # default relative path would hand this boot an earlier test's store, whose files
+        # SQLite can no longer open from here ("unable to open database file").
+        monkeypatch.setenv("DB_CHROMA_PATH", str(tmp_path / "chroma"))
         monkeypatch.setattr(app_module, "build_embedder", lambda _settings: object())
         reload_settings()
 
@@ -429,29 +458,30 @@ class TestApiLifespan:
             app = FastAPI()
             async with app_module.lifespan(app):
                 pool = app.state.postgres
-                user = None
-                if pool is not None:
-                    with pool.connection() as conn:
-                        user = conn.execute("SELECT current_user").fetchone()[0]
+                with pool.connection() as conn:
+                    user = conn.execute("SELECT current_user").fetchone()[0]
             return pool, user
 
-        return asyncio.run(boot())
+        try:
+            return asyncio.run(boot())
+        finally:
+            files = list(tmp_path.rglob("chroma.sqlite3"))
+            assert len(files) == 1, "this boot opened another test's ChromaDB"
 
-    @pytest.mark.usefixtures("migrated_database")
+    @pytest.mark.usefixtures("empty_tables")
     def test_it_connects_as_the_app_role(
         self,
-        postgres_database: PostgresDatabase,
+        migrated_database: PostgresDatabase,
         clean_env: pytest.MonkeyPatch,
         tmp_path: Path,
+        master_key_file: Path,
     ) -> None:
-        clean_env.setenv("DB_HOST", postgres_database.host)
-        clean_env.setenv("DB_PORT", str(postgres_database.port))
-        clean_env.setenv("DB_NAME", postgres_database.name)
-        clean_env.setenv("DB_ROLE", postgres_database.app)
-        clean_env.setenv("DB_PASSWORD_FILE", str(postgres_database.password_file))
+        _point_at(clean_env, migrated_database, master_key_file)
         pool, user = self._run(clean_env, tmp_path)
-        assert user == postgres_database.app
+        assert user == migrated_database.app
         assert pool.closed
+        with migrated_database.connect(migrated_database.owner) as conn:
+            assert conn.execute("SELECT version FROM column_data_keys").fetchall() == [(1,)]
 
     @pytest.mark.decision("D54")
     def test_an_unmigrated_database_refuses_start(
@@ -459,16 +489,47 @@ class TestApiLifespan:
         fresh_database: PostgresDatabase,
         clean_env: pytest.MonkeyPatch,
         tmp_path: Path,
+        master_key_file: Path,
     ) -> None:
-        clean_env.setenv("DB_HOST", fresh_database.host)
-        clean_env.setenv("DB_PORT", str(fresh_database.port))
-        clean_env.setenv("DB_NAME", fresh_database.name)
-        clean_env.setenv("DB_ROLE", fresh_database.app)
-        clean_env.setenv("DB_PASSWORD_FILE", str(fresh_database.password_file))
+        _point_at(clean_env, fresh_database, master_key_file)
         with pytest.raises(DatabaseError, match="at version none; this release expects"):
             self._run(clean_env, tmp_path)
 
-    def test_without_a_host_there_is_no_pool(
+    @pytest.mark.decision("D126")
+    def test_without_a_host_the_api_refuses_to_start(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        assert self._run(clean_env, tmp_path) == (None, None)
+        """PostgreSQL is required from WI-1.4: there is no SQLite to fall back to."""
+        with pytest.raises(ConfigurationError, match="set DB_HOST"):
+            self._run(clean_env, tmp_path)
+
+    @pytest.mark.decision("D006", "D061", "D126")
+    @pytest.mark.usefixtures("empty_tables")
+    def test_without_the_column_master_key_the_api_refuses_to_start(
+        self,
+        migrated_database: PostgresDatabase,
+        clean_env: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        _point_at(clean_env, migrated_database, None)
+        with pytest.raises(ConfigurationError, match="DB_COLUMN_MASTER_KEY_FILE"):
+            self._run(clean_env, tmp_path)
+        assert postgres._process_pool is None, "the pool closed with the refusal"
+        with migrated_database.connect(migrated_database.owner) as conn:
+            assert conn.execute("SELECT count(*) FROM column_data_keys").fetchone() == (0,)
+
+    @pytest.mark.decision("D006", "D061", "D126")
+    @pytest.mark.usefixtures("empty_tables")
+    def test_another_master_key_refuses_to_start(
+        self,
+        migrated_database: PostgresDatabase,
+        clean_env: pytest.MonkeyPatch,
+        tmp_path: Path,
+        master_key_file: Path,
+    ) -> None:
+        """A master key file swapped after the first start cannot open the data key."""
+        _point_at(clean_env, migrated_database, master_key_file)
+        self._run(clean_env, tmp_path)
+        master_key_file.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
+        with pytest.raises(ColumnEncryptionError, match="data key"):
+            self._run(clean_env, tmp_path)

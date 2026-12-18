@@ -16,7 +16,7 @@ Wire contract:
 - Admin tier (``admin_route_dependencies``) — both ``X-API-Key`` and
   ``X-Admin-Key`` must validate.
 - Routes refuse with a ``503 user_tier_disabled`` envelope when
-  ``app.state.user_store`` is ``None`` (no SQLCipher / no pepper).
+  ``app.state.user_store`` is ``None`` (users enrolled, no pepper).
 - The enrolment-token response carries the token and an opaque
   ``enrol_url`` only; the route does NOT inject the deployment
   hostname (it cannot know it reliably behind a reverse proxy) — the

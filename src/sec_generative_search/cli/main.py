@@ -15,7 +15,6 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from sec_generative_search.cli.backup import backup, restore
 from sec_generative_search.cli.evaluate import evaluate_app
 from sec_generative_search.cli.evict import evict
 from sec_generative_search.cli.ingest import ingest_app
@@ -126,8 +125,6 @@ def _root(
 # but the CLI surface keeps the natural name.
 app.command(name="reindex")(reindex)
 app.command(name="evict")(evict)
-app.command(name="backup")(backup)
-app.command(name="restore")(restore)
 app.command(name="export")(export)
 app.command(name="import")(import_)
 app.command(name="migrate")(migrate)

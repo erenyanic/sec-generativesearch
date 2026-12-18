@@ -131,7 +131,7 @@ logger = get_logger(__name__)
 
 # In-memory TTL for terminal tasks. Rows are persisted to ``task_history``
 # at the terminal-state transition; the in-memory entry is kept around
-# for a day so a polling client can still see the result without a SQLite
+# for a day so a polling client can still see the result without a database
 # round-trip. Lazy eviction only — no background thread.
 _TASK_TTL_SECONDS = 86_400  # 24 hours
 
@@ -278,7 +278,7 @@ class FilingResult:
     The two serialisation helpers project onto different consumers:
     :meth:`to_dict` is the wire shape used by the WebSocket
     ``filing_done`` event (and, later, the ``GET /api/ingest/tasks/{id}``
-    response); :meth:`to_history_dict` is the SQLite ``task_history``
+    response); :meth:`to_history_dict` is the ``task_history``
     shape, which keeps the explicit field names for forward compatibility.
     """
 
@@ -1078,7 +1078,7 @@ class TaskManager:
 
             try:
                 # ``register_if_new=True`` is the atomic check-and-claim
-                # path: SQLite-first, then ChromaDB. A losing caller
+                # path: registry-first, then ChromaDB. A losing caller
                 # sees ``False`` and we treat it as a late duplicate —
                 # exactly the race window the carry-over path falls
                 # into when two workers run concurrently. See
@@ -1128,7 +1128,7 @@ class TaskManager:
                 )
                 continue
             except Exception as exc:
-                # Defence-in-depth: ChromaDB / SQLite normally surface
+                # Defence-in-depth: ChromaDB / PostgreSQL normally surface
                 # backend issues as :class:`DatabaseError`, but a
                 # corrupted index or transient driver glitch can leak a
                 # bare exception. One store failure must not collapse
@@ -1529,7 +1529,7 @@ class TaskManager:
     # ------------------------------------------------------------------
 
     def _mark_terminal(self, info: TaskInfo, state: TaskState) -> None:
-        """Flip a task to a terminal state and persist it to SQLite.
+        """Flip a task to a terminal state and persist it to ``task_history``.
 
         Persisting here (rather than via a recurring sweeper as the
         legacy did) means the ``task_history`` row exists the moment

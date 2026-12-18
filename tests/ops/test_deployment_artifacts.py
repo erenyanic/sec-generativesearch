@@ -1405,7 +1405,7 @@ def test_compose_api_uses_secret_file_indirection(compose: dict[str, Any]) -> No
     # The encryption key + auth pepper must arrive via a mounted file, not a
     # literal env value — so they live in /run/secrets, never in the image or
     # the process env table as cleartext.
-    for knob in ("DB_ENCRYPTION_KEY_FILE", "API_AUTH_PEPPER_FILE"):
+    for knob in ("DB_ENCRYPTION_KEY_FILE", "DB_COLUMN_MASTER_KEY_FILE", "API_AUTH_PEPPER_FILE"):
         value = env.get(knob, "")
         assert value.startswith("/run/secrets/"), (
             f"api {knob} must point at a mounted Docker-secret under /run/secrets/; got {value!r}"
@@ -1413,15 +1413,20 @@ def test_compose_api_uses_secret_file_indirection(compose: dict[str, Any]) -> No
     # And those files must be wired as Docker secrets (read-only /run/secrets
     # mount that fails loudly when the source file is absent).
     secret_refs = {s if isinstance(s, str) else s.get("source") for s in (api.get("secrets") or [])}
-    assert {"db_encryption_key", "api_auth_pepper"} <= secret_refs, (
-        f"api must mount db_encryption_key + api_auth_pepper as Docker secrets; got {secret_refs}"
+    assert {"db_encryption_key", "db_column_master_key", "api_auth_pepper"} <= secret_refs, (
+        f"api must mount its key files as Docker secrets; got {secret_refs}"
     )
 
 
 @pytest.mark.security
 def test_compose_top_level_secrets_are_file_sourced(compose: dict[str, Any]) -> None:
     secrets = compose.get("secrets", {})
-    assert {"db_encryption_key", "api_auth_pepper", *_POSTGRES_SECRETS} == set(secrets)
+    assert {
+        "db_encryption_key",
+        "db_column_master_key",
+        "api_auth_pepper",
+        *_POSTGRES_SECRETS,
+    } == set(secrets)
     for name in secrets:
         spec = secrets.get(name, {})
         assert "file" in spec, f"secret {name} must be file-sourced (operator-supplied), not inline"
@@ -1527,6 +1532,28 @@ def test_compose_api_is_the_app_role_and_holds_no_other_password(
         "db-roles": {"condition": "service_completed_successfully"}
     }
     assert services["db-roles"]["depends_on"] == {"postgres": {"condition": "service_healthy"}}
+
+
+@pytest.mark.security
+@pytest.mark.decision("D006", "D061", "D005")
+def test_compose_column_master_key_reaches_the_api_only(compose: dict[str, Any]) -> None:
+    """The column master key (WI-1.4) is a Docker secret mounted into the api alone:
+    never the migrate job, which changes the schema and never needs a stored value,
+    nor PostgreSQL, whose data it protects."""
+    services = _services(compose)
+    holders = {
+        name
+        for name, service in services.items()
+        if "db_column_master_key"
+        in {s if isinstance(s, str) else s.get("source") for s in (service.get("secrets") or [])}
+    }
+    assert holders == {"api"}
+    assert services["api"]["environment"]["DB_COLUMN_MASTER_KEY_FILE"] == (
+        "/run/secrets/db_column_master_key"
+    )
+    for name, service in services.items():
+        if name != "api":
+            assert "DB_COLUMN_MASTER_KEY_FILE" not in (service.get("environment") or {}), name
 
 
 @pytest.mark.security
@@ -3107,13 +3134,20 @@ def test_ci_runs_a_postgres_service_on_18_and_19(ci_workflow: str) -> None:
 
 
 @pytest.mark.security
-@pytest.mark.decision("D055", "D069")
+@pytest.mark.decision("D055", "D069", "D126")
 def test_ci_runs_the_database_tests_on_every_postgres_major(ci_workflow: str) -> None:
     jobs = yaml.safe_load(ci_workflow)["jobs"]
-    tests = _step(jobs["postgres"], "Run the database tests")
-    assert tests["run"] == "pytest -n auto tests/database"
+    tests = _step(jobs["postgres"], "Run the test suite on PostgreSQL")
+    # The whole default suite (WI-1.4): the tests that need the server live outside
+    # tests/database too (the user tier, the integration tests).
+    assert tests["run"] == "pytest -n auto"
     # With the flag a missing server fails instead of skipping; no other job sets it.
-    assert tests["env"] == {"SEC_GS_TEST_POSTGRES": "1"}
+    assert tests["env"]["SEC_GS_TEST_POSTGRES"] == "1"
+    assert set(tests["env"]) == {"SEC_GS_TEST_POSTGRES", "TIKTOKEN_CACHE_DIR"}
+    assert "if" not in tests and "continue-on-error" not in tests
+    # The suite runs the test-list check on this repository, which refuses a shallow clone.
+    (checkout,) = [s for s in jobs["postgres"]["steps"] if "actions/checkout@" in s.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 0
     asking = [name for name, job in jobs.items() if "SEC_GS_TEST_POSTGRES" in str(job)]
     assert asking == ["postgres"]
 

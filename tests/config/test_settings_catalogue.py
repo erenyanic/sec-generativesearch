@@ -24,11 +24,9 @@ pytestmark = pytest.mark.decision("D108")
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "sec_generative_search"
 
-# Values that make every in-bounds case load: the team and cloud profiles
-# persist credentials (so they need a SQLCipher key), and a demo-reset token
-# needs demo mode.  Neither is bounded, so neither hides a bound refusal.
+# Values that make every in-bounds case load: a demo-reset token needs demo
+# mode.  It is not bounded, so it hides no bound refusal.
 _BASELINE_ENV = {
-    "DB_ENCRYPTION_KEY": "catalogue-test-db-key",  # pragma: allowlist secret
     "API_DEMO_MODE": "true",
 }
 
@@ -236,7 +234,6 @@ class TestEveryBound:
 
 _LOOPBACK_DECOY_HOST = "198.51.100.23"
 _DEMO_TOKEN = "demo-reset-token-for-the-catalogue-0123456789"  # pragma: allowlist secret
-_DB_KEY = "Wm3Qz8Hn5Kt2Xv7Rb4Lp9Gs6Jd1Fc0Ya"  # pragma: allowlist secret
 
 # rule_id → (env that breaks the rule, extra env that satisfies it, values
 # that must never appear in the refusal).
@@ -249,11 +246,6 @@ _CROSS_CHECK_CASES: dict[str, tuple[dict[str, str], dict[str, str], tuple[str, .
         },
         {"EMBEDDING_PROVIDER": "local"},
         ("openai", "text-embedding-3-small", "77"),
-    ),
-    "persisted-credentials-need-sqlcipher": (
-        {"DB_PERSIST_PROVIDER_CREDENTIALS": "true"},
-        {"DB_ENCRYPTION_KEY": _DB_KEY},
-        (),
     ),
     "postgres-host-needs-password-file": (
         {"DB_HOST": "postgres-host-for-the-catalogue"},
@@ -304,19 +296,6 @@ class TestEveryCrossCheck:
             clean_env.setenv(name, value)
         _section_model(check.section)()
         Settings()
-
-    def test_sqlcipher_rule_sees_the_key_read_from_its_file(
-        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        """The catalogue validator runs after ``_resolve_encryption_key``, so
-        the file form satisfies the rule (LR150's order), through the
-        section model and the root load (SV-F11)."""
-        key_file = tmp_path / "db.key"
-        key_file.write_text(_DB_KEY + "\n")
-        clean_env.setenv("DB_PERSIST_PROVIDER_CREDENTIALS", "true")
-        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", str(key_file))
-        assert _section_model("database")().persist_provider_credentials is True
-        assert Settings().database.persist_provider_credentials is True
 
     def test_demo_rule_applies_to_the_token_read_from_its_file(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path

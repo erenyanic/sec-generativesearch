@@ -1184,8 +1184,8 @@ export interface components {
          * DeleteByIdsRequest
          * @description Body for ``POST /api/filings/delete-by-ids``.
          *
-         *     Bounded list length (1..500) keeps a single request from monopolising
-         *     the SQLite write lock or generating a many-MB ChromaDB ``$in``
+         *     Bounded list length (1..500) keeps a single request from holding the
+         *     database for long or generating a many-MB ChromaDB ``$in``
          *     clause.  Each accession is pinned to the SEC shape at schema time so
          *     the registry never sees a malformed identifier.
          */
@@ -1332,7 +1332,7 @@ export interface components {
          * @description Single filing row as exposed to the API.
          *
          *     Strictly mirrors :class:`FilingRecord` minus the auto-increment
-         *     ``id`` — the integer PK is an internal SQLite detail that does not
+         *     ``id`` — the integer PK is an internal database detail that does not
          *     belong on the wire.
          */
         FilingSchema: {

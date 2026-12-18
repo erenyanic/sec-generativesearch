@@ -282,15 +282,13 @@ _DEPLOYMENT_PROFILE_PERSIST_CREDENTIALS: dict[str, bool] = {
 """Profile → default for ``persist_provider_credentials``.
 
 Local profile defaults to *off* — single-user dev rarely benefits from
-the encrypted credential table and most local installs do not configure
-SQLCipher.  Team / cloud default to *on* because the table is the
-ergonomic seam that lets returning users avoid re-entering keys; both
-profiles already require SQLCipher for the rest of the metadata
-registry, so the requirement adds no new operational burden.
+the stored credential table.  Team / cloud default to *on* because the
+table is the ergonomic seam that lets returning users avoid re-entering
+keys.
 
-Persistence enabled without SQLCipher is rejected at settings load (see
-``DatabaseSettings._validate_credential_persistence``) — the contract is
-that a stored provider key is *always* encrypted at rest.
+A stored provider key is always column-encrypted under the column master
+key (``DB_COLUMN_MASTER_KEY_FILE``), which every process that opens the
+database requires (D6, D61).
 """
 
 
@@ -317,6 +315,9 @@ class DatabaseSettings(BaseSettings):
     name: str = cat.DB_NAME.default
     role: str = cat.DB_ROLE.default
     password_file: str | None = cat.DB_PASSWORD_FILE.default
+    # The column master key's file, read by ``database.column_keys``.  It locks the
+    # data keys that encrypt column values (the stored provider keys).
+    column_master_key_file: str | None = cat.DB_COLUMN_MASTER_KEY_FILE.default
 
     max_filings: int = cat.DB_MAX_FILINGS.default
 
@@ -344,13 +345,10 @@ class DatabaseSettings(BaseSettings):
     # Provider-credential persistence.
     #
     # When ``True``, ``EncryptedCredentialStore`` may persist user-supplied
-    # provider API keys into the SQLCipher-encrypted ``provider_credentials``
-    # table.  When ``False``, the encrypted store refuses to construct and
-    # the resolver chain falls back to in-memory + admin-env only.  The
-    # default is profile-driven (local=False, team/cloud=True).  Persistence
-    # without SQLCipher is rejected at load by the catalogue's
-    # ``persisted-credentials-need-sqlcipher`` cross-check — a stored
-    # provider key must always be encrypted at rest.
+    # provider API keys into the ``provider_credentials`` table, each value
+    # column-encrypted.  When ``False``, the encrypted store refuses to
+    # construct and the resolver chain falls back to in-memory + admin-env
+    # only.  The default is profile-driven (local=False, team/cloud=True).
     persist_provider_credentials: bool | None = cat.DB_PERSIST_PROVIDER_CREDENTIALS.default
 
     model_config = SettingsConfigDict(
@@ -455,13 +453,7 @@ class DatabaseSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_from_catalogue(self) -> "DatabaseSettings":
-        """Bounds and cross-checks from the settings catalogue; the last validator.
-
-        Last, so the ``persisted-credentials-need-sqlcipher`` cross-check
-        sees the key that :meth:`_resolve_encryption_key` read from
-        ``DB_ENCRYPTION_KEY_FILE``: an operator who uses the file form is
-        not falsely refused.
-        """
+        """Bounds and cross-checks from the settings catalogue; the last validator."""
         validate_section("database", self)
         return self
 

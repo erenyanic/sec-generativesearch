@@ -1,34 +1,28 @@
-"""Tests for :class:`sec_generative_search.database.MetadataRegistry`.
+"""Tests for :class:`sec_generative_search.database.MetadataRegistry` on PostgreSQL.
 
 Covers the full CRUD surface, SQL-level aggregate statistics, FIFO
 eviction helpers, filing-limit enforcement, task-history persistence
 with the redaction controls required for team/cloud deployments, the
-concurrency guarantees of ``register_filing_if_new``, and the
-SQLCipher-key handling path.
+concurrency guarantees of ``register_filing_if_new``, and which writes
+commit asynchronously (WI-1.4).
 
-The tests drive a real SQLite database under ``tmp_path`` —
-``MetadataRegistry`` is thin enough over the driver that mocking would
-hide the very contracts (parameter binding, WAL pragma, integrity
-errors) we care about.
+The tests drive a real PostgreSQL database (the ``app_pool`` fixture, as
+the app role) and skip without one — ``MetadataRegistry`` is thin enough
+over the driver that mocking would hide the very contracts (parameter
+binding, unique constraints, commit settings) we care about.
 """
 
 from __future__ import annotations
 
 import io
 import logging
-import sqlite3
 import threading
-import time
-import types
-from datetime import date
-from pathlib import Path
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
 
-from sec_generative_search.config.settings import ApiSettings, DatabaseSettings
 from sec_generative_search.core.exceptions import (
-    AuthError,
     DatabaseError,
     FilingLimitExceededError,
 )
@@ -42,18 +36,22 @@ from sec_generative_search.database import (
     TickerStatistics,
 )
 from sec_generative_search.database.credentials import EncryptedCredentialStore
-from sec_generative_search.database.metadata import _BUSY_TIMEOUT_MS, _scrub_error_message
+from sec_generative_search.database.metadata import _scrub_error_message
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
+from tests.conftest import PostgresDatabase
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
 
+pytestmark = pytest.mark.decision("D054", "D064", "D126")
+
 
 @pytest.fixture
-def registry(tmp_db_path: str) -> MetadataRegistry:
-    """Registry backed by the per-test SQLite file."""
-    return MetadataRegistry(db_path=tmp_db_path)
+def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> MetadataRegistry:
+    """Registry on the module's migrated database, its tables emptied for the test."""
+    return MetadataRegistry(app_pool)
 
 
 @pytest.fixture
@@ -347,18 +345,16 @@ def _backdate_ingested_at(
 ) -> None:
     """Rewrite a filing's ``ingested_at`` so it appears ``days_ago`` old.
 
-    The registry stamps ``ingested_at`` with ``datetime.now(UTC)`` at
-    insertion, so the only way to test retention thresholds without
-    sleeping is to backdate the column in-place.  Goes through the
-    same persistent connection the registry holds so the writes are
-    visible to subsequent registry calls.
+    The server stamps ``ingested_at`` with ``now()`` at insertion, so
+    the only way to test retention thresholds without sleeping is to
+    backdate the column in-place, through the registry's own pool.
     """
-    sql = (
-        "UPDATE filings SET ingested_at = datetime('now', '-' || ? || ' days') "
-        "WHERE accession_number = ?"
-    )
-    with registry._lock, registry._conn:
-        registry._conn.execute(sql, (days_ago, accession_number))
+    with registry.pool.connection() as conn:
+        conn.execute(
+            "UPDATE filings SET ingested_at = now() - make_interval(days => %s) "
+            "WHERE accession_number = %s",
+            (days_ago, accession_number),
+        )
 
 
 class TestListExpiredFilings:
@@ -561,8 +557,7 @@ class TestCheckFilingLimit:
 
     def test_at_limit_raises(
         self,
-        tmp_db_path: str,
-        monkeypatch: pytest.MonkeyPatch,
+        registry: MetadataRegistry,
     ) -> None:
         """Exercise the limit gate by forcing a tiny max-filings ceiling.
 
@@ -574,7 +569,7 @@ class TestCheckFilingLimit:
         ``current >= self._max_filings`` raising
         :class:`FilingLimitExceededError`.
         """
-        reg = MetadataRegistry(db_path=tmp_db_path)
+        reg = registry
         reg._max_filings = 1
         reg.register_filing(
             FilingIdentifier("AAPL", "10-K", date(2024, 1, 1), "ACC-1"),
@@ -587,21 +582,11 @@ class TestCheckFilingLimit:
 
 
 # ---------------------------------------------------------------------------
-# Persistent connection and thread safety
+# Concurrent writers on one pool
 # ---------------------------------------------------------------------------
 
 
-class TestPersistentConnection:
-    def test_wal_journal_enabled(self, registry: MetadataRegistry) -> None:
-        with registry._lock:
-            row = registry._conn.execute("PRAGMA journal_mode").fetchone()
-        assert row[0].lower() == "wal"
-
-    def test_close_prevents_further_ops(self, registry: MetadataRegistry) -> None:
-        registry.close()
-        with pytest.raises(DatabaseError):
-            registry.count()
-
+class TestConcurrentWrites:
     def test_concurrent_registrations_persist(self, registry: MetadataRegistry) -> None:
         errors: list[BaseException] = []
 
@@ -630,266 +615,113 @@ class TestPersistentConnection:
 
 
 # ---------------------------------------------------------------------------
-# Connection pragmas — busy timeout + scoped ``synchronous`` relaxation (F24)
+# Durability: only ingest writes commit asynchronously (D69; WI-1.4)
 # ---------------------------------------------------------------------------
 
 
-_SYNC_LEVEL_NAMES = {0: "OFF", 1: "NORMAL", 2: "FULL", 3: "EXTRA"}
+_TRACED = ("filings", "task_history", "users", "provider_credentials")
 
 
-def _sync_level(registry: MetadataRegistry) -> int:
-    with registry._lock:
-        return registry._conn.execute("PRAGMA synchronous").fetchone()[0]
+@pytest.fixture
+def commit_trace(registry: MetadataRegistry, migrated_database: PostgresDatabase):
+    """Record ``synchronous_commit`` inside every write to the four tables.
 
-
-class _CommitTrace:
-    """Replay a connection's statement stream to find the ``synchronous``
-    level in force at every ``COMMIT``.
-
-    ``set_trace_callback`` sees every statement the driver runs, including
-    the implicit ``BEGIN`` / ``COMMIT`` — so the level each transaction
-    committed under is observable without a filesystem probe (``tmp_path``
-    is tmpfs, where ``fsync`` is a no-op anyway).
+    A statement trigger, as the owner, logs the setting the writing
+    transaction runs under; the test reads the log back.  Dropped after the
+    test, so the module's other tests see the shipped schema.
     """
-
-    def __init__(self, registry: MetadataRegistry) -> None:
-        # Read, never assume, the level in force when tracing starts.
-        self.start_level = _SYNC_LEVEL_NAMES[_sync_level(registry)]
-        self.statements: list[str] = []
-        registry._conn.set_trace_callback(self.statements.append)
-
-    def commits(self) -> list[tuple[str, list[str]]]:
-        """Return ``(level, statements-in-transaction)`` for every COMMIT."""
-        level = self.start_level
-        out: list[tuple[str, list[str]]] = []
-        txn: list[str] = []
-        for raw in self.statements:
-            stmt = " ".join(raw.split()).upper()
-            if stmt.startswith("PRAGMA SYNCHRONOUS="):
-                level = stmt.split("=", 1)[1]
-            elif stmt == "BEGIN":
-                txn = []
-            elif stmt == "COMMIT":
-                out.append((level, txn))
-                txn = []
-            else:
-                txn.append(stmt)
-        return out
-
-
-def _filing(i: int) -> FilingIdentifier:
-    return FilingIdentifier(
-        ticker="AAPL",
-        form_type="10-K",
-        filing_date=date(2000 + i, 1, 1),
-        accession_number=f"0000320193-{i:02d}-000001",
-    )
-
-
-class TestConnectionPragmas:
-    def test_busy_timeout_is_pinned(self, registry: MetadataRegistry) -> None:
-        with registry._lock:
-            row = registry._conn.execute("PRAGMA busy_timeout").fetchone()
-        assert row[0] == _BUSY_TIMEOUT_MS == 5000
-
-    def test_busy_timeout_pin_overrides_a_zero_driver_default(
-        self,
-        tmp_db_path: str,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """Both measured drivers default to 5 s via ``connect(timeout=5.0)``;
-        the pragma is what keeps the wait if a driver ever defaults to 0."""
-        zero_timeout_driver = types.SimpleNamespace(
-            connect=lambda *a, **kw: sqlite3.connect(*a, timeout=0, **kw),
-            Row=sqlite3.Row,
-            Error=sqlite3.Error,
-            IntegrityError=sqlite3.IntegrityError,
+    owner = migrated_database.owner
+    with migrated_database.connect(owner) as conn:
+        conn.execute("CREATE TABLE commit_trace (tbl text, setting text)")
+        conn.execute(f"GRANT INSERT ON commit_trace TO {migrated_database.app}")
+        conn.execute(
+            "CREATE FUNCTION trace_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+            "INSERT INTO commit_trace VALUES (TG_TABLE_NAME, "
+            "current_setting('synchronous_commit')); RETURN NULL; END $$"
         )
-        monkeypatch.setattr(
-            "sec_generative_search.database.metadata._get_sqlite_module",
-            lambda _key: zero_timeout_driver,
-        )
-        registry = MetadataRegistry(db_path=tmp_db_path)
-        try:
-            with registry._lock:
-                row = registry._conn.execute("PRAGMA busy_timeout").fetchone()
-            assert row[0] == _BUSY_TIMEOUT_MS
-        finally:
-            registry.close()
+        for table in _TRACED:
+            conn.execute(
+                f"CREATE TRIGGER trace_{table} AFTER INSERT OR UPDATE OR DELETE ON {table} "
+                "FOR EACH STATEMENT EXECUTE FUNCTION trace_commit()"
+            )
 
-    def test_contended_write_waits_instead_of_raising(
-        self,
-        registry: MetadataRegistry,
-        tmp_db_path: str,
+    def read() -> list[tuple[str, str]]:
+        with migrated_database.connect(owner) as conn:
+            rows = conn.execute("SELECT tbl, setting FROM commit_trace").fetchall()
+            conn.execute("TRUNCATE commit_trace")
+        return [(str(t), str(v)) for t, v in rows]
+
+    try:
+        yield read
+    finally:
+        with migrated_database.connect(owner) as conn:
+            for table in _TRACED:
+                conn.execute(f"DROP TRIGGER trace_{table} ON {table}")
+            conn.execute("DROP FUNCTION trace_commit()")
+            conn.execute("DROP TABLE commit_trace")
+
+
+@pytest.mark.security
+@pytest.mark.decision("D069", "D126")
+class TestDurability:
+    """PostgreSQL's equivalent of SQLite's scoped ``synchronous`` relaxation:
+    a filing can be ingested again, an account or a stored key cannot."""
+
+    def test_ingest_writes_commit_asynchronously(
+        self, registry: MetadataRegistry, commit_trace: Any
     ) -> None:
-        """A second process holding the write lock (e.g. the CLI on a local
-        volume) makes the registry wait, not fail with ``database is locked``."""
-        other = sqlite3.connect(tmp_db_path, check_same_thread=False, timeout=0)
-        other.execute("BEGIN IMMEDIATE")
-        release = threading.Thread(target=lambda: (time.sleep(0.3), other.commit()))
-        started = time.monotonic()
-        release.start()
-        try:
-            registry.register_filing(_filing(1), chunk_count=1)
-        finally:
-            release.join()
-            other.close()
-        assert time.monotonic() - started >= 0.25
-        assert registry.count() == 1
-
-    @pytest.mark.security
-    def test_synchronous_defaults_to_full(self, registry: MetadataRegistry) -> None:
-        """FULL is the connection default — every write that does not opt in
-        to the ingest relaxation keeps power-loss durability."""
-        assert registry._wal is True
-        assert _sync_level(registry) == 2
-
-    def test_ingest_writes_commit_under_normal_then_restore_full(
-        self,
-        registry: MetadataRegistry,
-    ) -> None:
-        trace = _CommitTrace(registry)
-
-        registry.register_filing(_filing(1), chunk_count=1)
-        assert registry.register_filing_if_new(_filing(2), chunk_count=1) is True
+        first = FilingIdentifier("AAPL", "10-K", date(2024, 1, 1), "ACC-DUR-1")
+        second = FilingIdentifier("AAPL", "10-Q", date(2024, 1, 1), "ACC-DUR-2")
+        registry.register_filing(first, chunk_count=1)
+        assert registry.register_filing_if_new(second, chunk_count=1) is True
+        assert registry.register_filing_if_new(second, chunk_count=1) is False
         _save_sample_task(registry)
+        trace = commit_trace()
+        assert {table for table, _ in trace} == {"filings", "task_history"}
+        assert {setting for _, setting in trace} == {"off"}
 
-        assert [level for level, _ in trace.commits()] == ["NORMAL"] * 3
-        # Restored after every write — the pragma never leaks past the block.
-        assert trace.statements.count("PRAGMA synchronous=FULL") == 3
-        assert _sync_level(registry) == 2
-
-    def test_duplicate_check_short_circuit_restores_full(self, registry: MetadataRegistry) -> None:
-        registry.register_filing(_filing(1), chunk_count=1)
-        assert registry.register_filing_if_new(_filing(1), chunk_count=1) is False
-        assert _sync_level(registry) == 2
-
-    def test_failed_ingest_write_restores_full(self, registry: MetadataRegistry) -> None:
-        registry.register_filing(_filing(1), chunk_count=1)
-        with pytest.raises(DatabaseError):
-            registry.register_filing(_filing(1), chunk_count=1)
-        assert registry._conn.in_transaction is False
-        assert _sync_level(registry) == 2
-
-    @pytest.mark.security
-    def test_stray_open_transaction_is_rolled_back_not_committed_under_normal(
+    def test_every_other_write_commits_synchronously(
         self,
         registry: MetadataRegistry,
-    ) -> None:
-        """A transaction left open inside the block (a commit that failed
-        without rolling back) is rolled back before FULL is restored —
-        pysqlcipher3 would otherwise implicitly commit it under NORMAL when
-        the restore PRAGMA runs; stdlib would let a later write join it."""
-        with registry._lock:
-            registry._conn.execute("CREATE TABLE stray (v INTEGER)")
-            with registry._relaxed_sync_locked():
-                registry._conn.execute("INSERT INTO stray VALUES (1)")
-                assert registry._conn.in_transaction is True
-            assert registry._conn.in_transaction is False
-            assert registry._conn.execute("SELECT COUNT(*) FROM stray").fetchone()[0] == 0
-        assert _sync_level(registry) == 2
-
-    def test_no_relaxation_without_wal(self) -> None:
-        """``NORMAL`` under a rollback journal can corrupt on power loss, so
-        the relaxation is a no-op wherever WAL did not engage."""
-        registry = MetadataRegistry(db_path=":memory:")  # in-memory refuses WAL
-        try:
-            assert registry._wal is False
-            trace = _CommitTrace(registry)
-            registry.register_filing(_filing(1), chunk_count=1)
-            assert [level for level, _ in trace.commits()] == ["FULL"]
-            assert not any("NORMAL" in stmt for stmt in trace.statements)
-        finally:
-            registry.close()
-
-    @pytest.mark.security
-    def test_account_and_credential_writes_commit_under_full(
-        self,
-        tmp_path: Path,
+        key_ring: Any,
+        commit_trace: Any,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """The user store and the admin credential store share this
-        connection.  Interleaved with relaxed ingest writes, every
-        transaction that touches ``users`` or ``provider_credentials`` must
-        still commit under FULL — a password change, user delete or key
-        rotation rolled back by a power loss is a security regression."""
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / "chroma").mkdir()
-        db_settings = DatabaseSettings(
-            chroma_path="./chroma",
-            metadata_db_path="./meta.sqlite",
-            encryption_key="unit-test-key-not-a-secret",
-            persist_provider_credentials=True,
-        )
-        registry = MetadataRegistry(
-            db_path=db_settings.metadata_db_path,
-            encryption_key=db_settings.encryption_key,
-        )
-        registry._encrypted = True  # pysqlcipher3 is absent in CI
-        try:
-            users = UserStore(
-                registry,
-                api_settings=ApiSettings(auth_pepper="pepper-not-a-secret"),
-                db_settings=db_settings,
-            )
-            creds = EncryptedCredentialStore(registry, settings=db_settings)
-            trace = _CommitTrace(registry)
+        from sec_generative_search.config.settings import get_settings
 
-            # An account write first, before any ingest write has run the
-            # relax/restore cycle — a wrong connection default shows here.
-            user_id = users.create_user(
-                username="alice",
-                salt_m=b"s" * SALT_BYTES,
-                auth_proof=b"a" * 32,
-                ciphertext_vault=b"ct",
-                vault_iv=b"i" * 12,
-                kdf_algo="pbkdf2-sha256",
-                pbkdf2_iterations=600_000,
-                enrolment_nonce="nonce-1",
-            )
-            registry.register_filing(_filing(1), chunk_count=1)
-            registry.register_filing_if_new(_filing(2), chunk_count=1)
-            assert users.consume_enrolment_nonce(user_id, "nonce-1") is True
-            _save_sample_task(registry)
-            assert users.update_vault(user_id, ciphertext_vault=b"ct2", vault_iv=b"j" * 12)
-            registry.register_filing(_filing(3), chunk_count=1)
-            assert users.update_password(
-                user_id,
-                salt_m=b"t" * SALT_BYTES,
-                auth_proof=b"b" * 32,
-                ciphertext_vault=b"ct3",
-                vault_iv=b"k" * 12,
-                kdf_algo="pbkdf2-sha256",
-                pbkdf2_iterations=600_000,
-            )
-            with pytest.raises(AuthError):
-                users.verify_login("alice", b"wrong-proof-wrong-proof-wrong-pr")
-            registry.register_filing(_filing(4), chunk_count=1)
-            admin_key = "sk-test-not-a-real-key-000"  # pragma: allowlist secret
-            creds.set("__admin__", "openai", admin_key)
-            _save_sample_task(registry, task_id="task-2")
-            assert creds.delete("__admin__", "openai") is True
-            assert users.delete_user(user_id) is True
-
-            commits = trace.commits()
-            account = [
-                level
-                for level, stmts in commits
-                if any("USERS" in s or "PROVIDER_CREDENTIALS" in s for s in stmts)
-            ]
-            ingest = [
-                level
-                for level, stmts in commits
-                if any("FILINGS" in s or "TASK_HISTORY" in s for s in stmts)
-            ]
-            # Non-vacuous: create, nonce, vault, password, lockout counter,
-            # delete + credential set/delete all committed (8 txns).
-            assert len(account) == 8
-            assert set(account) == {"FULL"}
-            assert len(ingest) == 6
-            assert set(ingest) == {"NORMAL"}
-        finally:
-            registry.close()
+        settings = get_settings()
+        monkeypatch.setattr(settings.database, "persist_provider_credentials", True)
+        monkeypatch.setattr(settings.api, "auth_pepper", "pepper-not-a-secret")
+        users = UserStore(registry)
+        user_id = users.create_user(
+            username="durable",
+            salt_m=b"s" * SALT_BYTES,
+            auth_proof=b"p" * 32,
+            ciphertext_vault=b"v",
+            vault_iv=b"i" * 12,
+            kdf_algo="pbkdf2-sha256",
+            pbkdf2_iterations=600_000,
+        )
+        users.update_vault(user_id, ciphertext_vault=b"w", vault_iv=b"j" * 12)
+        users._record_failure(user_id, datetime.now(UTC))
+        users.unlock(user_id)
+        users.delete_user(user_id)
+        store = EncryptedCredentialStore(registry, key_ring=key_ring)
+        store.set("__admin__", "openai", "sk-durable-not-a-secret")  # pragma: allowlist secret
+        store.delete("__admin__", "openai")
+        registry.register_filing(
+            FilingIdentifier("AAPL", "10-K", date(2024, 1, 1), "ACC-DUR-3"), chunk_count=1
+        )
+        registry.remove_filing("ACC-DUR-3")
+        registry.clear_all()
+        trace = commit_trace()
+        account = [setting for table, setting in trace if table != "filings"]
+        # Five user writes, the key's upsert (its INSERT and UPDATE statement
+        # triggers both fire) and its delete.
+        assert len(account) == 8, trace
+        assert set(account) == {"on"}
+        removals = [setting for table, setting in trace if table == "filings"][1:]
+        assert removals == ["on", "on"]
 
 
 # ---------------------------------------------------------------------------
@@ -1084,7 +916,7 @@ class TestTaskHistoryPrivacy:
 
     def test_tickers_persist_when_opted_in(
         self,
-        tmp_db_path: str,
+        registry: MetadataRegistry,
     ) -> None:
         """Patch the settings-reader attribute directly — the persist-tickers
         toggle is read via ``get_settings().database.task_history_persist_tickers``
@@ -1097,7 +929,7 @@ class TestTaskHistoryPrivacy:
         original = settings.database.task_history_persist_tickers
         settings.database.task_history_persist_tickers = True
         try:
-            reg = MetadataRegistry(db_path=tmp_db_path)
+            reg = registry
             _save_sample_task(reg, tickers=["AAPL", "MSFT"])
             row = reg.get_task_history("task-1")
             assert row is not None
@@ -1148,7 +980,7 @@ class TestErrorScrubbingTripwires:
 
     def test_error_scrubbed_even_when_tickers_persisted(
         self,
-        tmp_db_path: str,
+        registry: MetadataRegistry,
     ) -> None:
         """Opting into ticker persistence must not weaken the error scrub.
 
@@ -1160,7 +992,7 @@ class TestErrorScrubbingTripwires:
         """
         prior = self._set_persist_tickers(True)
         try:
-            reg = MetadataRegistry(db_path=tmp_db_path)
+            reg = registry
             _save_sample_task(
                 reg,
                 tickers=["AAPL", "MSFT"],
@@ -1320,149 +1152,6 @@ class TestErrorScrubbingTripwires:
                 assert "persist_tickers" not in line, (
                     "Error scrub must not be gated on DB_TASK_HISTORY_PERSIST_TICKERS"
                 )
-
-
-@pytest.mark.security
-class TestEncryptionKeyHandling:
-    """SQLCipher key wiring — safe fallback and no key leakage via repr/str."""
-
-    @staticmethod
-    def _enable_propagation() -> None:
-        """Re-enable log propagation so pytest's ``caplog`` captures records.
-
-        ``configure_logging`` sets ``propagate = False`` on the package
-        logger (see ``tests/core/test_logging.py::TestAuditLog``). Tests
-        that want records surfaced through ``caplog`` must opt back in
-        and restore the flag in a ``finally`` block.
-        """
-        import logging
-
-        logging.getLogger("sec_generative_search").propagate = True
-
-    @staticmethod
-    def _reset_propagation() -> None:
-        import logging
-
-        logging.getLogger("sec_generative_search").propagate = False
-
-    def test_fallback_to_sqlite3_without_pysqlcipher(
-        self,
-        tmp_db_path: str,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """With a key but no pysqlcipher3 installed, the registry warns and
-        falls back to plain sqlite3 instead of silently storing data unprotected.
-
-        The warning is the load-bearing signal for the operator; absence of
-        pysqlcipher3 is a deploy-time error, not a runtime-silent one.
-        """
-        import logging
-
-        self._enable_propagation()
-        try:
-            with caplog.at_level(logging.WARNING, logger="sec_generative_search"):
-                registry = MetadataRegistry(
-                    db_path=tmp_db_path,
-                    encryption_key="unit-test-key-not-a-secret",
-                )
-            assert registry.encrypted is False
-            assert any(
-                "pysqlcipher3 is not installed" in record.getMessage() for record in caplog.records
-            )
-            # Plain sqlite3 is the actual driver — no SQLCipher classes.
-            assert registry._sqlite_module is sqlite3
-        finally:
-            self._reset_propagation()
-
-    def test_key_never_appears_in_log_output(
-        self,
-        tmp_db_path: str,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """The debug message on registry init must not echo the raw key."""
-        import logging
-
-        self._enable_propagation()
-        key = "never-log-this-secret-value"
-        try:
-            with caplog.at_level(logging.DEBUG, logger="sec_generative_search"):
-                MetadataRegistry(db_path=tmp_db_path, encryption_key=key)
-            for record in caplog.records:
-                assert key not in record.getMessage()
-                # Also ensure the hex encoding is not leaked.
-                assert key.encode().hex() not in record.getMessage()
-        finally:
-            self._reset_propagation()
-
-    def test_encrypted_flag_off_without_driver(
-        self,
-        tmp_db_path: str,
-    ) -> None:
-        """Without pysqlcipher3, ``encrypted`` must report ``False`` even when a
-        key is supplied — the caller relies on this flag to decide whether the
-        data-at-rest promise is upheld.
-        """
-        registry = MetadataRegistry(
-            db_path=tmp_db_path,
-            encryption_key="unit-test-key",
-        )
-        assert registry.encrypted is False
-
-    def test_encrypted_flag_off_without_key(
-        self,
-        tmp_db_path: str,
-    ) -> None:
-        registry = MetadataRegistry(db_path=tmp_db_path)
-        assert registry.encrypted is False
-
-
-# ---------------------------------------------------------------------------
-# Settings fallbacks (default db_path)
-# ---------------------------------------------------------------------------
-
-
-class TestSettingsDefaults:
-    def test_default_db_path_is_used_when_not_provided(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        """When ``db_path`` is omitted, the registry falls through to
-        ``settings.database.metadata_db_path``.
-
-        Rather than fight pydantic-settings env-var caching, override the
-        already-loaded singleton's ``metadata_db_path`` attribute and
-        restore it after the test. This exercises the same fall-through
-        branch in :meth:`MetadataRegistry.__init__`.
-
-        The temporary path lives under the project root to keep
-        :meth:`DatabaseSettings._validate_paths` happy when other tests
-        subsequently reload settings.
-        """
-        from sec_generative_search.config import settings as settings_module
-
-        settings = settings_module.get_settings()
-        project_tmp = Path.cwd() / "tmp_test_registry.sqlite"
-        original = settings.database.metadata_db_path
-        settings.database.metadata_db_path = str(project_tmp)
-        try:
-            registry = MetadataRegistry()
-            registry.register_filing(
-                FilingIdentifier("AAPL", "10-K", date(2024, 1, 1), "ACC-DEFAULT"),
-                chunk_count=1,
-            )
-            assert registry.count() == 1
-            assert project_tmp.exists()
-            registry.close()
-        finally:
-            settings.database.metadata_db_path = original
-            cleanup = (
-                project_tmp,
-                project_tmp.with_suffix(".sqlite-wal"),
-                project_tmp.with_suffix(".sqlite-shm"),
-            )
-            for extra in cleanup:
-                if extra.exists():
-                    extra.unlink()
 
 
 @pytest.mark.security

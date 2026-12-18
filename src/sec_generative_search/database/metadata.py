@@ -1,46 +1,33 @@
 """
-SQLite metadata registry for tracking ingested SEC filings.
+PostgreSQL metadata registry for tracking ingested SEC filings.
 
-This module provides a lightweight relational layer for operations that
-ChromaDB does not handle well: duplicate detection, listing with filters,
-aggregation statistics, task-history persistence, and filing limit
-enforcement.
-
-When ``DB_ENCRYPTION_KEY`` (or ``DB_ENCRYPTION_KEY_FILE``) is set, the
-module uses ``pysqlcipher3`` (a drop-in replacement for Python's
-``sqlite3``) and issues ``PRAGMA key`` immediately after opening the
-connection.  When the key is unset **or** ``pysqlcipher3`` is not
-installed, standard ``sqlite3`` is used — this is the default for local
-development (Scenario A).
+This module provides the relational layer for what ChromaDB does not handle
+well: duplicate detection, listing with filters, aggregation statistics,
+task-history persistence, and filing limit enforcement.  Its tables are
+created by the ``migrate`` job (``database/migrations/0002_v1_tables.sql``);
+the registry only reads and writes rows, through the process's pool.
 
 Usage:
     from sec_generative_search.database import MetadataRegistry
 
-    registry = MetadataRegistry()
+    registry = MetadataRegistry()          # the process's pool (a CLI command)
+    registry = MetadataRegistry(pool)      # a pool the caller opened (the API)
     registry.register_filing(filing_id, chunk_count=59)
     filings = registry.list_filings(ticker="AAPL")
 """
 
 from __future__ import annotations
 
-import json
 import re
-import sqlite3
-import threading
-import types
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from pathlib import Path
+from datetime import UTC, date, datetime
 from typing import Any
 
-from sec_generative_search.config.settings import (
-    get_settings,
-    resolve_runtime_encryption_key,
-)
+import psycopg
+from psycopg.types.json import Jsonb
+
+from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.exceptions import (
-    DatabaseError,
     FilingLimitExceededError,
 )
 from sec_generative_search.core.logging import (
@@ -49,21 +36,15 @@ from sec_generative_search.core.logging import (
     redact_for_log,
 )
 from sec_generative_search.core.types import FilingIdentifier
-from sec_generative_search.database.migrations import (
-    apply_pending_migrations,
-    bootstrap_schema_version,
+from sec_generative_search.database.postgres import (
+    PostgresPool,
+    database_error,
+    ingest_transaction,
+    process_pool,
 )
 
 logger = get_logger(__name__)
 
-
-# Busy-handler budget (ms) for a contended write lock — a second process
-# (a ``sec-rag`` command while the API runs on a local volume) then makes a
-# write wait instead of failing with ``database is locked``.  Not a licence
-# for a second writer on Cloud Run's gcsfuse volume, which has no locks (F27).  Both the
-# stdlib driver and pysqlcipher3 already default to 5 s via
-# ``connect(timeout=5.0)``; the explicit pragma pins it driver-independently.
-_BUSY_TIMEOUT_MS = 5000
 
 # Columns a caller may sort ``list_filings`` by, mapped to their literal
 # SQL identifiers.  The mapping is the trust boundary for the sort clause:
@@ -78,27 +59,20 @@ _SORTABLE_FILING_COLUMNS: dict[str, str] = {
     "ingested_at": "ingested_at",
 }
 
+_FILING_COLUMNS = "id, ticker, form_type, filing_date, accession_number, chunk_count, ingested_at"
 
-def _get_sqlite_module(encryption_key: str | None) -> types.ModuleType:
-    """Return the appropriate SQLite driver module.
 
-    When *encryption_key* is set, attempts to import ``pysqlcipher3``.
-    Falls back to the standard ``sqlite3`` module if the key is unset
-    or if ``pysqlcipher3`` is not installed (with a warning).
-    """
-    if encryption_key:
-        try:
-            from pysqlcipher3 import dbapi2 as sqlcipher
+def _iso(value: datetime | None) -> str | None:
+    """A ``timestamptz`` as the ISO string the callers use, always in UTC."""
+    return None if value is None else value.astimezone(UTC).isoformat()
 
-            logger.info("SQLCipher driver loaded — database encryption enabled")
-            return sqlcipher
-        except ImportError:
-            logger.warning(
-                "DB_ENCRYPTION_KEY is set but pysqlcipher3 is not installed. "
-                "Install it with: uv pip install -e '.[encryption]'. "
-                "Falling back to unencrypted sqlite3."
-            )
-    return sqlite3
+
+def _timestamp(value: str | None) -> datetime | None:
+    """An ISO string from a caller as an aware ``datetime`` (naive means UTC)."""
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
 # SEC accession number pattern: NNNNNNNNNN-NN-NNNNNN (with or without
@@ -218,16 +192,13 @@ class FilingRecord:
 
 class MetadataRegistry:
     """
-    SQLite registry for tracking ingested SEC filings.
+    The registry of ingested filings and finished ingest tasks, on PostgreSQL.
 
-    This class manages a single ``filings`` table that records which filings
-    have been ingested, their chunk counts, and ingestion timestamps. It
-    provides duplicate detection, listing, statistics, and filing limit
-    enforcement.
-
-    The database file is created automatically on first use. The table
-    schema is created via ``CREATE TABLE IF NOT EXISTS``, so repeated
-    initialisation is safe.
+    Every method takes a connection from the pool for one statement or one
+    transaction and gives it back; the registry holds no connection of its
+    own.  Ingest writes (``register_filing*``, ``save_task_history``) commit
+    through :func:`ingest_transaction`, which commits asynchronously; every
+    other write commits synchronously.
 
     Example:
         >>> registry = MetadataRegistry()
@@ -236,224 +207,26 @@ class MetadataRegistry:
         1
     """
 
-    def __init__(
-        self,
-        db_path: str | None = None,
-        encryption_key: str | None = None,
-    ) -> None:
+    def __init__(self, pool: PostgresPool | None = None) -> None:
         """
         Initialise the metadata registry.
 
-        Opens a single persistent SQLite connection that is reused across
-        all method calls, protected by a threading lock.  WAL journal mode
-        is enabled for better concurrent read/write performance, with a
-        5 s busy timeout and ``synchronous=FULL`` except around the
-        registry's own ingest writes (:meth:`_relaxed_sync_locked`).
-
-        When *encryption_key* is provided (or ``DB_ENCRYPTION_KEY`` is set),
-        the connection uses ``pysqlcipher3`` and issues ``PRAGMA key``
-        immediately after opening.
-
         Args:
-            db_path: Path to SQLite database file. If None, uses
-                     ``settings.database.metadata_db_path``.
-            encryption_key: SQLCipher encryption key. If None, reads from
-                            ``settings.database.encryption_key``.
+            pool: The pool to use.  ``None`` takes the process's pool
+                (:func:`process_pool`), opening it on first use; it refuses
+                when PostgreSQL is not configured or not at this release's
+                schema version.
         """
-        settings = get_settings()
-        self._db_path = db_path or settings.database.metadata_db_path
-        self._max_filings = settings.database.max_filings
-        self._encryption_key = (
-            encryption_key
-            if encryption_key is not None
-            else resolve_runtime_encryption_key(settings.database.encryption_key)
-        )
-
-        # Ensure parent directory exists
-        Path(self._db_path).parent.mkdir(parents=True, exist_ok=True)
-
-        # Select the appropriate SQLite driver (sqlcipher or sqlite3).
-        self._sqlite_module = _get_sqlite_module(self._encryption_key)
-
-        # Persistent connection — shared across all method calls.
-        # check_same_thread=False allows the API's background worker
-        # threads to use the same connection; the lock serialises access.
-        self._conn = self._sqlite_module.connect(
-            self._db_path,
-            check_same_thread=False,
-        )
-
-        # When using SQLCipher, PRAGMA key MUST be the very first
-        # statement executed on the connection — before any other
-        # PRAGMA or query.  PRAGMA does not support parameter binding,
-        # so we hex-encode the key as a blob literal to avoid any
-        # SQL injection risk (defence in depth, even though the key
-        # comes from env vars).
-        if self._encryption_key and self._sqlite_module is not sqlite3:
-            hex_key = self._encryption_key.encode().hex()
-            self._conn.execute(f"PRAGMA key = \"x'{hex_key}'\"")
-            logger.debug("SQLCipher PRAGMA key applied")
-
-        self._conn.row_factory = self._sqlite_module.Row
-        self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
-        journal_mode = self._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
-        self._wal = str(journal_mode).lower() == "wal"
-        if not self._wal:
-            logger.warning(
-                "SQLite WAL journal mode unavailable (journal_mode=%s); "
-                "ingest writes keep synchronous=FULL",
-                journal_mode,
-            )
-        # FULL is the connection default for every transaction: the user
-        # store and the admin credential store share this connection, and
-        # a password change, user delete or vault write must survive a
-        # power loss.  Only the registry's own ingest writes relax it — see
-        # :meth:`_relaxed_sync_locked`.
-        self._conn.execute("PRAGMA synchronous=FULL")
-        self._lock = threading.Lock()
-
-        self._encrypted = self._encryption_key is not None and self._sqlite_module is not sqlite3
-
-        # Cache the driver's exception classes.  When using pysqlcipher3,
-        # its Error/IntegrityError are distinct from sqlite3's, so we must
-        # catch the right ones.
-        self._db_error = self._sqlite_module.Error
-        self._db_integrity_error = self._sqlite_module.IntegrityError
-
-        # Bootstrap schema_version, run unapplied migrations, then create
-        # the v1 tables idempotently.  All three steps share one lock
-        # acquisition and one transaction so a crash partway through
-        # never leaves a half-stamped database.
-        self._initialise_schema()
-
-        logger.debug(
-            "MetadataRegistry initialised: %s (encrypted=%s)",
-            self._db_path,
-            self._encrypted,
-        )
-
-    def close(self) -> None:
-        """Close the persistent database connection."""
-        self._conn.close()
-        logger.debug("MetadataRegistry connection closed: %s", self._db_path)
+        self._pool = pool if pool is not None else process_pool()
+        self._max_filings = get_settings().database.max_filings
 
     @property
-    def encrypted(self) -> bool:
-        """Whether the database connection is using SQLCipher encryption."""
-        return self._encrypted
+    def pool(self) -> PostgresPool:
+        """The pool this registry and the stores built on it use."""
+        return self._pool
 
-    @contextmanager
-    def _relaxed_sync_locked(self) -> Iterator[None]:
-        """Commit one registry-owned ingest transaction under ``synchronous=NORMAL``.
-
-        Caller MUST hold ``self._lock`` and MUST open the transaction
-        *inside* this block — ``with self._lock, self._relaxed_sync_locked(),
-        self._conn:`` — so the commit lands before ``FULL`` is restored.
-
-        Scoped to the per-filing ingest writes (``register_filing*``,
-        ``save_task_history``), where the WAL fsync is the whole commit
-        cost.  Under WAL, ``NORMAL`` stays consistent after a crash and
-        durable across a process crash; a power loss may drop the last
-        commits.  That trade is acceptable for re-ingestable filing rows,
-        not for account or credential rows, so ``UserStore`` and
-        ``EncryptedCredentialStore`` never enter this block.  A no-op
-        without WAL — ``NORMAL`` under a rollback journal can corrupt.
-        """
-        if not self._wal:
-            yield
-            return
-        self._conn.execute("PRAGMA synchronous=NORMAL")
-        try:
-            yield
-        finally:
-            # Never restore over an open transaction (a commit that failed
-            # without rolling back).  pysqlcipher3 implicitly COMMITs an open
-            # transaction before a non-DML statement — measured in the image
-            # — so the PRAGMA below would commit it under NORMAL; the stdlib
-            # driver instead refuses the PRAGMA and a later write joins it.
-            if self._conn.in_transaction:
-                self._conn.rollback()
-            self._conn.execute("PRAGMA synchronous=FULL")
-
-    def _initialise_schema(self) -> None:
-        """Bootstrap the schema-version table, run migrations, create tables.
-
-        Bootstrap, migration loop, and idempotent ``CREATE TABLE`` all
-        share a single lock acquisition and a single transaction so a
-        crash partway through never leaves the database at a
-        half-stamped version.
-
-        :class:`DatabaseError` raised by the bootstrap (a malformed
-        unstamped database) propagates directly; driver-level errors
-        from the table-creation block are wrapped in
-        :class:`DatabaseError` so callers see a consistent surface.
-        """
-        filings_sql = """
-            CREATE TABLE IF NOT EXISTS filings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ticker TEXT NOT NULL,
-                form_type TEXT NOT NULL,
-                filing_date TEXT NOT NULL,
-                accession_number TEXT NOT NULL UNIQUE,
-                chunk_count INTEGER NOT NULL,
-                ingested_at TEXT NOT NULL,
-                UNIQUE(ticker, form_type, filing_date)
-            )
-        """
-        task_history_sql = """
-            CREATE TABLE IF NOT EXISTS task_history (
-                task_id TEXT PRIMARY KEY,
-                status TEXT NOT NULL,
-                tickers TEXT,
-                form_types TEXT NOT NULL,
-                results TEXT NOT NULL,
-                error TEXT,
-                started_at TEXT,
-                completed_at TEXT,
-                filings_done INTEGER NOT NULL DEFAULT 0,
-                filings_skipped INTEGER NOT NULL DEFAULT 0,
-                filings_failed INTEGER NOT NULL DEFAULT 0
-            )
-        """
-        index_sql = """
-            CREATE INDEX IF NOT EXISTS idx_filings_ingested_at
-            ON filings (ingested_at)
-        """
-        # ``filing_date`` is the default ``list_filings`` sort key.  The
-        # index lets SQLite satisfy ``ORDER BY filing_date DESC, id DESC``
-        # (the deterministic pagination order) with a reverse index scan
-        # instead of a full-table sort per request.  ``ticker`` /
-        # ``(ticker, form_type)`` filters are already served by the
-        # implicit autoindex behind ``UNIQUE(ticker, form_type,
-        # filing_date)`` (leftmost-prefix), so no separate ticker index is
-        # warranted — a second index there would be pure write
-        # amplification.  Created in this idempotent block (not a
-        # ``MIGRATIONS`` entry) because the migration loop runs *before*
-        # ``filings`` is created, so an index-on-``filings`` migration
-        # would fail on a brand-new database; this mirrors the existing
-        # ``idx_filings_ingested_at`` treatment.
-        filing_date_index_sql = """
-            CREATE INDEX IF NOT EXISTS idx_filings_filing_date
-            ON filings (filing_date)
-        """
-        try:
-            with self._lock, self._conn:
-                bootstrap_schema_version(self._conn)
-                apply_pending_migrations(self._conn)
-                self._conn.execute(filings_sql)
-                self._conn.execute(index_sql)
-                self._conn.execute(filing_date_index_sql)
-                self._conn.execute(task_history_sql)
-        except DatabaseError:
-            # Bootstrap or migration apply already produced an actionable
-            # message.  Re-raise verbatim — wrapping would shadow the
-            # operator hint.
-            raise
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to initialise metadata schema",
-                details=str(e),
-            ) from e
+    def close(self) -> None:
+        """Nothing to close: the pool belongs to the process, which closes it."""
 
     # ------------------------------------------------------------------
     # Pre-ingestion checks
@@ -481,9 +254,7 @@ class MetadataRegistry:
         """
         Return the subset of accession numbers that already exist in the registry.
 
-        Performs a single ``SELECT ... WHERE IN (...)`` query instead of
-        N per-accession lookups, reducing SQLite connection overhead from
-        O(N) to O(1) for batch operations.
+        One query with the whole list as an array parameter.
 
         Args:
             accession_numbers: Accession numbers to check.
@@ -496,20 +267,15 @@ class MetadataRegistry:
         """
         if not accession_numbers:
             return set()
-
-        placeholders = ", ".join("?" for _ in accession_numbers)
-        # Only ``?`` placeholders are interpolated; values flow through
-        # sqlite3's parameter binding below. Safe against SQL injection.
-        sql = f"SELECT accession_number FROM filings WHERE accession_number IN ({placeholders})"  # noqa: S608
         try:
-            with self._lock:
-                rows = self._conn.execute(sql, accession_numbers).fetchall()
-            return {row["accession_number"] for row in rows}
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to check for existing accessions",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    "SELECT accession_number FROM filings WHERE accession_number = ANY(%s)",
+                    (list(accession_numbers),),
+                ).fetchall()
+        except psycopg.Error as e:
+            raise database_error("Failed to check for existing accessions", e) from None
+        return {row[0] for row in rows}
 
     # ------------------------------------------------------------------
     # Write operations
@@ -530,43 +296,33 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the insert fails (e.g., duplicate).
         """
-        sql = """
-            INSERT INTO filings (ticker, form_type, filing_date,
-                                 accession_number, chunk_count, ingested_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """
-        ingested_at = datetime.now(UTC).isoformat()
-
         try:
-            with self._lock, self._relaxed_sync_locked(), self._conn:
-                self._conn.execute(
-                    sql,
+            with ingest_transaction(self._pool) as conn:
+                conn.execute(
+                    "INSERT INTO filings "
+                    "(ticker, form_type, filing_date, accession_number, chunk_count) "
+                    "VALUES (%s, %s, %s, %s, %s)",
                     (
                         filing_id.ticker,
                         filing_id.form_type,
-                        filing_id.date_str,
+                        filing_id.filing_date,
                         filing_id.accession_number,
                         chunk_count,
-                        ingested_at,
                     ),
                 )
-            logger.info(
-                "Registered filing: %s %s (%s) — %d chunks",
-                redact_for_log(filing_id.ticker),
-                filing_id.form_type,
-                filing_id.date_str,
-                chunk_count,
-            )
-        except self._db_integrity_error as e:
-            raise DatabaseError(
-                f"Filing already exists: {filing_id.accession_number}",
-                details=str(e),
-            ) from e
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to register filing",
-                details=str(e),
-            ) from e
+        except psycopg.errors.UniqueViolation as e:
+            raise database_error(
+                f"Filing already exists: {filing_id.accession_number}", e
+            ) from None
+        except psycopg.Error as e:
+            raise database_error("Failed to register filing", e) from None
+        logger.info(
+            "Registered filing: %s %s (%s) — %d chunks",
+            redact_for_log(filing_id.ticker),
+            filing_id.form_type,
+            filing_id.date_str,
+            chunk_count,
+        )
 
     def register_filing_if_new(
         self,
@@ -576,9 +332,9 @@ class MetadataRegistry:
         """
         Atomically check for duplicate and register a filing if new.
 
-        Holds the threading lock across both the duplicate check and the
-        insert, closing the race window where two threads could both pass a
-        separate duplicate check and then both attempt ``register_filing()``.
+        One ``INSERT … ON CONFLICT DO NOTHING``: of two writers claiming the
+        same filing (by accession number, or by ticker, form and date), one
+        inserts and the other is told it already exists.
 
         Args:
             filing_id: Identifier of the filing to register.
@@ -588,53 +344,30 @@ class MetadataRegistry:
             True if the filing was registered, False if it already existed.
 
         Raises:
-            DatabaseError: If the query or insert fails.
+            DatabaseError: If the insert fails.
         """
-        sql_check = "SELECT 1 FROM filings WHERE accession_number = ? LIMIT 1"
-        sql_insert = """
-            INSERT INTO filings (ticker, form_type, filing_date,
-                                 accession_number, chunk_count, ingested_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """
-        ingested_at = datetime.now(UTC).isoformat()
-
         try:
-            with self._lock, self._relaxed_sync_locked(), self._conn:
-                exists = self._conn.execute(
-                    sql_check,
-                    (filing_id.accession_number,),
-                ).fetchone()
-                if exists is not None:
-                    logger.debug(
-                        "Filing already registered (atomic check): %s",
-                        filing_id.accession_number,
-                    )
-                    return False
-
-                self._conn.execute(
-                    sql_insert,
+            with ingest_transaction(self._pool) as conn:
+                row = conn.execute(
+                    "INSERT INTO filings "
+                    "(ticker, form_type, filing_date, accession_number, chunk_count) "
+                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING id",
                     (
                         filing_id.ticker,
                         filing_id.form_type,
-                        filing_id.date_str,
+                        filing_id.filing_date,
                         filing_id.accession_number,
                         chunk_count,
-                        ingested_at,
                     ),
-                )
-        except self._db_integrity_error:
-            # Defensive: UNIQUE constraint caught a race despite the check.
+                ).fetchone()
+        except psycopg.Error as e:
+            raise database_error("Failed to register filing atomically", e) from None
+        if row is None:
             logger.debug(
-                "Filing already registered (integrity constraint): %s",
+                "Filing already registered (atomic check): %s",
                 filing_id.accession_number,
             )
             return False
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to register filing atomically",
-                details=str(e),
-            ) from e
-
         logger.info(
             "Registered filing: %s %s (%s) — %d chunks",
             redact_for_log(filing_id.ticker),
@@ -657,30 +390,25 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the delete fails.
         """
-        sql = "DELETE FROM filings WHERE accession_number = ?"
         try:
-            with self._lock, self._conn:
-                cursor = self._conn.execute(sql, (accession_number,))
-                removed = cursor.rowcount > 0
-            if removed:
-                logger.info("Removed filing from registry: %s", accession_number)
-            else:
-                logger.warning("Filing not found in registry: %s", accession_number)
-            return removed
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to remove filing",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                removed = (
+                    conn.execute(
+                        "DELETE FROM filings WHERE accession_number = %s", (accession_number,)
+                    ).rowcount
+                    > 0
+                )
+        except psycopg.Error as e:
+            raise database_error("Failed to remove filing", e) from None
+        if removed:
+            logger.info("Removed filing from registry: %s", accession_number)
+        else:
+            logger.warning("Filing not found in registry: %s", accession_number)
+        return removed
 
     def remove_filings_batch(self, accession_numbers: list[str]) -> int:
         """
-        Remove multiple filings in batched SQL statements.
-
-        Uses ``DELETE ... WHERE accession_number IN (...)`` to remove
-        filings in bulk, reducing SQLite round-trips from O(N) to O(1)
-        (or O(N/999) for very large batches due to SQLite's parameter
-        limit).
+        Remove multiple filings in one statement.
 
         Args:
             accession_numbers: Accession numbers to delete.
@@ -689,41 +417,25 @@ class MetadataRegistry:
             Total number of rows removed.
 
         Raises:
-            DatabaseError: If any batch delete fails.
+            DatabaseError: If the delete fails.
         """
         if not accession_numbers:
             return 0
-
-        removed = 0
-        # SQLite supports at most 999 bound parameters per statement.
-        chunk_size = 999
-        for i in range(0, len(accession_numbers), chunk_size):
-            batch = accession_numbers[i : i + chunk_size]
-            placeholders = ", ".join("?" for _ in batch)
-            # Only ``?`` placeholders are interpolated; values flow through
-            # sqlite3's parameter binding below. Safe against SQL injection.
-            sql = f"DELETE FROM filings WHERE accession_number IN ({placeholders})"  # noqa: S608
-            try:
-                with self._lock, self._conn:
-                    cursor = self._conn.execute(sql, batch)
-                    removed += cursor.rowcount
-            except self._db_error as e:
-                raise DatabaseError(
-                    "Failed to remove filings batch",
-                    details=str(e),
-                ) from e
-
+        try:
+            with self._pool.connection() as conn:
+                removed = conn.execute(
+                    "DELETE FROM filings WHERE accession_number = ANY(%s)",
+                    (list(accession_numbers),),
+                ).rowcount
+        except psycopg.Error as e:
+            raise database_error("Failed to remove filings batch", e) from None
         if removed:
             logger.info("Batch-removed %d filing(s) from registry", removed)
         return removed
 
     def clear_all(self) -> int:
         """
-        Delete all rows from the filings table.
-
-        More efficient than loading all rows via ``list_filings()`` and
-        passing them to ``remove_filings_batch()`` — executes a single
-        ``DELETE FROM filings`` without fetching any data into memory.
+        Delete all rows from the filings table, without fetching any.
 
         Returns:
             Number of filings deleted.
@@ -731,19 +443,14 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the delete fails.
         """
-        sql = "DELETE FROM filings"
         try:
-            with self._lock, self._conn:
-                cursor = self._conn.execute(sql)
-                removed = cursor.rowcount
-            if removed:
-                logger.info("Cleared all filings from registry: %d removed", removed)
-            return removed
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to clear all filings",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                removed = conn.execute("DELETE FROM filings").rowcount
+        except psycopg.Error as e:
+            raise database_error("Failed to clear all filings", e) from None
+        if removed:
+            logger.info("Cleared all filings from registry: %d removed", removed)
+        return removed
 
     # ------------------------------------------------------------------
     # Read operations
@@ -762,18 +469,15 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the query fails.
         """
-        sql = "SELECT * FROM filings WHERE accession_number = ?"
         try:
-            with self._lock:
-                row = self._conn.execute(sql, (accession_number,)).fetchone()
-            if row is None:
-                return None
-            return self._row_to_record(row)
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to retrieve filing",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    f"SELECT {_FILING_COLUMNS} FROM filings WHERE accession_number = %s",  # noqa: S608 — constant columns
+                    (accession_number,),
+                ).fetchone()
+        except psycopg.Error as e:
+            raise database_error("Failed to retrieve filing", e) from None
+        return None if row is None else self._row_to_record(row)
 
     def get_filings_by_accessions(
         self,
@@ -781,10 +485,6 @@ class MetadataRegistry:
     ) -> list[FilingRecord]:
         """
         Retrieve multiple filing records in a single query.
-
-        Uses ``SELECT ... WHERE accession_number IN (...)`` to fetch
-        all matching records in one round-trip instead of N individual
-        ``get_filing()`` calls.
 
         Args:
             accession_numbers: Accession numbers to look up.
@@ -799,25 +499,15 @@ class MetadataRegistry:
         """
         if not accession_numbers:
             return []
-
-        records: list[FilingRecord] = []
-        chunk_size = 999
-        for i in range(0, len(accession_numbers), chunk_size):
-            batch = accession_numbers[i : i + chunk_size]
-            placeholders = ", ".join("?" for _ in batch)
-            # Only ``?`` placeholders are interpolated; values flow through
-            # sqlite3's parameter binding below. Safe against SQL injection.
-            sql = f"SELECT * FROM filings WHERE accession_number IN ({placeholders})"  # noqa: S608
-            try:
-                with self._lock:
-                    rows = self._conn.execute(sql, batch).fetchall()
-                records.extend(self._row_to_record(row) for row in rows)
-            except self._db_error as e:
-                raise DatabaseError(
-                    "Failed to retrieve filings batch",
-                    details=str(e),
-                ) from e
-        return records
+        try:
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    f"SELECT {_FILING_COLUMNS} FROM filings WHERE accession_number = ANY(%s)",  # noqa: S608 — constant columns
+                    (list(accession_numbers),),
+                ).fetchall()
+        except psycopg.Error as e:
+            raise database_error("Failed to retrieve filings batch", e) from None
+        return [self._row_to_record(row) for row in rows]
 
     def list_filings(
         self,
@@ -832,10 +522,8 @@ class MetadataRegistry:
         """
         List ingested filings with optional filters, sort, and pagination.
 
-        Sorting and pagination are pushed into SQL: the caller-chosen
-        ``ORDER BY … LIMIT … OFFSET`` runs in the database (backed by
-        ``idx_filings_filing_date`` for the default sort) rather than
-        materialising the whole table and slicing in Python.
+        Sorting and pagination run in the database (``filings_filing_date``
+        serves the default sort), never by materialising the table.
 
         A monotonic ``id`` tie-breaker is appended to every sort so the
         total order is strict and *stable across page requests* — without
@@ -852,8 +540,7 @@ class MetadataRegistry:
                 ``"desc"``.
             limit: Maximum rows to return. ``None`` (the default) returns
                 every matching row — the historical unpaginated shape.
-            offset: Rows to skip before collecting ``limit`` rows. Ignored
-                when both ``limit`` is ``None`` and ``offset`` is ``0``.
+            offset: Rows to skip before collecting ``limit`` rows.
 
         Returns:
             List of FilingRecord objects in the requested order.
@@ -881,14 +568,13 @@ class MetadataRegistry:
 
         direction = "DESC" if normalised_order == "desc" else "ASC"
 
-        sql = "SELECT * FROM filings WHERE 1=1"
-        params: list = []
-
+        sql = f"SELECT {_FILING_COLUMNS} FROM filings WHERE true"  # noqa: S608 — constant columns
+        params: list[Any] = []
         if ticker:
-            sql += " AND ticker = ?"
+            sql += " AND ticker = %s"
             params.append(ticker.upper())
         if form_type:
-            sql += " AND form_type = ?"
+            sql += " AND form_type = %s"
             params.append(form_type.upper())
 
         # ``column`` and ``direction`` are drawn from the whitelist /
@@ -897,24 +583,19 @@ class MetadataRegistry:
         # primary direction so the ordering is a single-direction index
         # scan.
         sql += f" ORDER BY {column} {direction}, id {direction}"
-
         if limit is not None:
-            sql += " LIMIT ? OFFSET ?"
-            params.extend((limit, offset))
-        elif offset:
-            # SQLite requires a LIMIT for OFFSET; ``-1`` means "no limit".
-            sql += " LIMIT -1 OFFSET ?"
+            sql += " LIMIT %s"
+            params.append(limit)
+        if offset:
+            sql += " OFFSET %s"
             params.append(offset)
 
         try:
-            with self._lock:
-                rows = self._conn.execute(sql, params).fetchall()
-            return [self._row_to_record(row) for row in rows]
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to list filings",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                rows = conn.execute(sql, params).fetchall()
+        except psycopg.Error as e:
+            raise database_error("Failed to list filings", e) from None
+        return [self._row_to_record(row) for row in rows]
 
     def list_oldest_filings(self, limit: int) -> list[FilingRecord]:
         """
@@ -932,16 +613,16 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the query fails.
         """
-        sql = "SELECT * FROM filings ORDER BY ingested_at ASC LIMIT ?"
         try:
-            with self._lock:
-                rows = self._conn.execute(sql, (limit,)).fetchall()
-            return [self._row_to_record(row) for row in rows]
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to list oldest filings",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    f"SELECT {_FILING_COLUMNS} FROM filings "  # noqa: S608 — constant columns
+                    "ORDER BY ingested_at ASC, id ASC LIMIT %s",
+                    (limit,),
+                ).fetchall()
+        except psycopg.Error as e:
+            raise database_error("Failed to list oldest filings", e) from None
+        return [self._row_to_record(row) for row in rows]
 
     def list_expired_filings(self, max_age_days: int) -> list[FilingRecord]:
         """
@@ -950,8 +631,8 @@ class MetadataRegistry:
         Read-only primitive consumed by
         :meth:`FilingStore.evict_expired` to enumerate retention
         candidates before the ChromaDB-first batched delete.  The cutoff
-        comparison runs entirely in SQL via SQLite's ``datetime``
-        builtin, so no Python-side date arithmetic is needed.
+        is computed by the server (``now()``), so no Python-side date
+        arithmetic is needed.
 
         Args:
             max_age_days: Cutoff age in days; must be strictly positive.
@@ -976,22 +657,17 @@ class MetadataRegistry:
                 f"settings layer — this method is the eviction primitive "
                 f"and a non-positive cutoff would invert the WHERE clause."
             )
-
-        cutoff = datetime.now(UTC).isoformat()
-        sql = """
-            SELECT * FROM filings
-            WHERE ingested_at < datetime(?, '-' || ? || ' days')
-            ORDER BY ingested_at ASC
-        """
         try:
-            with self._lock:
-                rows = self._conn.execute(sql, (cutoff, max_age_days)).fetchall()
-            return [self._row_to_record(row) for row in rows]
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to list expired filings",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    f"SELECT {_FILING_COLUMNS} FROM filings "  # noqa: S608 — constant columns
+                    "WHERE ingested_at < now() - make_interval(days => %s) "
+                    "ORDER BY ingested_at ASC, id ASC",
+                    (max_age_days,),
+                ).fetchall()
+        except psycopg.Error as e:
+            raise database_error("Failed to list expired filings", e) from None
+        return [self._row_to_record(row) for row in rows]
 
     def count(
         self,
@@ -1011,25 +687,20 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the query fails.
         """
-        sql = "SELECT COUNT(*) FROM filings WHERE 1=1"
-        params: list = []
-
+        sql = "SELECT count(*) FROM filings WHERE true"
+        params: list[Any] = []
         if ticker:
-            sql += " AND ticker = ?"
+            sql += " AND ticker = %s"
             params.append(ticker.upper())
         if form_type:
-            sql += " AND form_type = ?"
+            sql += " AND form_type = %s"
             params.append(form_type.upper())
-
         try:
-            with self._lock:
-                row = self._conn.execute(sql, params).fetchone()
-            return row[0]
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to count filings",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                row = conn.execute(sql, params).fetchone()
+        except psycopg.Error as e:
+            raise database_error("Failed to count filings", e) from None
+        return 0 if row is None else int(row[0])
 
     # ------------------------------------------------------------------
     # Aggregation
@@ -1040,8 +711,7 @@ class MetadataRegistry:
         Return aggregated database statistics computed in SQL.
 
         Runs a single ``GROUP BY ticker, form_type`` query and derives
-        all aggregates from the result. Much more efficient than fetching
-        all rows and iterating in Python.
+        all aggregates from the result.
 
         Returns:
             DatabaseStatistics with filing count, tickers, form breakdown,
@@ -1050,45 +720,28 @@ class MetadataRegistry:
         Raises:
             DatabaseError: If the query fails.
         """
-        sql = """
-            SELECT ticker, form_type, COUNT(*) AS filings,
-                   SUM(chunk_count) AS chunks
-            FROM filings
-            GROUP BY ticker, form_type
-            ORDER BY ticker, form_type
-        """
         try:
-            with self._lock:
-                rows = self._conn.execute(sql).fetchall()
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to retrieve database statistics",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    "SELECT ticker, form_type, count(*), sum(chunk_count) "
+                    "FROM filings GROUP BY ticker, form_type ORDER BY ticker, form_type"
+                ).fetchall()
+        except psycopg.Error as e:
+            raise database_error("Failed to retrieve database statistics", e) from None
 
-        # Derive all aggregates from the grouped rows.
         filing_count = 0
         form_breakdown: dict[str, int] = {}
-        ticker_data: dict[str, dict] = {}
-
-        for row in rows:
-            ticker = row["ticker"]
-            form_type = row["form_type"]
-            filings = row["filings"]
-            chunks = row["chunks"]
-
+        ticker_data: dict[str, dict[str, Any]] = {}
+        for ticker, form_type, filings, chunks in rows:
+            filings, chunks = int(filings), int(chunks)
             filing_count += filings
             form_breakdown[form_type] = form_breakdown.get(form_type, 0) + filings
+            data = ticker_data.setdefault(ticker, {"filings": 0, "chunks": 0, "forms": []})
+            data["filings"] += filings
+            data["chunks"] += chunks
+            data["forms"].append(form_type)
 
-            if ticker not in ticker_data:
-                ticker_data[ticker] = {"filings": 0, "chunks": 0, "forms": []}
-            ticker_data[ticker]["filings"] += filings
-            ticker_data[ticker]["chunks"] += chunks
-            ticker_data[ticker]["forms"].append(form_type)
-
-        # ticker_data is already sorted by ticker because the SQL
-        # query uses ORDER BY ticker, form_type and Python 3.7+ dicts
-        # preserve insertion order.  No need to re-sort.
+        # Already in ticker order: the query sorts and dicts keep insertion order.
         ticker_breakdown = [
             TickerStatistics(
                 ticker=ticker,
@@ -1098,7 +751,6 @@ class MetadataRegistry:
             )
             for ticker, data in ticker_data.items()
         ]
-
         return DatabaseStatistics(
             filing_count=filing_count,
             tickers=list(ticker_data.keys()),
@@ -1125,10 +777,10 @@ class MetadataRegistry:
         filings_skipped: int = 0,
         filings_failed: int = 0,
     ) -> None:
-        """Persist a completed task's metadata to SQLite.
+        """Persist a completed task's metadata.
 
         Called by ``TaskManager`` just before pruning the in-memory entry.
-        Uses ``INSERT OR REPLACE`` so re-saving is idempotent.
+        Saving the same task again replaces its row.
 
         Privacy controls applied here:
 
@@ -1141,46 +793,52 @@ class MetadataRegistry:
           ticker-persist setting (error messages can leak identifiers even
           when tickers are stripped).
         """
-        settings = get_settings()
-        persist_tickers = settings.database.task_history_persist_tickers
+        persist_tickers = get_settings().database.task_history_persist_tickers
 
         # Privacy: strip tickers when not explicitly opted in.
-        tickers_json = json.dumps(tickers) if persist_tickers else None
+        tickers_json = Jsonb(tickers) if persist_tickers else None
 
         # Privacy: scrub error messages of ticker/accession references.
         scrubbed_error = _scrub_error_message(error, tickers) if error else None
 
-        sql = """
-            INSERT OR REPLACE INTO task_history
-                (task_id, status, tickers, form_types, results, error,
-                 started_at, completed_at,
-                 filings_done, filings_skipped, filings_failed)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
         try:
-            with self._lock, self._relaxed_sync_locked(), self._conn:
-                self._conn.execute(
-                    sql,
+            with ingest_transaction(self._pool) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO task_history
+                        (task_id, status, tickers, form_types, results, error,
+                         started_at, completed_at,
+                         filings_done, filings_skipped, filings_failed)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (task_id) DO UPDATE SET
+                        status = EXCLUDED.status,
+                        tickers = EXCLUDED.tickers,
+                        form_types = EXCLUDED.form_types,
+                        results = EXCLUDED.results,
+                        error = EXCLUDED.error,
+                        started_at = EXCLUDED.started_at,
+                        completed_at = EXCLUDED.completed_at,
+                        filings_done = EXCLUDED.filings_done,
+                        filings_skipped = EXCLUDED.filings_skipped,
+                        filings_failed = EXCLUDED.filings_failed
+                    """,
                     (
                         task_id,
                         status,
                         tickers_json,
-                        json.dumps(form_types),
-                        json.dumps(results),
+                        Jsonb(form_types),
+                        Jsonb(results),
                         scrubbed_error,
-                        started_at,
-                        completed_at,
+                        _timestamp(started_at),
+                        _timestamp(completed_at),
                         filings_done,
                         filings_skipped,
                         filings_failed,
                     ),
                 )
-            logger.debug("Persisted task history: %s", task_id[:8])
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to save task history",
-                details=str(e),
-            ) from e
+        except psycopg.Error as e:
+            raise database_error("Failed to save task history", e) from None
+        logger.debug("Persisted task history: %s", task_id[:8])
 
     def get_task_history(self, task_id: str) -> dict[str, Any] | None:
         """Retrieve a persisted task by ID.
@@ -1188,30 +846,31 @@ class MetadataRegistry:
         Returns a dict matching the ``TaskStatus`` schema fields, or
         ``None`` if the task was never persisted.
         """
-        sql = "SELECT * FROM task_history WHERE task_id = ?"
         try:
-            with self._lock:
-                row = self._conn.execute(sql, (task_id,)).fetchone()
-            if row is None:
-                return None
-            return {
-                "task_id": row["task_id"],
-                "status": row["status"],
-                "tickers": json.loads(row["tickers"]) if row["tickers"] else [],
-                "form_types": json.loads(row["form_types"]),
-                "results": json.loads(row["results"]),
-                "error": row["error"],
-                "started_at": row["started_at"],
-                "completed_at": row["completed_at"],
-                "filings_done": row["filings_done"],
-                "filings_skipped": row["filings_skipped"],
-                "filings_failed": row["filings_failed"],
-            }
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to retrieve task history",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT task_id, status, tickers, form_types, results, error, "
+                    "started_at, completed_at, filings_done, filings_skipped, filings_failed "
+                    "FROM task_history WHERE task_id = %s",
+                    (task_id,),
+                ).fetchone()
+        except psycopg.Error as e:
+            raise database_error("Failed to retrieve task history", e) from None
+        if row is None:
+            return None
+        return {
+            "task_id": row[0],
+            "status": row[1],
+            "tickers": row[2] or [],
+            "form_types": row[3],
+            "results": row[4],
+            "error": row[5],
+            "started_at": _iso(row[6]),
+            "completed_at": _iso(row[7]),
+            "filings_done": row[8],
+            "filings_skipped": row[9],
+            "filings_failed": row[10],
+        }
 
     def prune_task_history(self, max_age_days: int | None = None) -> int:
         """Remove task history entries older than *max_age_days*.
@@ -1228,43 +887,37 @@ class MetadataRegistry:
         if max_age_days <= 0:
             return 0  # 0 = keep indefinitely
 
-        cutoff = datetime.now(UTC).isoformat()
-        # SQLite date arithmetic: entries with completed_at older than cutoff
-        sql = """
-            DELETE FROM task_history
-            WHERE completed_at IS NOT NULL
-              AND completed_at < datetime(?, '-' || ? || ' days')
-        """
         try:
-            with self._lock, self._conn:
-                cursor = self._conn.execute(sql, (cutoff, max_age_days))
-                removed = cursor.rowcount
-            if removed:
-                logger.info(
-                    "Pruned %d task history entries older than %d days",
-                    removed,
-                    max_age_days,
-                )
-            return removed
-        except self._db_error as e:
-            raise DatabaseError(
-                "Failed to prune task history",
-                details=str(e),
-            ) from e
+            with self._pool.connection() as conn:
+                removed = conn.execute(
+                    "DELETE FROM task_history WHERE completed_at IS NOT NULL "
+                    "AND completed_at < now() - make_interval(days => %s)",
+                    (max_age_days,),
+                ).rowcount
+        except psycopg.Error as e:
+            raise database_error("Failed to prune task history", e) from None
+        if removed:
+            logger.info(
+                "Pruned %d task history entries older than %d days",
+                removed,
+                max_age_days,
+            )
+        return removed
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _row_to_record(row: Any) -> FilingRecord:
-        """Convert a SQLite Row to a FilingRecord dataclass."""
+    def _row_to_record(row: tuple[Any, ...]) -> FilingRecord:
+        """Convert a ``filings`` row (``_FILING_COLUMNS`` order) to a FilingRecord."""
+        filing_date: date = row[3]
         return FilingRecord(
-            id=row["id"],
-            ticker=row["ticker"],
-            form_type=row["form_type"],
-            filing_date=row["filing_date"],
-            accession_number=row["accession_number"],
-            chunk_count=row["chunk_count"],
-            ingested_at=row["ingested_at"],
+            id=row[0],
+            ticker=row[1],
+            form_type=row[2],
+            filing_date=filing_date.isoformat(),
+            accession_number=row[4],
+            chunk_count=row[5],
+            ingested_at=_iso(row[6]) or "",
         )

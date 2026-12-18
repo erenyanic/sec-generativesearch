@@ -19,7 +19,7 @@ from rich.console import Console
 
 from sec_generative_search.cli._common import print_error, resolve_stamp
 from sec_generative_search.config.settings import get_settings
-from sec_generative_search.core.exceptions import DatabaseError
+from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
 from sec_generative_search.database import (
     ChromaDBClient,
     FilingStore,
@@ -55,7 +55,7 @@ def evict(
     ] = False,
 ) -> None:
     """
-    Drop filings older than the cutoff from ChromaDB and SQLite.
+    Drop filings older than the cutoff from ChromaDB and PostgreSQL.
 
     Composes :meth:`FilingStore.evict_expired` over the configured
     storage layer.  The cutoff comes from ``DB_RETENTION_MAX_AGE_DAYS``
@@ -111,7 +111,7 @@ def evict(
         f"(DB_RETENTION_MAX_AGE_DAYS="
         f"{settings.database.retention_max_age_days})\n"
         "  [red]This deletes the expired filings from both ChromaDB "
-        "and SQLite.[/red]\n"
+        "and PostgreSQL.[/red]\n"
     )
 
     if not yes:
@@ -128,7 +128,7 @@ def evict(
         registry = MetadataRegistry()
         store = FilingStore(chroma, registry)
         report = store.evict_expired(cutoff)
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Eviction failed",
             exc.message,
@@ -136,8 +136,8 @@ def evict(
         )
         raise typer.Exit(code=1) from None
     except KeyboardInterrupt:
-        # Best-effort message; the SQLite connection (if opened) will
-        # close on interpreter shutdown.  The ChromaDB delete is
+        # Best-effort message; the pool (if opened) closes on
+        # interpreter shutdown.  The ChromaDB delete is
         # idempotent on a partial run, so a re-invocation is safe.
         console.print(
             "\n[yellow]Interrupted.[/yellow] Eviction may be partial — "

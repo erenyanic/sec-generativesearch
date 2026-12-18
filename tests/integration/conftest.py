@@ -39,6 +39,7 @@ from sec_generative_search.database import (
     FilingStore,
     MetadataRegistry,
 )
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.pipeline.orchestrator import ProcessedFiling
 from sec_generative_search.providers.base import (
     BaseEmbeddingProvider,
@@ -47,6 +48,7 @@ from sec_generative_search.providers.base import (
     GenerationResponse,
 )
 from sec_generative_search.search.retrieval import RetrievalService
+from tests.conftest import PostgresDatabase
 
 # ---------------------------------------------------------------------------
 # Deterministic keyword-bag embedder
@@ -223,10 +225,10 @@ def chroma(stamp: EmbedderStamp, tmp_path: Path) -> ChromaDBClient:
 
 
 @pytest.fixture
-def registry(tmp_path: Path) -> Iterator[MetadataRegistry]:
-    reg = MetadataRegistry(db_path=str(tmp_path / "metadata.sqlite"))
-    yield reg
-    reg.close()
+def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> MetadataRegistry:
+    """The registry on a throwaway PostgreSQL database (``tests/conftest.py``),
+    its tables emptied for the test; skips without the server (WI-1.4)."""
+    return MetadataRegistry(app_pool)
 
 
 @pytest.fixture

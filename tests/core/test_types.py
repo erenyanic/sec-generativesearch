@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 from sec_generative_search.core.types import (
-    BackupReport,
     CatalogueRefreshReport,
     Chunk,
     Citation,
@@ -36,7 +35,6 @@ from sec_generative_search.core.types import (
     PricingTier,
     ProviderCapability,
     ReindexReport,
-    RestoreReport,
     RetrievalResult,
     SearchResult,
     Segment,
@@ -627,8 +625,6 @@ class TestNoCredentialFieldsOnDomainTypes:
             EmbedderStamp,
             ReindexReport,
             EvictionReport,
-            BackupReport,
-            RestoreReport,
             ExportReport,
             ImportReport,
             CatalogueRefreshReport,

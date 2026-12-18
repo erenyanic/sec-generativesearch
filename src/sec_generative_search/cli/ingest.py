@@ -74,7 +74,7 @@ console = Console()
 
 ingest_app = typer.Typer(
     name="ingest",
-    help="Fetch and ingest SEC filings into ChromaDB + SQLite.",
+    help="Fetch and ingest SEC filings into ChromaDB + PostgreSQL.",
     no_args_is_help=True,
 )
 
@@ -147,14 +147,15 @@ def _build_pipeline() -> tuple[FilingFetcher, PipelineOrchestrator, MetadataRegi
     try:
         chroma = ChromaDBClient(stamp)
         registry = MetadataRegistry()
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Storage initialisation failed",
             exc.message,
             details=exc.details,
             hint=(
-                "Check DB_CHROMA_PATH / DB_METADATA_DB_PATH are writable and that "
-                "the existing collection's embedder stamp matches EMBEDDING_*."
+                "Check DB_CHROMA_PATH is writable, that PostgreSQL is reachable "
+                "(DB_HOST, DB_PASSWORD_FILE) and that the existing collection's "
+                "embedder stamp matches EMBEDDING_*."
             ),
         )
         raise typer.Exit(code=1) from None
@@ -182,7 +183,7 @@ def _process_and_store(
     """Persist a processed filing via :class:`FilingStore`.
 
     The dual-store coordinator owns the ChromaDB-first ordering + the
-    SQLite rollback semantics — the CLI never touches either backend
+    registry rollback semantics — the CLI never touches either backend
     directly.  ``register_if_new=False`` matches the carry-over path
     used for pre-checked callers.
     """

@@ -1,104 +1,90 @@
-"""Tests for :mod:`sec_generative_search.database.credentials` + migration v2.
+"""Tests for :mod:`sec_generative_search.database.credentials` on PostgreSQL (WI-1.4).
 
 Coverage:
 
-- Migration v2 creates ``provider_credentials`` and is idempotent.
 - ``EncryptedCredentialStore`` refuses construction without
-  ``DB_PERSIST_PROVIDER_CREDENTIALS=true`` or without the registry's
-  ``encrypted=True`` invariant.
+  ``DB_PERSIST_PROVIDER_CREDENTIALS=true``.
 - CRUD round-trips: set / get / upsert / delete / clear / list /
   count, with per-``user_id`` and per-``provider`` isolation.
+- Column encryption (D6, D61, D126): the table holds ciphertext only; a
+  value copied into another row, or altered, does not decrypt and is never
+  read as "no key"; a wrong master key refuses; the first data key is
+  added once, however many processes start at once.
 - Security: raw key never appears in audit log, ``__repr__``,
   serialised :class:`CredentialRecord` (which deliberately omits
   ``api_key`` from its frozen fields), or any read API except the
   explicit ``get`` path.
-- Schema-version stamping after migration v2.
 
-Notes on the SQLCipher-skipped path: ``pysqlcipher3`` is not part of the
-CI install (``[encryption]`` extra).  Tests
-that exercise SQL paths force-set ``MetadataRegistry._encrypted = True``
-under a ``# noqa: SLF001`` so the store's invariant check passes; the
-store is only validated against plain-sqlite3 SQL semantics, which is
-sufficient because SQLCipher's wire-level differences are confined to
-the ``PRAGMA key`` setup that the registry already owns.
+The tests need a throwaway PostgreSQL server (``app_pool``) and skip
+without one.
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
+import threading
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 
+import psycopg
 import pytest
 
 from sec_generative_search.config.settings import DatabaseSettings
-from sec_generative_search.core.exceptions import ConfigurationError
+from sec_generative_search.core.credentials import (
+    chain_resolvers,
+    encrypted_user_resolver,
+)
+from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey, new_data_key
+from sec_generative_search.core.exceptions import ColumnEncryptionError, ConfigurationError
 from sec_generative_search.core.logging import configure_logging
+from sec_generative_search.database.column_keys import (
+    load_column_master_key,
+    open_key_ring,
+)
 from sec_generative_search.database.credentials import (
     CredentialRecord,
     EncryptedCredentialStore,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
+from sec_generative_search.database.postgres import PostgresPool
+from tests.conftest import PostgresDatabase
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
 # ---------------------------------------------------------------------------
 
-
-@pytest.fixture
-def persist_settings(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> DatabaseSettings:
-    """A ``DatabaseSettings`` configured for credential persistence.
-
-    The path validator on :class:`DatabaseSettings` requires the
-    ``chroma_path`` / ``metadata_db_path`` to live inside cwd, so the
-    fixture ``chdir``s to ``tmp_path`` and uses ``./``-rooted paths
-    that resolve there.  This mirrors the established pattern in
-    ``tests/config/test_settings.py``.
-    """
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "chroma").mkdir()
-    return DatabaseSettings(
-        chroma_path="./chroma",
-        metadata_db_path="./meta.sqlite",
-        encryption_key="unit-test-key-not-a-secret",
-        persist_provider_credentials=True,
-    )
+pytestmark = pytest.mark.decision("D006", "D061", "D126")
 
 
 @pytest.fixture
-def encrypted_registry(persist_settings: DatabaseSettings) -> Iterator[MetadataRegistry]:
-    """A registry with ``encrypted`` forced ``True`` for SQL-path tests.
+def persist_settings() -> DatabaseSettings:
+    """A ``DatabaseSettings`` configured for credential persistence."""
+    return DatabaseSettings(persist_provider_credentials=True)
 
-    pysqlcipher3 is not installed in CI; the registry would honestly
-    report ``encrypted=False`` and the credential store would refuse to
-    construct.  Force the flag so the SQL paths can be exercised on
-    plain sqlite3 — the wire-level encryption is the registry's
-    responsibility, validated separately in ``test_metadata.py``.
 
-    ``persist_settings`` already ``chdir``'d to ``tmp_path``, so the
-    relative ``metadata_db_path`` resolves correctly.
-    """
-    registry = MetadataRegistry(
-        db_path=persist_settings.metadata_db_path,
-        encryption_key=persist_settings.encryption_key,
-    )
-    registry._encrypted = True
-    try:
-        yield registry
-    finally:
-        registry.close()
+@pytest.fixture
+def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> MetadataRegistry:
+    """The registry on the module's database, its tables emptied for the test."""
+    return MetadataRegistry(app_pool)
 
 
 @pytest.fixture
 def encrypted_store(
-    encrypted_registry: MetadataRegistry,
+    registry: MetadataRegistry,
+    key_ring: ColumnKeyRing,
     persist_settings: DatabaseSettings,
 ) -> EncryptedCredentialStore:
-    return EncryptedCredentialStore(encrypted_registry, settings=persist_settings)
+    return EncryptedCredentialStore(registry, key_ring=key_ring, settings=persist_settings)
+
+
+def _stored(database: PostgresDatabase) -> list[tuple[str, str, bytes]]:
+    """Every stored row as the owner reads it: user id, provider, the raw column."""
+    with database.connect(database.owner) as conn:
+        rows = conn.execute(
+            "SELECT user_id, provider, api_key FROM provider_credentials ORDER BY 1, 2"
+        ).fetchall()
+    return [(str(u), str(p), bytes(v)) for u, p, v in rows]
 
 
 @pytest.fixture
@@ -130,95 +116,17 @@ def audit_caplog(
 
 
 # ---------------------------------------------------------------------------
-# Migration v2 — provider_credentials table creation + stamping
-# ---------------------------------------------------------------------------
-
-
-class TestMigrationV2:
-    def test_creates_provider_credentials_table(self, tmp_path: Path) -> None:
-        """First-time open runs migration v2 and creates the table."""
-        registry = MetadataRegistry(db_path=str(tmp_path / "meta.sqlite"))
-        try:
-            row = registry._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='provider_credentials'"
-            ).fetchone()
-            assert row is not None
-        finally:
-            registry.close()
-
-    def test_stamps_schema_version_at_v2(self, tmp_path: Path) -> None:
-        registry = MetadataRegistry(db_path=str(tmp_path / "meta.sqlite"))
-        try:
-            versions = [
-                row[0]
-                for row in registry._conn.execute(
-                    "SELECT version FROM schema_version ORDER BY version"
-                ).fetchall()
-            ]
-            assert 1 in versions
-            assert 2 in versions
-        finally:
-            registry.close()
-
-    def test_migration_is_idempotent(self, tmp_path: Path) -> None:
-        """Re-opening the database does not re-apply v2 (which would
-        ``INSERT`` a duplicate version row and violate the PK)."""
-        path = str(tmp_path / "meta.sqlite")
-        MetadataRegistry(db_path=path).close()
-        # Second open must succeed; the schema_version PK would reject
-        # any duplicate stamp attempt.
-        registry = MetadataRegistry(db_path=path)
-        try:
-            stamps = registry._conn.execute(
-                "SELECT COUNT(*) FROM schema_version WHERE version = 2"
-            ).fetchone()[0]
-            assert stamps == 1
-        finally:
-            registry.close()
-
-
-# ---------------------------------------------------------------------------
 # Construction guards
 # ---------------------------------------------------------------------------
 
 
-class TestConstructionGuards:
+class TestPersistenceToggle:
     def test_refuses_when_persist_disabled(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
+        self, registry: MetadataRegistry, key_ring: ColumnKeyRing
     ) -> None:
-        monkeypatch.chdir(tmp_path)
-        (tmp_path / "chroma").mkdir()
-        registry = MetadataRegistry(db_path="./meta.sqlite")
-        try:
-            settings = DatabaseSettings(
-                chroma_path="./chroma",
-                metadata_db_path="./meta.sqlite",
-                persist_provider_credentials=False,
-            )
-            with pytest.raises(ConfigurationError, match="DB_PERSIST_PROVIDER_CREDENTIALS"):
-                EncryptedCredentialStore(registry, settings=settings)
-        finally:
-            registry.close()
-
-    def test_refuses_when_registry_not_encrypted(
-        self,
-        persist_settings: DatabaseSettings,
-        tmp_path: Path,
-    ) -> None:
-        """An unencrypted registry MUST be refused even when persistence
-        is on — settings validation catches this at load, but the store
-        re-checks defensively because a hand-crafted registry could
-        bypass the settings layer entirely."""
-        # cwd is already tmp_path (via the persist_settings fixture).
-        registry = MetadataRegistry(db_path="./meta_alt.sqlite")
-        # registry.encrypted is False (no key, no driver)
-        try:
-            with pytest.raises(ConfigurationError, match="without SQLCipher"):
-                EncryptedCredentialStore(registry, settings=persist_settings)
-        finally:
-            registry.close()
+        settings = DatabaseSettings(persist_provider_credentials=False)
+        with pytest.raises(ConfigurationError, match="DB_PERSIST_PROVIDER_CREDENTIALS"):
+            EncryptedCredentialStore(registry, key_ring=key_ring, settings=settings)
 
 
 # ---------------------------------------------------------------------------
@@ -310,37 +218,189 @@ class TestCRUD:
     def test_rotation_preserves_created_at_and_bumps_updated_at(
         self,
         encrypted_store: EncryptedCredentialStore,
-        encrypted_registry: MetadataRegistry,
-        monkeypatch: pytest.MonkeyPatch,
+        empty_tables: PostgresDatabase,
     ) -> None:
         """One row per ``(user_id, provider)``; a rotation keeps its history."""
-        stamps = iter(
-            [
-                datetime(2026, 1, 1, tzinfo=UTC),
-                datetime(2026, 2, 1, tzinfo=UTC),
-            ]
-        )
-
-        class _Clock:
-            @staticmethod
-            def now(tz: object = None) -> datetime:
-                return next(stamps)
-
-        monkeypatch.setattr("sec_generative_search.database.credentials.datetime", _Clock)
-
         encrypted_store.set("u", "openai", "sk-old-1234567890")
-        encrypted_store.set("u", "openai", "sk-new-ABCDEFGHIJ")
-
-        rows = encrypted_registry._conn.execute(
-            "SELECT api_key, created_at, updated_at FROM provider_credentials"
-        ).fetchall()
-        assert [tuple(row) for row in rows] == [
-            (
-                "sk-new-ABCDEFGHIJ",
-                "2026-01-01T00:00:00+00:00",
-                "2026-02-01T00:00:00+00:00",
+        with empty_tables.connect(empty_tables.owner) as conn:
+            conn.execute(
+                "UPDATE provider_credentials SET created_at = '2026-01-01T00:00:00Z', "
+                "updated_at = '2026-01-01T00:00:00Z'"
             )
-        ]
+        encrypted_store.set("u", "openai", "sk-new-ABCDEFGHIJ")
+        with empty_tables.connect(empty_tables.owner) as conn:
+            rows = conn.execute(
+                "SELECT created_at = '2026-01-01T00:00:00Z', "
+                "updated_at > '2026-01-01T00:00:00Z' FROM provider_credentials"
+            ).fetchall()
+        assert rows == [(True, True)]
+        assert encrypted_store.get("u", "openai") == "sk-new-ABCDEFGHIJ"
+
+
+# ---------------------------------------------------------------------------
+# Column encryption (D6, D61, D126; WI-1.4)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.security
+@pytest.mark.decision("D006", "D061", "D126")
+class TestColumnEncryption:
+    def test_the_stored_keys_are_ciphertext_in_the_table(
+        self, encrypted_store: EncryptedCredentialStore, empty_tables: PostgresDatabase
+    ) -> None:
+        plaintext = "sk-NEEDLE-stored-1234567890"  # pragma: allowlist secret
+        encrypted_store.set("__admin__", "openai", plaintext)
+        ((user, provider, raw),) = _stored(empty_tables)
+        assert (user, provider) == ("__admin__", "openai")
+        assert plaintext.encode() not in raw and b"NEEDLE" not in raw
+        assert raw[:5] == b"\x01\x00\x00\x00\x01", "format 1, data key version 1"
+        assert len(raw) == 1 + 4 + 12 + len(plaintext) + 16
+        assert encrypted_store.get("__admin__", "openai") == plaintext
+
+    def test_each_write_uses_a_fresh_nonce(
+        self, encrypted_store: EncryptedCredentialStore, empty_tables: PostgresDatabase
+    ) -> None:
+        encrypted_store.set("u", "openai", "sk-same-1234567890")
+        first = _stored(empty_tables)[0][2]
+        encrypted_store.set("u", "openai", "sk-same-1234567890")
+        second = _stored(empty_tables)[0][2]
+        assert first != second
+
+    @pytest.mark.parametrize(
+        ("to_user", "to_provider"),
+        [("thief-NEEDLE", "openai"), ("victim-NEEDLE", "anthropic")],
+    )
+    def test_a_value_copied_to_another_row_fails_closed(
+        self,
+        encrypted_store: EncryptedCredentialStore,
+        empty_tables: PostgresDatabase,
+        to_user: str,
+        to_provider: str,
+    ) -> None:
+        """A value moved into another row does not decrypt, and is never read as
+        "no key": the resolver chain must not fall through to another key."""
+        encrypted_store.set("victim-NEEDLE", "openai", "sk-victim-1234567890")
+        encrypted_store.set(to_user, to_provider, "sk-own-0987654321")
+        with empty_tables.connect(empty_tables.owner) as conn:
+            conn.execute(
+                "UPDATE provider_credentials SET api_key = "
+                "(SELECT api_key FROM provider_credentials "
+                "WHERE user_id = 'victim-NEEDLE' AND provider = 'openai') "
+                "WHERE user_id = %s AND provider = %s",
+                (to_user, to_provider),
+            )
+        with pytest.raises(ColumnEncryptionError) as refusal:
+            encrypted_store.get(to_user, to_provider)
+        assert "provider_credentials.api_key" in str(refusal.value)
+        assert "NEEDLE" not in str(refusal.value) and "sk-" not in str(refusal.value)
+        fallback = chain_resolvers(
+            encrypted_user_resolver(encrypted_store, to_user), lambda _p: "sk-env-fallback"
+        )
+        with pytest.raises(ColumnEncryptionError):
+            fallback(to_provider)
+
+    def test_an_altered_value_fails_closed(
+        self, encrypted_store: EncryptedCredentialStore, empty_tables: PostgresDatabase
+    ) -> None:
+        encrypted_store.set("u", "openai", "sk-victim-1234567890")
+        with empty_tables.connect(empty_tables.owner) as conn:
+            conn.execute(
+                "UPDATE provider_credentials SET api_key = "
+                "overlay(api_key placing '\\x00'::bytea from length(api_key))"
+            )
+        with pytest.raises(ColumnEncryptionError):
+            encrypted_store.get("u", "openai")
+
+    def test_another_master_key_cannot_open_the_data_keys(
+        self, encrypted_store: EncryptedCredentialStore, app_pool: PostgresPool
+    ) -> None:
+        encrypted_store.set("u", "openai", "sk-victim-1234567890")
+        with pytest.raises(ColumnEncryptionError, match="data key"):
+            open_key_ring(app_pool, FileMasterKey(secrets.token_bytes(32)))
+
+    def test_the_first_data_key_is_added_once_by_concurrent_starts(
+        self,
+        app_pool: PostgresPool,
+        empty_tables: PostgresDatabase,
+        master_key: FileMasterKey,
+    ) -> None:
+        start = threading.Barrier(4)
+        rings: list[ColumnKeyRing | BaseException] = []
+
+        def open_one() -> None:
+            start.wait()
+            try:
+                rings.append(open_key_ring(app_pool, master_key))
+            except BaseException as exc:  # reported by the assertion below
+                rings.append(exc)
+
+        threads = [threading.Thread(target=open_one) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert all(isinstance(ring, ColumnKeyRing) for ring in rings), rings
+        with empty_tables.connect(empty_tables.owner) as conn:
+            assert conn.execute("SELECT version FROM column_data_keys").fetchall() == [(1,)]
+        sealed = rings[0].encrypt(  # type: ignore[union-attr]
+            b"x", table="provider_credentials", column="api_key", row_id=("u", "p")
+        )
+        for ring in rings[1:]:
+            assert (
+                ring.decrypt(  # type: ignore[union-attr]
+                    sealed, table="provider_credentials", column="api_key", row_id=("u", "p")
+                )
+                == b"x"
+            )
+
+    def test_a_first_key_added_meanwhile_by_another_process_is_used(
+        self,
+        app_pool: PostgresPool,
+        empty_tables: PostgresDatabase,
+        master_key: FileMasterKey,
+    ) -> None:
+        """Another process adds version 1 after this one read an empty table: its
+        insert waits for the other's, does nothing, and both use the one stored key."""
+        other = new_data_key(master_key, 1)
+        with empty_tables.connect(empty_tables.owner) as conn:
+            conn.execute("INSERT INTO column_data_keys (version, locked) VALUES (1, %s)", (other,))
+            results: list[ColumnKeyRing | BaseException] = []
+
+            def open_one() -> None:
+                try:
+                    results.append(open_key_ring(app_pool, master_key))
+                except BaseException as exc:  # reported by the assertion below
+                    results.append(exc)
+
+            thread = threading.Thread(target=open_one)
+            thread.start()
+            thread.join(timeout=1)
+            assert results == [], "it waits on the other process's uncommitted key"
+            conn.commit()
+        thread.join(timeout=30)
+        assert len(results) == 1 and isinstance(results[0], ColumnKeyRing), results
+        with empty_tables.connect(empty_tables.owner) as conn:
+            stored = conn.execute("SELECT version, locked FROM column_data_keys").fetchall()
+        assert stored == [(1, other)]
+
+    def test_the_app_cannot_change_or_remove_a_data_key(
+        self, key_ring: ColumnKeyRing, app_pool: PostgresPool
+    ) -> None:
+        for statement in (
+            "UPDATE column_data_keys SET locked = ''::bytea",
+            "DELETE FROM column_data_keys",
+            "TRUNCATE column_data_keys",
+        ):
+            with app_pool.connection() as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+                conn.execute(statement)
+
+    def test_a_missing_master_key_refuses(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigurationError, match="DB_COLUMN_MASTER_KEY_FILE"):
+            load_column_master_key(DatabaseSettings())
+        missing = DatabaseSettings(column_master_key_file=str(tmp_path / "absent"))
+        with pytest.raises(ConfigurationError, match="missing") as refusal:
+            load_column_master_key(missing)
+        assert str(tmp_path) not in str(refusal.value)
 
 
 # ---------------------------------------------------------------------------

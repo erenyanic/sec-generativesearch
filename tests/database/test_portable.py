@@ -34,7 +34,9 @@ from sec_generative_search.database import (
     PortableExportService,
     PortableImportService,
 )
+from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.pipeline.orchestrator import ProcessedFiling
+from tests.conftest import PostgresDatabase
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -112,11 +114,10 @@ def _processed(
 
 def _seed_two_filings(
     chroma_path: str,
-    metadata_db_path: str,
+    registry: MetadataRegistry,
     stamp: EmbedderStamp,
 ) -> None:
     chroma = ChromaDBClient(stamp, chroma_path=chroma_path)
-    registry = MetadataRegistry(db_path=metadata_db_path)
     try:
         for ticker, accession in (
             ("AAPL", "0000320193-23-000077"),
@@ -130,8 +131,13 @@ def _seed_two_filings(
             chroma.store_filing(pf)
             registry.register_filing(pf.filing_id, pf.ingest_result.chunk_count)
     finally:
-        registry.close()
         del chroma
+
+
+def _target(registry: MetadataRegistry) -> MetadataRegistry:
+    """The import target: the module's one database, its filings removed first."""
+    registry.clear_all()
+    return registry
 
 
 # ---------------------------------------------------------------------------
@@ -145,8 +151,10 @@ def chroma_path(tmp_path: Path) -> str:
 
 
 @pytest.fixture
-def metadata_db_path(tmp_path: Path) -> str:
-    return str(tmp_path / "metadata.sqlite")
+def metadata_db_path(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> MetadataRegistry:
+    """The registry on the module's PostgreSQL database, its tables emptied for the
+    test (WI-1.4; the fixture keeps its old name to keep this file's diff small)."""
+    return MetadataRegistry(app_pool)
 
 
 @pytest.fixture
@@ -161,9 +169,9 @@ def stamp() -> EmbedderStamp:
 @pytest.fixture
 def seeded_storage(
     chroma_path: str,
-    metadata_db_path: str,
+    metadata_db_path: MetadataRegistry,
     stamp: EmbedderStamp,
-) -> tuple[str, str, EmbedderStamp]:
+) -> tuple[str, MetadataRegistry, EmbedderStamp]:
     _seed_two_filings(chroma_path, metadata_db_path, stamp)
     return chroma_path, metadata_db_path, stamp
 
@@ -176,7 +184,7 @@ def seeded_storage(
 class TestExportHappyPath:
     def test_export_writes_manifest_and_jsonl(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, stamp = seeded_storage
@@ -184,7 +192,7 @@ class TestExportHappyPath:
 
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         report = service.export(out)
 
@@ -227,13 +235,13 @@ class TestExportHappyPath:
 
     def test_filter_by_ticker(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         report = service.export(tmp_path / "export", tickers=["aapl"])
         assert report.filing_count == 1
@@ -248,13 +256,13 @@ class TestExportHappyPath:
 
     def test_filter_by_accession(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         report = service.export(
             tmp_path / "export",
@@ -271,14 +279,14 @@ class TestExportHappyPath:
 
     def test_progress_callback_emits_steps(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
         events: list[tuple[str, int, int]] = []
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         service.export(
             tmp_path / "export",
@@ -290,18 +298,16 @@ class TestExportHappyPath:
     def test_export_to_empty_storage_writes_zero_rows(
         self,
         chroma_path: str,
-        metadata_db_path: str,
+        metadata_db_path: MetadataRegistry,
         stamp: EmbedderStamp,
         tmp_path: Path,
     ) -> None:
         # Bring up the storage but keep it empty.
         ChromaDBClient(stamp, chroma_path=chroma_path)
-        registry = MetadataRegistry(db_path=metadata_db_path)
-        registry.close()
 
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         report = service.export(tmp_path / "export")
         assert report.filing_count == 0
@@ -317,7 +323,7 @@ class TestExportHappyPath:
 class TestExportRefuse:
     def test_refuses_non_empty_existing_dir_without_force(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
@@ -327,14 +333,14 @@ class TestExportRefuse:
 
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         with pytest.raises(DatabaseError, match="not empty"):
             service.export(out)
 
     def test_force_overwrites_existing_dir(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
@@ -344,37 +350,21 @@ class TestExportRefuse:
 
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         report = service.export(out, force=True)
         assert isinstance(report, ExportReport)
 
     def test_refuses_when_chroma_missing(
         self,
-        metadata_db_path: str,
+        metadata_db_path: MetadataRegistry,
         tmp_path: Path,
     ) -> None:
-        registry = MetadataRegistry(db_path=metadata_db_path)
-        registry.close()
         service = PortableExportService(
             chroma_path=str(tmp_path / "absent_chroma"),
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         with pytest.raises(DatabaseError, match="ChromaDB path not found"):
-            service.export(tmp_path / "export")
-
-    def test_refuses_when_sqlite_missing(
-        self,
-        chroma_path: str,
-        stamp: EmbedderStamp,
-        tmp_path: Path,
-    ) -> None:
-        ChromaDBClient(stamp, chroma_path=chroma_path)
-        service = PortableExportService(
-            chroma_path=chroma_path,
-            metadata_db_path=str(tmp_path / "absent.sqlite"),
-        )
-        with pytest.raises(DatabaseError, match="SQLite file not found"):
             service.export(tmp_path / "export")
 
 
@@ -384,9 +374,10 @@ class TestExportRefuse:
 
 
 class TestImportHappyPath:
+    @pytest.mark.decision("D069", "D133")
     def test_round_trip_export_then_import(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         src_chroma, src_sqlite, stamp = seeded_storage
@@ -395,16 +386,19 @@ class TestImportHappyPath:
         out = tmp_path / "export"
         exporter = PortableExportService(
             chroma_path=src_chroma,
-            metadata_db_path=src_sqlite,
+            registry=src_sqlite,
         )
         exporter.export(out)
+        exported = {
+            r.accession_number: (r.ticker, r.form_type, r.filing_date, r.chunk_count)
+            for r in src_sqlite.list_filings()
+        }
 
         # Import into a fresh, separate target deployment with the same
         # embedder dimension so ChromaDBClient can open the collection.
         target_chroma = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         target_chroma_client = ChromaDBClient(stamp, chroma_path=target_chroma)
-        target_registry = MetadataRegistry(db_path=target_sqlite)
+        target_registry = _target(src_sqlite)
         target_store = FilingStore(target_chroma_client, target_registry)
 
         embedder = _FakeEmbedder(dimension=stamp.dimension)
@@ -419,6 +413,12 @@ class TestImportHappyPath:
         # Target storage now has both filings.
         assert target_chroma_client.collection_count() == 6
         assert target_registry.count() == 2
+        # Each filing's row round-trips through PostgreSQL unchanged (WI-1.4).
+        imported = {
+            r.accession_number: (r.ticker, r.form_type, r.filing_date, r.chunk_count)
+            for r in target_registry.list_filings()
+        }
+        assert imported == exported
 
         # Embedder was called once per filing.
         assert sum(embedder.embed_calls) == 6
@@ -428,21 +428,20 @@ class TestImportHappyPath:
 
     def test_duplicate_accession_is_skipped(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         src_chroma, src_sqlite, stamp = seeded_storage
         out = tmp_path / "export"
         PortableExportService(
             chroma_path=src_chroma,
-            metadata_db_path=src_sqlite,
+            registry=src_sqlite,
         ).export(out)
 
         # Target already has one of the two accessions registered.
         target_chroma_path = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=target_chroma_path)
-        registry = MetadataRegistry(db_path=target_sqlite)
+        registry = _target(src_sqlite)
 
         # Pre-register the AAPL accession via a real ProcessedFiling
         # so both stores agree on the existing filing.
@@ -475,20 +474,19 @@ class TestImportHappyPath:
 
     def test_filter_by_ticker_on_import(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         src_chroma, src_sqlite, stamp = seeded_storage
         out = tmp_path / "export"
         PortableExportService(
             chroma_path=src_chroma,
-            metadata_db_path=src_sqlite,
+            registry=src_sqlite,
         ).export(out)
 
         target_chroma_path = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=target_chroma_path)
-        registry = MetadataRegistry(db_path=target_sqlite)
+        registry = _target(src_sqlite)
         store = FilingStore(chroma, registry)
 
         importer = PortableImportService(store, _FakeEmbedder(dimension=4))
@@ -510,14 +508,13 @@ class TestImportHappyPath:
 class TestImportRefuse:
     def test_refuses_non_directory_input(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
-        _, _, stamp = seeded_storage
+        _, source, stamp = seeded_storage
         target_chroma_path = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=target_chroma_path)
-        registry = MetadataRegistry(db_path=target_sqlite)
+        registry = _target(source)
         store = FilingStore(chroma, registry)
 
         importer = PortableImportService(store, _FakeEmbedder(dimension=4))
@@ -529,18 +526,17 @@ class TestImportRefuse:
 
     def test_refuses_missing_manifest(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
-        _, _, stamp = seeded_storage
+        _, source, stamp = seeded_storage
         bad = tmp_path / "broken"
         bad.mkdir()
         (bad / "chunks.jsonl").write_text("")
 
         target_chroma_path = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=target_chroma_path)
-        registry = MetadataRegistry(db_path=target_sqlite)
+        registry = _target(source)
         store = FilingStore(chroma, registry)
 
         importer = PortableImportService(store, _FakeEmbedder(dimension=4))
@@ -551,10 +547,10 @@ class TestImportRefuse:
 
     def test_refuses_wrong_format_version(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
-        _, _, stamp = seeded_storage
+        _, source, stamp = seeded_storage
         bad = tmp_path / "wrong"
         bad.mkdir()
         (bad / "manifest.json").write_text(
@@ -572,9 +568,8 @@ class TestImportRefuse:
         (bad / "chunks.jsonl").write_text("")
 
         target_chroma_path = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=target_chroma_path)
-        registry = MetadataRegistry(db_path=target_sqlite)
+        registry = _target(source)
         store = FilingStore(chroma, registry)
 
         importer = PortableImportService(store, _FakeEmbedder(dimension=4))
@@ -585,10 +580,10 @@ class TestImportRefuse:
 
     def test_refuses_malformed_jsonl(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
-        _, _, stamp = seeded_storage
+        _, source, stamp = seeded_storage
         bad = tmp_path / "broken"
         bad.mkdir()
         (bad / "manifest.json").write_text(
@@ -606,9 +601,8 @@ class TestImportRefuse:
         (bad / "chunks.jsonl").write_text("not json\n")
 
         target_chroma_path = str(tmp_path / "target_chroma")
-        target_sqlite = str(tmp_path / "target.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=target_chroma_path)
-        registry = MetadataRegistry(db_path=target_sqlite)
+        registry = _target(source)
         store = FilingStore(chroma, registry)
 
         importer = PortableImportService(store, _FakeEmbedder(dimension=4))
@@ -627,14 +621,14 @@ class TestImportRefuse:
 class TestSecurity:
     def test_export_files_are_owner_only(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
         out = tmp_path / "export"
         PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         ).export(out)
 
         for name in ("manifest.json", "chunks.jsonl"):
@@ -648,11 +642,11 @@ class TestSecurity:
     def test_export_has_no_credential_attributes(
         self,
         chroma_path: str,
-        metadata_db_path: str,
+        metadata_db_path: MetadataRegistry,
     ) -> None:
         bare = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         forbidden = (
             "api_key",
@@ -673,14 +667,13 @@ class TestSecurity:
 
     def test_import_has_no_credential_attributes(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
-        _, _, stamp = seeded_storage
+        _, source, stamp = seeded_storage
         chroma_path = str(tmp_path / "x_chroma")
-        sqlite_path = str(tmp_path / "x.sqlite")
         chroma = ChromaDBClient(stamp, chroma_path=chroma_path)
-        registry = MetadataRegistry(db_path=sqlite_path)
+        registry = source
         store = FilingStore(chroma, registry)
         try:
             importer = PortableImportService(store, _FakeEmbedder(dimension=4))
@@ -724,7 +717,7 @@ class TestSecurity:
 
     def test_refuses_symlink_in_lexical_parent_of_export_output(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
         chroma_path, metadata_db_path, _ = seeded_storage
@@ -735,24 +728,24 @@ class TestSecurity:
 
         service = PortableExportService(
             chroma_path=chroma_path,
-            metadata_db_path=metadata_db_path,
+            registry=metadata_db_path,
         )
         with pytest.raises(DatabaseError, match="symlink"):
             service.export(link / "export")
 
     def test_refuses_symlink_in_lexical_parent_of_import_input(
         self,
-        seeded_storage: tuple[str, str, EmbedderStamp],
+        seeded_storage: tuple[str, MetadataRegistry, EmbedderStamp],
         tmp_path: Path,
     ) -> None:
-        _, _, stamp = seeded_storage
+        _, source, stamp = seeded_storage
         target = tmp_path / "real"
         target.mkdir()
         link = tmp_path / "link"
         link.symlink_to(target)
 
         chroma = ChromaDBClient(stamp, chroma_path=str(tmp_path / "x_chroma"))
-        registry = MetadataRegistry(db_path=str(tmp_path / "x.sqlite"))
+        registry = source
         store = FilingStore(chroma, registry)
         try:
             importer = PortableImportService(store, _FakeEmbedder(dimension=4))

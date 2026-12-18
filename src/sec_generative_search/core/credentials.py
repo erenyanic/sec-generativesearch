@@ -9,8 +9,8 @@ internals other than the registry's class-level look-up.
 Three concerns live here:
 
 1. **The ``CredentialStore`` protocol** — the shape every credential
-   backend conforms to (in-memory session map, SQLCipher-encrypted
-   table, future remote KMS, ...).  Stores are keyed by an opaque
+   backend conforms to (in-memory session map, column-encrypted
+   PostgreSQL table, future remote KMS, ...).  Stores are keyed by an opaque
    ``key_id`` (``session_id`` for the in-memory store, ``user_id``
    for the encrypted store) — the protocol is intentionally agnostic
    to which one, because the resolver chain treats them uniformly.
@@ -30,9 +30,9 @@ Security contracts the rest of the package relies on:
 - The raw credential value MUST NOT appear in any log record, exception
   message, ``__repr__``, or persisted row.  Every audit-log call here
   passes the value through :func:`mask_secret`; the encrypted store
-  (see :mod:`database.credentials`) writes ciphertext under SQLCipher
-  and never echoes the plaintext back from any read API except the
-  explicit ``get`` path.
+  (see :mod:`database.credentials`) writes each value as column
+  ciphertext and never echoes the plaintext back from any read API
+  except the explicit ``get`` path.
 - ``InMemorySessionCredentialStore`` keys are opaque strings the caller
     mints.  The request layer owns generation (``secrets.token_urlsafe(32)``,
     HTTP-only ``Secure`` cookie, rotated on auth events).  This module

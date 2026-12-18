@@ -25,9 +25,9 @@ Trust model and load-bearing rules:
 3. The CLI resolver chain is ``encrypted-user (ADMIN_USER_ID="__admin__")
    → admin-env (default_api_key_resolver)`` — no header tier, no
    session tier (neither exists at the terminal).  The encrypted tier
-   is only added when both ``DB_PERSIST_PROVIDER_CREDENTIALS=true`` and
-   SQLCipher are configured; otherwise the chain collapses to admin-env
-   alone.  No ``--api-key`` flag on any command — the shell history
+   is only added when ``DB_PERSIST_PROVIDER_CREDENTIALS=true`` and the
+   column master key is configured; otherwise the chain collapses to
+   admin-env alone.  No ``--api-key`` flag on any command — the shell history
    and ``/proc/<pid>/environ`` footgun is intentional.
 4. ``rag query`` accepts a positional QUESTION and synthesises the
    ``QueryPlan`` itself.  The wire-tier ``/api/rag/query`` enforces a
@@ -205,9 +205,9 @@ def _build_api_key_resolver(registry: MetadataRegistry):
     tier (neither exists at the terminal).
 
     The encrypted-user tier is only added when both
-    ``DB_PERSIST_PROVIDER_CREDENTIALS=true`` *and* SQLCipher are
-    configured: :class:`EncryptedCredentialStore` refuses construction
-    otherwise.  A misconfigured environment is silently degraded to
+    ``DB_PERSIST_PROVIDER_CREDENTIALS=true`` *and* the column master key
+    are configured: :class:`EncryptedCredentialStore` refuses
+    construction otherwise.  A misconfigured environment is silently degraded to
     admin-env alone rather than failing closed — ``rag query`` should
     still work in Scenario A where the operator passes
     ``OPENAI_API_KEY`` directly.  The ``provider set`` command in
@@ -230,9 +230,9 @@ def _build_api_key_resolver(registry: MetadataRegistry):
 
     settings = get_settings()
     chain = []
-    if settings.database.persist_provider_credentials and registry.encrypted:
-        # Local import to avoid pulling sqlcipher symbols when the
-        # encrypted tier is not in play.
+    if settings.database.persist_provider_credentials:
+        # Local import keeps the stored-credential code off the
+        # admin-env-only path.
         from sec_generative_search.database.credentials import (
             EncryptedCredentialStore,
         )
@@ -241,9 +241,9 @@ def _build_api_key_resolver(registry: MetadataRegistry):
             store = EncryptedCredentialStore(registry)
             chain.append(encrypted_user_resolver(store, _ADMIN_USER_ID))
         except ConfigurationError:
-            # Defensive: settings validation should make this
-            # unreachable, but a hand-crafted registry could land
-            # here.  Fall through to admin-env silently.
+            # No column master key: fall through to admin-env silently.
+            # A stored value that does not decrypt is an error, never a
+            # fall-through.
             pass
 
     chain.append(default_api_key_resolver)
@@ -262,8 +262,7 @@ def _build_retrieval(
     """Build the retrieval primitive + open the registry handle.
 
     The registry handle is returned so the caller can compose the
-    encrypted-user resolver tier (which reuses the registry's
-    connection) without re-opening SQLite/SQLCipher.
+    encrypted-user resolver tier on the registry's pool.
     """
     settings = get_settings()
     embedding = settings.embedding
@@ -299,14 +298,15 @@ def _build_retrieval(
     try:
         chroma = ChromaDBClient(stamp)
         registry = MetadataRegistry()
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Storage initialisation failed",
             exc.message,
             details=exc.details,
             hint=(
-                "Check DB_CHROMA_PATH / DB_METADATA_DB_PATH are accessible and "
-                "that the existing collection's embedder stamp matches EMBEDDING_*."
+                "Check DB_CHROMA_PATH is accessible, that PostgreSQL is reachable "
+                "(DB_HOST, DB_PASSWORD_FILE) and that the existing collection's "
+                "embedder stamp matches EMBEDDING_*."
             ),
             output=output,
             error_code="storage_initialisation_failed",
@@ -913,7 +913,7 @@ def query(
     # Build routing hints (or hard-fail on a provider mismatch) BEFORE
     # touching the storage layer — a misconfigured flag combination is
     # a boundary error, not a runtime error, and surfacing it before any
-    # ChromaDB / SQLite open keeps the failure cheap and obvious.
+    # ChromaDB / PostgreSQL open keeps the failure cheap and obvious.
     routing_hints = _resolve_routing_hints(
         provider_name,
         openrouter_provider=openrouter_provider,
@@ -1443,7 +1443,7 @@ def chat(
 
     # Session-scope routing hints — built once, applied to every turn.
     # The hard-fail on provider mismatch fires before any storage open
-    # so the operator never opens an SQLite handle on a doomed session.
+    # so the operator never opens a database connection on a doomed session.
     routing_hints = _resolve_routing_hints(
         provider_name,
         openrouter_provider=openrouter_provider,

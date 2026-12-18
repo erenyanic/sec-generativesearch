@@ -15,10 +15,10 @@ Goals:
   and maps exception types to exit codes:
   - 0 — accepted, 1 — rejected / no key / unknown provider,
   - 2 — transient upstream (rate limit / timeout / other ProviderError).
-- ``provider set`` **hard-fails** with the single three-step hint when
-  any of (a) ``DB_PERSIST_PROVIDER_CREDENTIALS=true``, (b) SQLCipher
-  available (``registry.encrypted=True``) is missing; never falls back
-  to plaintext.  The hard-fail fires **before** the key prompt so the
+- ``provider set`` **hard-fails** with the single two-step hint when
+  either (a) ``DB_PERSIST_PROVIDER_CREDENTIALS=true`` or (b) the column
+  master key (``DB_COLUMN_MASTER_KEY_FILE``) is missing; never stores a
+  key in plaintext.  The hard-fail fires **before** the key prompt so the
   operator never pastes a credential into a doomed flow.
 - ``provider set`` happy path stores via ``EncryptedCredentialStore``,
   validates post-write, and prints only the masked tail.
@@ -47,6 +47,7 @@ from sec_generative_search.config.settings import (
 )
 from sec_generative_search.core.exceptions import (
     CatalogueRefreshError,
+    ConfigurationError,
     DatabaseError,
     ProviderAuthError,
     ProviderError,
@@ -79,18 +80,19 @@ def _stripped(output: str) -> str:
 class _FakeRegistry:
     """Stand-in for :class:`MetadataRegistry`.
 
-    Exposes the ``encrypted`` flag the provider CLI consults and a
-    ``close`` no-op so ``finally`` blocks do not blow up.
+    ``master_key_default`` stands for "the column master key is
+    configured": the patched ``process_key_ring`` reads it.  ``close``
+    is a no-op so ``finally`` blocks do not blow up.
     """
 
     instances: ClassVar[list[_FakeRegistry]] = []
-    encrypted_default: ClassVar[bool] = False
+    master_key_default: ClassVar[bool] = False
     raise_on_construct: ClassVar[BaseException | None] = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         if type(self).raise_on_construct is not None:
             raise type(self).raise_on_construct
-        self.encrypted = type(self).encrypted_default
+        self.pool = object()
         self.closed = False
         _FakeRegistry.instances.append(self)
 
@@ -168,9 +170,25 @@ def app() -> typer.Typer:
 
 
 @pytest.fixture(autouse=True)
+def _fake_key_ring(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The column key ring as ``provider set`` opens it: refused unless the
+    test says the master key is configured."""
+    import sec_generative_search.database.column_keys as column_keys
+
+    def process_key_ring(_pool: Any, _settings: Any = None) -> object:
+        if not _FakeRegistry.master_key_default:
+            raise ConfigurationError(
+                "Column encryption has no master key: set DB_COLUMN_MASTER_KEY_FILE."
+            )
+        return object()
+
+    monkeypatch.setattr(column_keys, "process_key_ring", process_key_ring)
+
+
+@pytest.fixture(autouse=True)
 def _reset_doubles() -> Any:
     _FakeRegistry.instances.clear()
-    _FakeRegistry.encrypted_default = False
+    _FakeRegistry.master_key_default = False
     _FakeRegistry.raise_on_construct = None
     _FakeStore.instances.clear()
     _FakeStore.raise_on_construct = None
@@ -433,19 +451,18 @@ class TestProviderValidate:
 
 class TestProviderSetHardFail:
     """When the encrypted store is unavailable ``set`` MUST refuse —
-    never write to plaintext SQLite.
+    never store a key in plaintext.
 
-    The hint must name **all three** opt-in steps (extra / key /
-    persist toggle) so the operator does not have to guess which one
-    is missing.  We assert all three keywords appear in the hint
-    string.
+    The hint must name **both** opt-in steps (persist toggle, column
+    master key) so the operator does not have to guess which one is
+    missing.
     """
 
-    def _assert_three_step_hint(self, output: str) -> None:
+    def _assert_two_step_hint(self, output: str) -> None:
         flat = _stripped(output)
-        assert "[encryption]" in flat
-        assert "DB_ENCRYPTION_KEY" in flat
         assert "DB_PERSIST_PROVIDER_CREDENTIALS" in flat
+        assert "DB_COLUMN_MASTER_KEY_FILE" in flat
+        assert "[encryption]" not in flat and "DB_ENCRYPTION_KEY" not in flat
 
     def test_persist_off_hard_fails(
         self,
@@ -456,23 +473,23 @@ class TestProviderSetHardFail:
         """Persistence disabled — refuse without prompting for a key."""
         result = runner.invoke(app, ["provider", "set", "openai"], input="sk-must-never-be-read\n")
         assert result.exit_code == 1
-        self._assert_three_step_hint(result.output)
+        self._assert_two_step_hint(result.output)
         # No FakeStore was ever constructed.
         assert _FakeStore.instances == []
 
-    def test_persist_on_but_registry_unencrypted_hard_fails(
+    def test_persist_on_but_no_column_master_key_hard_fails(
         self,
         runner: CliRunner,
         app: typer.Typer,
         patch_registry: None,
         patch_settings_persist_on: None,
     ) -> None:
-        """``persist=true`` but SQLCipher missing (registry.encrypted=False)
-        MUST refuse — writing plaintext is the trap."""
-        _FakeRegistry.encrypted_default = False
+        """``persist=true`` but no column master key MUST refuse before the
+        prompt — a stored key is always ciphertext."""
+        _FakeRegistry.master_key_default = False
         result = runner.invoke(app, ["provider", "set", "openai"], input="sk-must-never-be-read\n")
         assert result.exit_code == 1
-        self._assert_three_step_hint(result.output)
+        self._assert_two_step_hint(result.output)
         assert _FakeStore.instances == []
 
     def test_hard_fail_runs_before_key_prompt(
@@ -488,7 +505,7 @@ class TestProviderSetHardFail:
         # error on EOF before printing the hard-fail envelope.
         result = runner.invoke(app, ["provider", "set", "openai"], input="")
         assert result.exit_code == 1
-        self._assert_three_step_hint(result.output)
+        self._assert_two_step_hint(result.output)
 
     def test_unknown_provider_rejected_before_anything(
         self,
@@ -516,7 +533,7 @@ class TestProviderSetHappy:
         patch_store: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
         monkeypatch.setattr(
             provider_module,
             "validate_credential",
@@ -548,7 +565,7 @@ class TestProviderSetHappy:
         patch_store: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
 
         called: list[tuple] = []
 
@@ -579,7 +596,7 @@ class TestProviderSetHappy:
         automation can react.  The credential is still stored (the
         rejection is a verdict on the *key*, not on the write); the
         message says so."""
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
         monkeypatch.setattr(
             provider_module,
             "validate_credential",
@@ -605,7 +622,7 @@ class TestProviderSetHappy:
         """A transient upstream failure during post-write validation
         MUST NOT exit non-zero — the credential is stored, the
         validation just happened to be inconclusive."""
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
 
         def _raise(*_a: Any, **_kw: Any) -> bool:
             raise ProviderTimeoutError("ten seconds")
@@ -627,7 +644,7 @@ class TestProviderSetHappy:
         patch_settings_persist_on: None,
         patch_store: None,
     ) -> None:
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
         result = runner.invoke(
             app,
             ["provider", "set", "openai"],
@@ -688,7 +705,7 @@ class TestProviderSecurity:
         patch_store: None,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
         canary = "sk-set-canary-paste-must-never-leak"  # pragma: allowlist secret
         monkeypatch.setattr(
             provider_module,
@@ -712,12 +729,11 @@ class TestProviderSecurity:
         before any prompt fires."""
         result = runner.invoke(app, ["provider", "set", "openai"], input="")
         assert result.exit_code == 1
-        # Hint mentions all three steps — operator does not have to
-        # guess which one is missing.
+        # Hint mentions both steps — operator does not have to guess
+        # which one is missing.
         flat = _stripped(result.output)
-        assert "[encryption]" in flat
-        assert "DB_ENCRYPTION_KEY" in flat
         assert "DB_PERSIST_PROVIDER_CREDENTIALS" in flat
+        assert "DB_COLUMN_MASTER_KEY_FILE" in flat
 
     def test_provider_cli_does_not_honour_demo_mode(
         self,
@@ -730,7 +746,7 @@ class TestProviderSecurity:
     ) -> None:
         """``API_DEMO_MODE`` is an API-tier control; the operator CLI
         does not consult it (mirrors ``cli.manage``'s same discipline)."""
-        _FakeRegistry.encrypted_default = True
+        _FakeRegistry.master_key_default = True
         monkeypatch.setenv("API_DEMO_MODE", "true")
         monkeypatch.setattr(
             provider_module,

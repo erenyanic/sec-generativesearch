@@ -338,6 +338,11 @@ DB_PORT: Final = _terminal(
 DB_NAME: Final = _terminal("DB_NAME", "database", Kind.STR, "sec_gs")
 DB_ROLE: Final = _terminal("DB_ROLE", "database", Kind.STR, "sec_gs_app")
 DB_PASSWORD_FILE: Final = _terminal("DB_PASSWORD_FILE", "database", Kind.OPTIONAL_STR, None)
+# The column master key's secret file (D6, D61): the API and the CLI refuse to start
+# without it.  The key itself never enters the environment or the database.
+DB_COLUMN_MASTER_KEY_FILE: Final = _terminal(
+    "DB_COLUMN_MASTER_KEY_FILE", "database", Kind.OPTIONAL_STR, None
+)
 # The static default; the deployment profile fills it when it is not set.
 DB_MAX_FILINGS: Final = _terminal("DB_MAX_FILINGS", "database", Kind.INT, 2500)
 DB_RETENTION_MAX_AGE_DAYS: Final = _terminal(
@@ -595,12 +600,6 @@ def _local_only_knobs_hold(values: Mapping[str, object]) -> bool:
     return all(values[entry.key] == entry.default for entry in _LOCAL_ONLY_EMBEDDING_KEYS)
 
 
-def _persisted_credentials_hold(values: Mapping[str, object]) -> bool:
-    # DB_ENCRYPTION_KEY holds the resolved key, file form included: the
-    # catalogue validator runs after ``_resolve_encryption_key``.
-    return not values[DB_PERSIST_PROVIDER_CREDENTIALS.key] or bool(values[DB_ENCRYPTION_KEY.key])
-
-
 def _postgres_password_holds(values: Mapping[str, object]) -> bool:
     return not values[DB_HOST.key] or bool(values[DB_PASSWORD_FILE.key])
 
@@ -628,17 +627,6 @@ CROSS_CHECKS: Final[tuple[CrossCheck, ...]] = (
             "third-party call at every boot)."
         ),
         holds=_local_only_knobs_hold,
-    ),
-    CrossCheck(
-        rule_id="persisted-credentials-need-sqlcipher",
-        section="database",
-        keys=(DB_PERSIST_PROVIDER_CREDENTIALS.key, DB_ENCRYPTION_KEY.key),
-        rule=(
-            "DB_PERSIST_PROVIDER_CREDENTIALS=true requires SQLCipher encryption. Configure "
-            "DB_ENCRYPTION_KEY (or DB_ENCRYPTION_KEY_FILE), or set "
-            "DB_PERSIST_PROVIDER_CREDENTIALS=false to disable the encrypted credential store."
-        ),
-        holds=_persisted_credentials_hold,
     ),
     CrossCheck(
         rule_id="postgres-host-needs-password-file",

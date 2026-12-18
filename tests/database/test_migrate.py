@@ -28,7 +28,7 @@ from sec_generative_search.database.schema import (
     expected_version,
     load_migrations,
 )
-from tests.database.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D54")]
 
@@ -55,14 +55,22 @@ def _recorded(database: PostgresDatabase) -> list[tuple[int, str, str]]:
 
 
 def _locks_held(admin: psycopg.Connection, database: PostgresDatabase) -> int:
-    """Advisory locks still granted in *database*: a finished run holds none."""
-    row = admin.execute(
-        "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
-        "WHERE l.locktype = 'advisory' AND l.granted AND d.datname = %s",
-        (database.name,),
-    ).fetchone()
-    assert row is not None
-    return int(row[0])
+    """Advisory locks still granted in *database*: a finished run holds none.
+
+    The runner's connection is closed when it returns, but its server process
+    lets go a moment later, so a count above zero is read again for up to 5 s.
+    """
+    deadline = time.monotonic() + 5
+    while True:
+        row = admin.execute(
+            "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+            "WHERE l.locktype = 'advisory' AND l.granted AND d.datname = %s",
+            (database.name,),
+        ).fetchone()
+        assert row is not None
+        if int(row[0]) == 0 or time.monotonic() > deadline:
+            return int(row[0])
+        time.sleep(0.05)
 
 
 def _exists(database: PostgresDatabase, relation: str) -> bool:
@@ -260,8 +268,10 @@ class TestApplying:
         (files / f"{len(before) + 1:04d}_commits.sql").write_text(
             "CREATE TABLE early (i int);\nCOMMIT;\n", encoding="utf-8"
         )
-        with pytest.raises(DatabaseError, match="ended its own transaction"):
+        with pytest.raises(DatabaseError, match="controls its own transaction") as refusal:
             _run(fresh_database, files)
+        assert "line 2" in str(refusal.value) and "COMMIT" in str(refusal.value)
+        assert not _exists(fresh_database, "early"), "refused before any of it ran"
         assert _recorded(fresh_database) == before
 
     def test_a_no_transaction_file_runs_outside_a_transaction(
@@ -282,6 +292,122 @@ class TestApplying:
             assert conn.execute(
                 "SELECT indisvalid FROM pg_index WHERE indexrelid = 't_i'::regclass"
             ).fetchone() == (True,)
+
+
+# Files that end their own transaction, by the case WI-1.4's build note names.
+_OWN_TXN: dict[str, str] = {
+    "a trailing commit": "CREATE TABLE a (i int);\nCOMMIT;\n",
+    "commit then a failure": "CREATE TABLE a (i int);\nCOMMIT;\nSELECT 'x'::int;\n",
+    "commit and chain then success": "CREATE TABLE a (i int);\nCOMMIT AND CHAIN;\n"
+    "CREATE TABLE b (i int);\n",
+    "rollback and chain then success": "CREATE TABLE a (i int);\nROLLBACK AND CHAIN;\n"
+    "CREATE TABLE b (i int);\n",
+    "commit and chain then a failure": "CREATE TABLE a (i int);\nCOMMIT AND CHAIN;\n"
+    "SELECT 'x'::int;\n",
+    "rollback and chain, a change, commit and chain, a failure": (
+        "CREATE TABLE a (i int);\nROLLBACK AND CHAIN;\nCREATE TABLE b (i int);\n"
+        "COMMIT AND CHAIN;\nSELECT 'x'::int;\n"
+    ),
+}
+
+
+class TestFilesThatEndTheirOwnTransaction:
+    """WI-1.4's build note: the text scan refuses before a file runs, and the server's
+    transaction ID catches what the scan misses (here the scan is switched off)."""
+
+    @pytest.fixture
+    def pending(self, fresh_database: PostgresDatabase, files: Path) -> Path:
+        _run(fresh_database, files)
+        return files / f"{len(_recorded(fresh_database)) + 1:04d}_pending.sql"
+
+    @pytest.fixture
+    def no_scan(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(migrate, "find_transaction_control", lambda _text: None)
+
+    @pytest.mark.parametrize("body", _OWN_TXN.values(), ids=_OWN_TXN.keys())
+    def test_the_scan_refuses_every_case_before_it_runs(
+        self, fresh_database: PostgresDatabase, files: Path, pending: Path, body: str
+    ) -> None:
+        before = _recorded(fresh_database)
+        pending.write_text(body, encoding="utf-8")
+        with pytest.raises(DatabaseError, match="controls its own transaction; nothing"):
+            _run(fresh_database, files)
+        assert not _exists(fresh_database, "a") and not _exists(fresh_database, "b")
+        assert _recorded(fresh_database) == before
+
+    @pytest.mark.parametrize(
+        ("case", "message", "committed"),
+        [
+            ("a trailing commit", "ended its own transaction; part of it may be committed", "a"),
+            ("commit then a failure", "failed and was not recorded; part of it may be", "a"),
+            ("commit and chain then success", "ended its own transaction; part of it may", "a"),
+            ("rollback and chain then success", r"ended its own transaction\.", None),
+            ("commit and chain then a failure", "failed and was not recorded; part of it", "a"),
+        ],
+    )
+    def test_the_server_proves_the_rest_and_says_what_may_be_committed(
+        self,
+        fresh_database: PostgresDatabase,
+        files: Path,
+        pending: Path,
+        no_scan: None,
+        case: str,
+        message: str,
+        committed: str | None,
+    ) -> None:
+        before = _recorded(fresh_database)
+        pending.write_text(_OWN_TXN[case], encoding="utf-8")
+        with pytest.raises(DatabaseError, match=message):
+            _run(fresh_database, files)
+        assert _recorded(fresh_database) == before, "never recorded"
+        assert not _exists(fresh_database, "b"), "the part after the chain rolled back"
+        assert _exists(fresh_database, "a") == (committed == "a")
+
+    def test_only_the_scan_sees_a_rollback_chain_before_a_commit_chain(
+        self, fresh_database: PostgresDatabase, files: Path, pending: Path, no_scan: None
+    ) -> None:
+        """The first transaction rolled back, so the server cannot tell that the second
+        committed: the reason the scan runs first."""
+        before = _recorded(fresh_database)
+        pending.write_text(
+            _OWN_TXN["rollback and chain, a change, commit and chain, a failure"], "utf-8"
+        )
+        with pytest.raises(DatabaseError, match=r"failed and was not recorded\. "):
+            _run(fresh_database, files)
+        assert _recorded(fresh_database) == before
+        assert _exists(fresh_database, "b"), "committed, and not provable by the server"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "-- COMMIT;\n/* END; */\nCREATE TABLE a (i int);\n",
+            "CREATE TABLE a (i int);\nDO $$ BEGIN PERFORM 1; END $$;\n",
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\n"
+            "CREATE TABLE a (i int);\n",
+            "SAVEPOINT s;\nCREATE TABLE b (i int);\nROLLBACK TO SAVEPOINT s;\n"
+            "CREATE TABLE a (i int);\nRELEASE SAVEPOINT s;\n",
+        ],
+        ids=["comments", "a do body", "a begin atomic body", "savepoints"],
+    )
+    def test_comments_bodies_and_savepoints_apply(
+        self, fresh_database: PostgresDatabase, files: Path, pending: Path, body: str
+    ) -> None:
+        pending.write_text(body, encoding="utf-8")
+        assert _run(fresh_database, files).applied == (pending.name,)
+        assert _exists(fresh_database, "a") and not _exists(fresh_database, "b")
+
+    def test_a_commit_inside_a_do_body_is_refused_by_postgresql(
+        self, fresh_database: PostgresDatabase, files: Path, pending: Path
+    ) -> None:
+        before = _recorded(fresh_database)
+        pending.write_text(
+            "CREATE TABLE a (i int);\nDO $$ BEGIN COMMIT; END $$;\n", encoding="utf-8"
+        )
+        with pytest.raises(DatabaseError, match=r"SQLSTATE 2D000") as refusal:
+            _run(fresh_database, files)
+        assert "part of it may be committed" not in str(refusal.value)
+        assert not _exists(fresh_database, "a")
+        assert _recorded(fresh_database) == before
 
 
 class TestTwoRunners:

@@ -11,7 +11,9 @@ import pytest
 from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.database.schema import (
     NO_TRANSACTION_MARK,
+    TransactionControl,
     expected_version,
+    find_transaction_control,
     load_migrations,
     shipped_migrations,
 )
@@ -103,6 +105,75 @@ class TestRefusingAFolder:
     def test_a_file_that_is_not_utf8(self, tmp_path: Path) -> None:
         with pytest.raises(DatabaseError, match="not UTF-8"):
             load_migrations(_folder(tmp_path, {"0001_a.sql": b"SELECT '\xff';"}))
+
+
+class TestFindingTransactionControl:
+    """The runner's text scan (WI-1.4's build note): a file must not end its own transaction."""
+
+    @pytest.mark.parametrize(
+        ("text", "found"),
+        [
+            ("CREATE TABLE t (i int);\nCOMMIT;\n", TransactionControl(2, "COMMIT")),
+            ("CREATE TABLE t (i int);\ncommit", TransactionControl(2, "COMMIT")),
+            ("COMMIT AND CHAIN;", TransactionControl(1, "COMMIT")),
+            ("ROLLBACK AND CHAIN;", TransactionControl(1, "ROLLBACK")),
+            ("ROLLBACK;", TransactionControl(1, "ROLLBACK")),
+            ("ROLLBACK", TransactionControl(1, "ROLLBACK")),
+            ("ROLLBACK WORK;", TransactionControl(1, "ROLLBACK")),
+            ("END;", TransactionControl(1, "END")),
+            ("end transaction;", TransactionControl(1, "END")),
+            ("ABORT;", TransactionControl(1, "ABORT")),
+            ("BEGIN;", TransactionControl(1, "BEGIN")),
+            ("START TRANSACTION;", TransactionControl(1, "START")),
+            ("PREPARE TRANSACTION 'x';", TransactionControl(1, "PREPARE TRANSACTION")),
+            ("COMMIT PREPARED 'x';", TransactionControl(1, "COMMIT")),
+            ("ROLLBACK PREPARED 'x';", TransactionControl(1, "ROLLBACK")),
+            ("SELECT 1; /* a */ -- b\n  COMMIT;", TransactionControl(2, "COMMIT")),
+            ("SELECT ';'; COMMIT;", TransactionControl(1, "COMMIT")),
+        ],
+    )
+    def test_a_statement_that_ends_or_starts_a_transaction(
+        self, text: str, found: TransactionControl
+    ) -> None:
+        assert find_transaction_control(text) == found
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "CREATE TABLE t (i int);\n",
+            "-- COMMIT\nSELECT 1; -- END;\n",
+            "/* COMMIT; /* nested END; */ still a comment; COMMIT */ SELECT 1;",
+            "SELECT 'COMMIT; END;';",
+            "SELECT 'it''s; COMMIT';",
+            "SELECT E'it\\'s; COMMIT';",
+            'CREATE TABLE "end" ("commit" int); SELECT "a;"" COMMIT";',
+            "DO $$ BEGIN PERFORM 1; END $$;",
+            "DO $body$ BEGIN IF true THEN NULL; END IF; END $body$;",
+            "SELECT CASE WHEN true THEN 1 END;",
+            "SAVEPOINT s; CREATE TABLE t (i int); ROLLBACK TO SAVEPOINT s; RELEASE SAVEPOINT s;",
+            "SAVEPOINT s; ROLLBACK TO s;",
+            "PREPARE q AS SELECT 1; DEALLOCATE q;",
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n  SELECT 1;\nEND;",
+            "CREATE FUNCTION f(i int) RETURNS int LANGUAGE sql BEGIN ATOMIC "
+            "SELECT CASE WHEN i > 0 THEN 1 ELSE 0 END; SELECT 2; END; SELECT 3;",
+            "",
+        ],
+    )
+    def test_comments_quotes_bodies_and_savepoints_are_not_flagged(self, text: str) -> None:
+        assert find_transaction_control(text) is None
+
+    def test_a_statement_after_a_begin_atomic_body_is_still_read(self) -> None:
+        text = "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;\nCOMMIT;\n"
+        assert find_transaction_control(text) == TransactionControl(2, "COMMIT")
+
+    def test_a_commit_inside_a_do_body_is_left_to_postgresql(self) -> None:
+        # PostgreSQL refuses it inside the runner's transaction (2D000).
+        assert find_transaction_control("DO $$ BEGIN COMMIT; END $$;") is None
+
+    def test_the_shipped_files_control_no_transaction(self) -> None:
+        for migration in load_migrations():
+            if migration.transactional:
+                assert find_transaction_control(migration.body.decode("utf-8")) is None
 
 
 class TestTheShippedFilesGrantOnlyOnTheirObjects:

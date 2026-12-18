@@ -168,7 +168,7 @@ def export(
                 accessions=accessions,
                 progress_callback=_on_progress,
             )
-        except DatabaseError as exc:
+        except (DatabaseError, ConfigurationError) as exc:
             progress.stop()
             print_error("Export failed", exc.message, details=exc.details)
             raise typer.Exit(code=1) from None
@@ -237,7 +237,7 @@ def import_(
     Re-embed and load a portable export under the host's configured embedder.
 
     Constructs the host embedder via the factory seam, composes a
-    :class:`FilingStore` over the configured ChromaDB + SQLite paths,
+    :class:`FilingStore` over the configured ChromaDB path and PostgreSQL,
     and writes via :meth:`FilingStore.store_filing`
     ``register_if_new=True`` — duplicate accessions on the host are
     skipped (not overwritten).
@@ -295,15 +295,15 @@ def import_(
             console.print("[dim]Cancelled.[/dim]")
             raise typer.Exit(code=0)
 
-    # Compose the FilingStore over the live storage paths.  Both the
-    # ChromaDBClient stamp seal and the registry's WAL connection are
-    # established at construction; failures here are configuration
-    # errors the operator must resolve before importing.
+    # Compose the FilingStore over the live stores.  Both the
+    # ChromaDBClient stamp seal and the registry's pool are established
+    # at construction; failures here are configuration errors the
+    # operator must resolve before importing.
     try:
         chroma = ChromaDBClient(target_stamp)
         registry = MetadataRegistry()
         store = FilingStore(chroma, registry)
-    except DatabaseError as exc:
+    except (DatabaseError, ConfigurationError) as exc:
         print_error(
             "Storage open failed",
             exc.message,

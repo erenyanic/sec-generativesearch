@@ -33,6 +33,9 @@
 # every file under deploy/secrets:
 #   - deploy/.env                      (Scenario B/C operator config)
 #   - deploy/secrets/db_encryption_key (DB_ENCRYPTION_KEY_FILE target)
+#   - deploy/secrets/db_column_master_key (DB_COLUMN_MASTER_KEY_FILE target: the
+#     column master key, which encrypts the stored provider keys; keep a copy
+#     apart from database backups, or they cannot be read)
 #   - deploy/secrets/api_auth_pepper   (API_AUTH_PEPPER_FILE target)
 #   - deploy/secrets/db_owner_password, db_app_password, db_maintenance_password
 #     (one per database role)
@@ -133,6 +136,8 @@ services:
     environment:
       # Point the secret-bearing knobs at the Docker-secret mount points below.
       DB_ENCRYPTION_KEY_FILE: /run/secrets/db_encryption_key
+      # The column master key (D6, D61): the api refuses to start without it.
+      DB_COLUMN_MASTER_KEY_FILE: /run/secrets/db_column_master_key
       API_AUTH_PEPPER_FILE: /run/secrets/api_auth_pepper
       # PostgreSQL, as the role that only reads and writes rows.
       DB_HOST: postgres
@@ -151,14 +156,15 @@ services:
       EMBEDDING_DEVICE: cuda
     # Docker secrets mount read-only at /run/secrets/<name> and fail loudly if
     # the source file is missing (a plain bind mount would silently create a
-    # directory there and break SQLCipher).
+    # directory there instead of the key file).
     secrets:
       - db_encryption_key
+      - db_column_master_key
       - api_auth_pepper
       - db_app_password
     volumes:
-      # Durable Tier-2/3 state: SQLite/SQLCipher + ChromaDB + the HF model cache.
-      # task_history is the only crash-durable ingest record — keep it durable.
+      # Durable state: ChromaDB + the HF model cache. The filing registry, task
+      # history, stored keys and users are in PostgreSQL (its own volume).
       - sec_gs_data:/app/data
     expose:
       - "8000"
@@ -270,6 +276,8 @@ volumes:
 secrets:
   db_encryption_key:
     file: ./secrets/db_encryption_key
+  db_column_master_key:
+    file: ./secrets/db_column_master_key
   api_auth_pepper:
     file: ./secrets/api_auth_pepper
   db_owner_password:

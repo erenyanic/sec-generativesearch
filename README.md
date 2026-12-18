@@ -28,13 +28,13 @@ Fetch (edgartools) → Parse (doc2dict) → Chunk (sentence splitter)
         ↓                    ↓                    ↓
   FilingIdentifier      list[Segment]        list[Chunk]
         ↓
-Embed (local model)  →  Store (ChromaDB + SQLite)  →  Retrieve  →  Generate (LLM provider)
+Embed (local model)  →  Store (ChromaDB + PostgreSQL)  →  Retrieve  →  Generate (LLM provider)
         ↓                        ↓                        ↓              ↓
  np.ndarray(768)        sec_filings collection      RetrievalResult   GenerationResult
                         + metadata registry         + Citation[]      + Citation[]
 ```
 
-Filings are fetched from SEC EDGAR, parsed into structured sections, split into chunks at sentence boundaries (chunks never cross section boundaries, which keeps citations accurate), and embedded locally into 768-dimensional vectors stored in ChromaDB. A SQLite registry tracks metadata, duplicates, and retention. At query time the question is embedded with the same model, the most relevant chunks are retrieved, and those chunks — wrapped in untrusted-content delimiters — are handed to your chosen LLM, which writes the answer and cites the chunks it used.
+Filings are fetched from SEC EDGAR, parsed into structured sections, split into chunks at sentence boundaries (chunks never cross section boundaries, which keeps citations accurate), and embedded locally into 768-dimensional vectors stored in ChromaDB. A registry in PostgreSQL tracks metadata, duplicates, and retention. At query time the question is embedded with the same model, the most relevant chunks are retrieved, and those chunks — wrapped in untrusted-content delimiters — are handed to your chosen LLM, which writes the answer and cites the chunks it used.
 
 ---
 
@@ -46,7 +46,7 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 - **Streaming chat** — interactive RAG chat over a corpus with cancellable, citation-aware streaming in both CLI and web UI; prior-turn filing chunks never re-enter a later prompt.
 - **Three deployment profiles** — Local (single user), Team (shared server), Cloud (GCP Cloud Run, internet-facing), each with hardened defaults.
 - **Full web UI** — Next.js 16 + React 19 SPA with strict per-request CSP nonce, Trusted Types, and a per-user encrypted vault for provider keys.
-- **Security-first throughout** — two-tier API keys, per-session EDGAR identity, SQLCipher at rest, sliding-TTL rate limits, content-free logs and metrics, and a large dedicated security-regression suite.
+- **Security-first throughout** — two-tier API keys, per-session EDGAR identity, column-encrypted stored provider keys, sliding-TTL rate limits, content-free logs and metrics, and a large dedicated security-regression suite.
 
 ---
 
@@ -55,7 +55,8 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 - Python 3.12 or later
 - [`uv`](https://docs.astral.sh/uv/) package manager (recommended)
 - Node 22 LTS + pnpm 11.2.2 (web frontend only)
-- `libsqlcipher-dev` system package (only for the optional `[encryption]` extra)
+- PostgreSQL 18 or 19 (the Compose stack runs its own; see "Deployment scenarios")
+- `libsqlcipher-dev` system package (only for the optional `[encryption]` extra, which nothing uses any more)
 - A CUDA-capable NVIDIA GPU is recommended for the local embedder (CPU works, slower; BF16 is applied automatically on CUDA)
 
 ---
@@ -88,7 +89,7 @@ The lock leaves out `pysqlcipher3`, which needs a system library. For a quick in
 | Extra                | Installs                         | When to use                                                          |
 | -------------------- | -------------------------------- | -------------------------------------------------------------------- |
 | `[local-embeddings]` | `sentence-transformers`, `torch` | The default on-device embedder. Needed for the local retrieval path. |
-| `[encryption]`       | `pysqlcipher3`                   | SQLCipher encryption at rest (Scenarios B/C; needs the system lib).  |
+| `[encryption]`       | `pysqlcipher3`                   | Not used: the data moved from SQLite to PostgreSQL. Being removed.   |
 | `[metrics]`          | `prometheus-client`              | The admin-gated `GET /api/metrics` OpenMetrics endpoint.             |
 
 ```bash
@@ -116,6 +117,9 @@ The SEC requires an identifying name and email in the User-Agent of every EDGAR 
 | `EDGAR_IDENTITY_EMAIL`   | Your email (sent to SEC EDGAR)                          |
 | `LLM_DEFAULT_PROVIDER`   | The provider used to generate answers, e.g. `anthropic` |
 | `<PROVIDER>_API_KEY`     | The matching key, e.g. `ANTHROPIC_API_KEY`              |
+| `DB_HOST`, `DB_PASSWORD_FILE` | PostgreSQL's host, and the file holding the app role's password |
+
+Every command that reads or writes filings needs PostgreSQL at this release's schema version: run `deploy/postgres/roles.sql` once on the database as a superuser (it creates the three roles; set their passwords), then `sec-rag migrate` as the owner role (below). `provider set` also needs `DB_COLUMN_MASTER_KEY_FILE`: a file of 64 hexadecimal characters (`openssl rand -hex 32`) that encrypts the stored keys. Keep a copy apart from any database backup; without it the stored keys cannot be read.
 
 **Commonly adjusted optional variables:**
 
@@ -123,7 +127,7 @@ The SEC requires an identifying name and email in the User-Agent of every EDGAR 
 | ----------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
 | `EMBEDDING_PROVIDER`          | `local` | `local` keeps retrieval on-device; `openai`/`gemini`/`mistral`/`qwen` send queries + chunks to that API |
 | `DB_DEPLOYMENT_PROFILE`       | `local` | `local`, `team`, or `cloud` — fills in hardened per-profile defaults                                    |
-| `DB_ENCRYPTION_KEY` / `_FILE` | unset   | SQLCipher key (or a path to a secret file); unset = plain SQLite                                        |
+| `DB_COLUMN_MASTER_KEY_FILE`   | unset   | The column master key's file; the API refuses to start without it                                       |
 | `DB_MAX_FILINGS`              | `2500`  | Corpus ceiling                                                                                          |
 | `API_KEY` / `API_ADMIN_KEY`   | unset   | Read-tier and admin-tier API keys; unset = auth disabled (local only)                                   |
 | `API_EDGAR_SESSION_REQUIRED`  | `false` | Require per-session EDGAR identity (recommended for shared servers)                                     |
@@ -203,10 +207,9 @@ sec-rag provider set anthropic
 # Database schema: apply new migrations, as the owner role (the Compose stack runs it on every start)
 DB_HOST=<server> DB_ROLE=sec_gs_owner DB_PASSWORD_FILE=<owner's password file> sec-rag migrate
 
-# Evaluation, reindex, backup
+# Evaluation, reindex
 sec-rag evaluate retrieval --cases tests/fixtures/retrieval_eval_cases.json
 sec-rag manage reindex            # re-embed the corpus under a new model
-sec-rag backup create             # tarball SQLite + ChromaDB
 ```
 
 Add `--output json` to `search`, `rag query`, `manage list`, `manage status`, `provider list`, `provider validate`, and `evaluate retrieval` for machine-readable output. Evaluation and search JSON are content-free: case IDs and numeric metrics only, never query, chunk, or answer text.
@@ -259,29 +262,24 @@ Twelve hosted providers, each via its first-party SDK, plus a self-hosted `local
 
 | Scenario      | Who it is for             | Auth                          | At rest            | EDGAR identity              |
 | ------------- | ------------------------- | ----------------------------- | ------------------ | --------------------------- |
-| **A — Local** | Single user, own machine  | disabled                      | optional SQLCipher | env var                     |
-| **B — Team**  | Small team, shared server | API + admin key               | SQLCipher required | per-session, per-user vault |
-| **C — Cloud** | Internet-facing           | API + admin key + rate limits | SQLCipher required | per-session, per-user vault |
+| **A — Local** | Single user, own machine  | disabled                      | stored keys column-encrypted; disk encryption | env var                     |
+| **B — Team**  | Small team, shared server | API + admin key               | stored keys column-encrypted; disk encryption | per-session, per-user vault |
+| **C — Cloud** | Internet-facing           | API + admin key + rate limits | stored keys column-encrypted; disk encryption | per-session, per-user vault |
 
 The repo ships a digest-pinned API image (`deploy/Dockerfile.api`), a stateless frontend image (`deploy/Dockerfile.frontend`), a portable Compose + nginx stack, and GCP Cloud Run manifests with a CI-gated keyless (Workload Identity Federation) deploy workflow.
 
 > **HTTPS is mandatory for Scenarios B and C.** Without TLS, API keys, per-session EDGAR credentials, and queries cross the network in plaintext. The `api` service must run as **exactly one replica** — task IDs are minted in process.
 
-Local quick run:
+Local quick run (the API needs PostgreSQL and its secret files, so it runs as the Compose stack):
 
 ```bash
-docker build -f deploy/Dockerfile.api -t sec-gs-api:local .
-docker run --rm -p 8000:8000 --gpus all \
-  -e EDGAR_IDENTITY_NAME="Your Name" \
-  -e EDGAR_IDENTITY_EMAIL="your@email.com" \
-  -e HF_TOKEN \
-  -v sec_gs_data:/app/data \
-  sec-gs-api:local
+deploy/create-secrets.sh
+docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-The image ships CUDA torch because the on-device embedder is meant to run on a GPU; `--gpus all` needs the NVIDIA Container Toolkit. Without a GPU the container still starts but embeds on the CPU, which is slow. For a CPU-only host, build with `--build-arg TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu` (smaller image) and use `deploy/docker-compose.cpu.yml` with Compose. `HF_TOKEN` is needed because the default embedding model is gated.
+The image ships CUDA torch because the on-device embedder is meant to run on a GPU; the stack reserves one NVIDIA GPU, which needs the NVIDIA Container Toolkit. For a CPU-only host, add `-f deploy/docker-compose.cpu.yml` (CPU torch, no reservation); embedding on a CPU is slow. `HF_TOKEN` is needed because the default embedding model is gated.
 
-The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_encryption_key`, `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects.
+The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_encryption_key`, `db_column_master_key` (it encrypts the stored provider keys: keep a copy apart from database backups), `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects, or without the column master key. Only the API holds that key; the `migrate` job never does.
 
 All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
 
@@ -293,7 +291,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | Two-tier API key (`API_KEY` + `API_ADMIN_KEY`)                                | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
 | Per-user vault (PBKDF2 → HKDF → AES-GCM)                                      | The server never holds your password or key-encryption key; provider keys are encrypted client-side. |
-| SQLCipher at rest (`[encryption]`)                                            | Database-file theft without the key yields no usable data.                                           |
+| Stored provider keys column-encrypted (AES-256-GCM, envelope keys)            | A database dump, backup or SQL read without the master-key file yields no stored provider key.       |
 | Queries and chat never persisted                                              | No on-disk record of which companies you researched or what you asked.                               |
 | `sanitize_retrieved_context()` + `<UNTRUSTED_FILING_CONTEXT>` delimiters      | Defence-in-depth against prompt injection carried inside filing text.                                |
 | Citation integrity                                                            | Every citation must resolve to a retrieved chunk; unknown indices are dropped, never invented.       |
@@ -301,7 +299,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | Per-session EDGAR identity                                                    | Prevents shared-identity rate-limit collapse in multi-tenant deployments.                            |
 | Content-free correlation IDs and metric labels                                | Ticker, query, and `session_id` never reach a log aggregator or metrics axis.                        |
 
-**Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. SQLCipher protects a stolen database file, not a compromised running process (the key is in memory at runtime). A malicious browser extension can read the in-memory vault. HTTPS and host security are prerequisites, not features.
+**Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. Column encryption protects the stored provider keys in a stolen database or backup, not on a compromised host, where the master-key file sits and the key is in memory; the other tables rely on the server's disk encryption, an install requirement. A malicious browser extension can read the in-memory vault. HTTPS and host security are prerequisites, not features.
 
 ---
 
@@ -315,12 +313,13 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 # Backend — opt-in load / throughput suite
 .venv/bin/python -m pytest -m load
 
-# Backend — the PostgreSQL tests: they need psql and a throwaway server (they create and drop
-# databases and roles on it). CI runs them on 18 and 19; without the flag they skip.
+# Backend — the suite on PostgreSQL: the store, user-tier and integration tests need psql and a
+# throwaway server (they create and drop databases and roles on it). CI runs the whole suite
+# this way on 18 and 19; without the flag those tests skip.
 docker run -d --rm --name sec-gs-test-postgres -p 127.0.0.1:55432:5432 \
   -e POSTGRES_PASSWORD=throwaway postgres:18.7-bookworm
 SEC_GS_TEST_POSTGRES=1 PGHOST=localhost PGPORT=55432 PGUSER=postgres PGPASSWORD=throwaway \
-  .venv/bin/python -m pytest -n auto tests/database
+  .venv/bin/python -m pytest -n auto
 docker stop sec-gs-test-postgres
 
 # Lint and format
@@ -353,7 +352,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3471 tests, of which 1541 are security-regression locks (`@pytest.mark.security`), and 92 more, all security locks, that need PostgreSQL. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3190 tests, of which 1441 are security-regression locks (`@pytest.mark.security`), and 344 more that need PostgreSQL, 229 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 
@@ -368,7 +367,7 @@ SEC-GenerativeSearch/
 │   ├── config/                          # Pydantic settings, deployment profiles, constants
 │   ├── core/                            # Types, exceptions, security primitives, logging, metrics, resilience
 │   ├── pipeline/                        # Fetch, parse, chunk, embed, orchestrate
-│   ├── database/                        # ChromaDB client, SQLite/SQLCipher registry, encrypted vault, backup
+│   ├── database/                        # ChromaDB client, PostgreSQL pool, migrations, registry, users, column-encrypted keys
 │   ├── providers/                       # Embedder + 13 LLM providers (incl. self-hosted local_llm), factory, registry
 │   ├── retrieval/                       # RetrievalService
 │   ├── rag/                             # RAG orchestrator, prompts, citations, evaluation
@@ -389,8 +388,7 @@ SEC-GenerativeSearch/
 | HTML parsing     | [doc2dict](https://github.com/john-friedman/doc2dict)                             | Structured document extraction            |
 | Local embeddings | [sentence-transformers](https://sbert.net/)                                       | `google/embeddinggemma-300m` (768-dim)    |
 | Vector database  | [ChromaDB](https://www.trychroma.com/)                                            | Persistent local store, cosine similarity |
-| Metadata store   | SQLite / [SQLCipher](https://www.zetetic.net/sqlcipher/)                          | Registry, retention, encrypted vault      |
-| Database server  | [PostgreSQL](https://www.postgresql.org/) 18 / 19 + [psycopg](https://www.psycopg.org/) | In the Compose stack; holds no data yet   |
+| Database server  | [PostgreSQL](https://www.postgresql.org/) 18 / 19 + [psycopg](https://www.psycopg.org/) | Registry, task history, users, stored keys |
 | LLM providers    | `openai`, `anthropic`, `google-genai` (+ OpenAI-compatible vendors)               | Answer generation                         |
 | REST API         | [FastAPI](https://fastapi.tiangolo.com/)                                          | Backend with WebSocket + SSE streaming    |
 | Frontend         | [Next.js](https://nextjs.org/) 16 + [React](https://react.dev/) 19                | App Router, Tailwind CSS, React Query     |
