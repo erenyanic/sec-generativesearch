@@ -326,11 +326,8 @@ DB_DEPLOYMENT_PROFILE: Final = _terminal(
     bounds=Bounds(choices=tuple(profile.value for profile in DeploymentProfile)),
 )
 DB_CHROMA_PATH: Final = _terminal("DB_CHROMA_PATH", "database", Kind.STR, "./data/chroma_db")
-DB_METADATA_DB_PATH: Final = _terminal(
-    "DB_METADATA_DB_PATH", "database", Kind.STR, "./data/metadata.sqlite"
-)
-# PostgreSQL (D69, D5).  Unset host: this process does not connect to it yet
-# (until WI-1.4 moves the stores there).  The password is only ever a file.
+# PostgreSQL (D69, D5).  The API and every store-backed command refuse to start
+# without the host.  The password is only ever a file.
 DB_HOST: Final = _terminal("DB_HOST", "database", Kind.OPTIONAL_STR, None)
 DB_PORT: Final = _terminal(
     "DB_PORT", "database", Kind.INT, 5432, bounds=Bounds(minimum=1, maximum=65535)
@@ -352,12 +349,6 @@ DB_RETENTION_MAX_AGE_DAYS: Final = _terminal(
     0,
     # A negative cutoff would invert the WHERE clause and delete recent filings.
     bounds=Bounds(minimum=0, hint="Use 0 to disable time-based eviction."),
-)
-DB_ENCRYPTION_KEY: Final = _terminal(
-    "DB_ENCRYPTION_KEY", "database", Kind.OPTIONAL_STR, None, secret=True
-)
-DB_ENCRYPTION_KEY_FILE: Final = _terminal(
-    "DB_ENCRYPTION_KEY_FILE", "database", Kind.OPTIONAL_STR, None
 )
 DB_TASK_HISTORY_RETENTION_DAYS: Final = _terminal(
     "DB_TASK_HISTORY_RETENTION_DAYS", "database", Kind.INT, 0

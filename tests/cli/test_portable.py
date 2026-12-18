@@ -159,10 +159,7 @@ class _StubSettings:
     ) -> None:
         self.database = DatabaseSettings.model_construct(
             chroma_path="./data/chroma_db",
-            metadata_db_path="./data/metadata.sqlite",
             max_filings=10000,
-            encryption_key=None,
-            encryption_key_file=None,
             task_history_retention_days=0,
             task_history_persist_tickers=False,
             deployment_profile="local",

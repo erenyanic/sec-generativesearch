@@ -132,10 +132,7 @@ class _StubSettings:
             deployment_profile="local",
             retention_max_age_days=0,
             chroma_path="./data/chroma_db",
-            metadata_db_path="./data/metadata.sqlite",
             max_filings=10000,
-            encryption_key=None,
-            encryption_key_file=None,
             task_history_retention_days=0,
             task_history_persist_tickers=False,
             persist_provider_credentials=persist_provider_credentials,
@@ -302,7 +299,7 @@ class TestProviderList:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """``provider list`` MUST work on a fresh deployment where the
-        SQLite file does not yet exist."""
+        database is not set up yet."""
         _FakeRegistry.raise_on_construct = DatabaseError("no db yet")
         monkeypatch.setattr(provider_module, "MetadataRegistry", _FakeRegistry)
         result = runner.invoke(app, ["provider", "list"])

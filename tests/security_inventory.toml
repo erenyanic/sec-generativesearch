@@ -503,6 +503,7 @@ python = [
     "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_path_error_carries_no_path",
     "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_secret_file_errors_carry_no_path",
     "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_symlink_error_carries_no_path",
+    "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_value_and_file_error_carries_no_piece_of_the_value",
     "tests/config/test_settings_catalogue.py::TestEveryBound::test_out_of_bounds_value_is_refused_naming_the_key_not_the_value",
     "tests/config/test_settings_catalogue.py::TestEveryCrossCheck::test_demo_rule_applies_to_the_token_read_from_its_file",
     "tests/config/test_settings_catalogue.py::TestEveryCrossCheck::test_every_cross_check_has_a_refusal_case",

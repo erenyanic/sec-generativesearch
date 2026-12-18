@@ -7,7 +7,7 @@
 //     against the backend and mints an HttpOnly admin-session cookie
 //     (server-side store; the keys never reach the browser).
 //   - `LoginGate` — user tier. Once user-tier is enabled
-//     on the backend (SQLCipher + `API_AUTH_PEPPER` set), this gate
+//     on the backend (`API_AUTH_PEPPER` set), this gate
 //     requires per-user username + password. The password derives a
 //     KEK client-side and unlocks the per-user encrypted vault. When
 //     user-tier is disabled at the backend, `LoginGate` is a no-op.

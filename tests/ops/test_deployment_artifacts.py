@@ -251,7 +251,6 @@ def test_no_baked_secret_in_image_definition(dockerfile: str, entrypoint: str) -
         "API_KEY",
         "API_ADMIN_KEY",
         "API_AUTH_PEPPER",
-        "DB_ENCRYPTION_KEY",
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "HUGGING_FACE_TOKEN",
@@ -507,17 +506,14 @@ _API_LOCK = _REPO_ROOT / "deploy" / "requirements.txt"
 _API_LOCK_IN_CONTEXT = "deploy/requirements.txt"
 _DEV_LOCK = _REPO_ROOT / "deploy" / "requirements-dev.txt"
 _DEV_INPUT = _REPO_ROOT / "deploy" / "requirements-dev.in"
-# The image's build backends, installed by hash so the image builds with
-# --no-build-isolation: hatchling for the wheel (project stage), setuptools for
-# the image lock's source-only pysqlcipher3 (builder stage, until WI-1.5).
+# The wheel's build backend (hatchling, project stage), installed by hash so the
+# image builds with --no-build-isolation.
 _BUILD_LOCK = _REPO_ROOT / "deploy" / "requirements-build.txt"
 _BUILD_LOCK_IN_CONTEXT = "deploy/requirements-build.txt"
-_SDIST_LOCK = _REPO_ROOT / "deploy" / "requirements-sdist.txt"
-_SDIST_LOCK_IN_CONTEXT = "deploy/requirements-sdist.txt"
 _LOCK_REFRESH_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "lock-refresh.yml"
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
 # The extras Dockerfile.api bakes — the lock is compiled from exactly these.
-_IMAGE_EXTRAS = ("encryption", "metrics", "local-embeddings")
+_IMAGE_EXTRAS = ("metrics", "local-embeddings")
 # Installed from the TORCH_INDEX_URL build-arg (CPU default, CUDA opt-in), so
 # no single set of lock hashes can fit it.
 _INDEX_RESOLVED_PACKAGES = frozenset({"torch"})
@@ -629,9 +625,9 @@ def test_api_dependency_layers_are_independent_of_the_source_tree(dockerfile: st
     builder_sources = [
         source for line in builder.splitlines() for source in _context_copy_sources(line.strip())
     ]
-    assert builder_sources == [_SDIST_LOCK_IN_CONTEXT, _API_LOCK_IN_CONTEXT], (
+    assert builder_sources == [_API_LOCK_IN_CONTEXT], (
         f"the builder stage copies {builder_sources} from the build context — it must "
-        f"take only {_SDIST_LOCK_IN_CONTEXT} and {_API_LOCK_IN_CONTEXT}, or a "
+        f"take only {_API_LOCK_IN_CONTEXT}, or a "
         "source/metadata edit busts the dependency install and the multi-GB venv "
         "layer the runtime inherits"
     )
@@ -689,7 +685,6 @@ def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfil
         )
 
     lock_dest = destination("builder", _API_LOCK_IN_CONTEXT)
-    sdist_dest = destination("builder", _SDIST_LOCK_IN_CONTEXT)
     build_dests = {
         name: destination(name, _BUILD_LOCK_IN_CONTEXT)
         for name, body in stages.items()
@@ -726,7 +721,6 @@ def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfil
                 requirement_file = options.get("-r") or options.get("--requirement")
                 kinds = {
                     (name, lock_dest): "lock",
-                    (name, sdist_dest): "sdist-lock",
                     (name, build_dests.get(name)): "build-lock",
                 }
                 kind = kinds.get((name, requirement_file))
@@ -739,8 +733,8 @@ def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfil
                 )
                 if kind == "lock":
                     assert "--no-build-isolation" in options, (
-                        f"{where}: build isolation fetches pysqlcipher3's setuptools "
-                        f"unhashed; it comes from {_SDIST_LOCK_IN_CONTEXT} instead"
+                        f"{where}: for a source-only package, build isolation would "
+                        "fetch a build backend unhashed"
                     )
                 assert not positionals, f"{where}: extra packages beside the lock"
                 assert not _PIP_SOURCE_OPTIONS & options.keys(), (
@@ -758,9 +752,9 @@ def test_api_image_installs_third_party_code_only_from_the_hashed_lock(dockerfil
                     f"from the hash-pinned {_API_LOCK_IN_CONTEXT}, never an ad-hoc resolve"
                 )
 
-    assert sequence["builder"] == ["sdist-lock", "torch", "lock", "check"], (
-        "builder must install setuptools by hash (before torch, which would bring it "
-        "unhashed), then torch, then the hashed lock, then `pip check`: "
+    assert sequence["builder"] == ["lock", "torch", "check"], (
+        "builder must install the hashed lock before torch (whose index would bring "
+        "setuptools, jinja2 and others the lock pins unhashed), then `pip check`: "
         f"{sequence['builder']}"
     )
     wheel_stages = [n for n, steps in sequence.items() if "wheel" in steps]
@@ -893,34 +887,28 @@ def test_dev_lock_is_hashed_and_agrees_with_the_image_lock(api_lock: str) -> Non
 @pytest.mark.security
 @pytest.mark.decision("D46")
 def test_build_backend_locks_are_hashed_and_agree_with_the_image_lock(api_lock: str) -> None:
-    # The image builds with --no-build-isolation, so its build backends come
-    # from these two locks, by hash, instead of pip fetching them unhashed.
+    # The image builds with --no-build-isolation, so its build backend comes
+    # from this lock, by hash, instead of pip fetching it unhashed.
     image = _lock_pins(api_lock)
-    locks = {}
-    for path in (_BUILD_LOCK, _SDIST_LOCK):
-        text = path.read_text(encoding="utf-8")
-        lines = _lock_requirement_lines(text)
-        assert lines, f"{path.name} is empty"
-        for line in lines:
-            assert _LOCK_PIN_RE.match(line) and _LOCK_HASH_RE.search(line), line[:80]
-            assert not line.startswith("-"), line[:80]
-            assert "://" not in line and " @ " not in line, line[:80]
-        pins = _lock_pins(text)
-        shared = image.keys() & pins.keys()
-        assert {n: pins[n] for n in shared} == {n: image[n] for n in shared}, (
-            f"{path.name} disagrees with the image lock: run deploy/compile-locks.sh"
-        )
-        assert "pip" not in pins, f"{path.name}: pip stays the base image's own"
-        locks[path] = pins
+    text = _BUILD_LOCK.read_text(encoding="utf-8")
+    lines = _lock_requirement_lines(text)
+    assert lines, f"{_BUILD_LOCK.name} is empty"
+    for line in lines:
+        assert _LOCK_PIN_RE.match(line) and _LOCK_HASH_RE.search(line), line[:80]
+        assert not line.startswith("-"), line[:80]
+        assert "://" not in line and " @ " not in line, line[:80]
+    pins = _lock_pins(text)
+    shared = image.keys() & pins.keys()
+    assert {n: pins[n] for n in shared} == {n: image[n] for n in shared}, (
+        f"{_BUILD_LOCK.name} disagrees with the image lock: run deploy/compile-locks.sh"
+    )
+    assert "pip" not in pins, f"{_BUILD_LOCK.name}: pip stays the base image's own"
 
-    # The sdist lock holds setuptools alone, at the image lock's own pin; the
-    # build lock meets pyproject.toml's [build-system] requirements.
-    assert set(locks[_SDIST_LOCK]) == {"setuptools"}
-    assert locks[_SDIST_LOCK]["setuptools"] == image["setuptools"]
+    # It meets pyproject.toml's [build-system] requirements.
     build_system = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["build-system"]
     for spec in build_system["requires"]:
         requirement = Requirement(spec)
-        pinned = locks[_BUILD_LOCK].get(canonicalize_name(requirement.name))
+        pinned = pins.get(canonicalize_name(requirement.name))
         assert pinned and requirement.specifier.contains(Version(pinned)), spec
 
 
@@ -931,7 +919,7 @@ def test_python_is_one_exact_version_everywhere(dockerfile: str) -> None:
     assert f"# Current pin: python {version}-slim-bookworm." in dockerfile
     compile_script = (_REPO_ROOT / "deploy" / "compile-locks.sh").read_text(encoding="utf-8")
     assert f"python_version={version}\n" in compile_script
-    for lock in (_API_LOCK, _DEV_LOCK, _BUILD_LOCK, _SDIST_LOCK):
+    for lock in (_API_LOCK, _DEV_LOCK, _BUILD_LOCK):
         assert f"--python-version {version} " in lock.read_text(encoding="utf-8")
     seen = 0
     for workflow in _WORKFLOW_FILES:
@@ -997,8 +985,8 @@ def test_scheduled_workflows_work_on_the_branch_under_development() -> None:
 
 @pytest.mark.decision("D46")
 def test_scheduled_workflows_match_the_locks_by_pattern() -> None:
-    # main's copies stay as they are until 1.0, so a lock deleted on development
-    # (requirements-sdist.txt at WI-1.5) must not be named in them. The image lock is
+    # main's copies stay as they are until 1.0, so a lock that development may add or
+    # delete must not be named in them. The image lock is
     # the exception: the audit gives it alone the reviewed ignores.
     named = re.compile(r"deploy/requirements[\w-]*\.txt")
     refresh = yaml.safe_load(_LOCK_REFRESH_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
@@ -1020,7 +1008,6 @@ def test_scheduled_workflows_match_the_locks_by_pattern() -> None:
         _API_LOCK_IN_CONTEXT,
         "deploy/requirements-dev.txt",
         _BUILD_LOCK_IN_CONTEXT,
-        _SDIST_LOCK_IN_CONTEXT,
         "deploy/buildkitd.toml",
     ],
 )
@@ -1110,7 +1097,6 @@ def test_frontend_image_is_keyless(frontend_dockerfile: str) -> None:
         "API_KEY",
         "API_ADMIN_KEY",
         "API_AUTH_PEPPER",
-        "DB_ENCRYPTION_KEY",
         "SEC_API_BASE_URL",
         "NEXT_PUBLIC_API_KEY",
         "NEXT_PUBLIC_ADMIN_KEY",
@@ -1221,7 +1207,6 @@ _SECRET_ENV = (
     "API_KEY",
     "API_ADMIN_KEY",
     "API_AUTH_PEPPER",
-    "DB_ENCRYPTION_KEY",
     "DB_PASSWORD",
     "PGPASSWORD",
     "POSTGRES_PASSWORD",
@@ -1388,7 +1373,7 @@ def test_compose_bakes_no_secret(compose_text: str) -> None:
     for needle in ("bearer ", "authorization:", "private key"):
         assert needle not in lowered, f"compose contains secret-shaped material: {needle!r}"
     # No secret-bearing env knob may be ASSIGNED a literal value. Allow the
-    # `*_FILE` path indirection (DB_ENCRYPTION_KEY_FILE: /run/secrets/...) and a
+    # `*_FILE` path indirection (API_AUTH_PEPPER_FILE: /run/secrets/...) and a
     # `${VAR}` interpolation; a bare `NAME: <value>` / `NAME=<value>` is a leak.
     for name in _SECRET_ENV:
         bad = re.search(rf"^\s*-?\s*{name}\s*[:=]\s*(?!\s|$|\$|/run/secrets)\S", compose_text, re.M)
@@ -1402,10 +1387,10 @@ def test_compose_bakes_no_secret(compose_text: str) -> None:
 def test_compose_api_uses_secret_file_indirection(compose: dict[str, Any]) -> None:
     api = _services(compose)["api"]
     env = api.get("environment", {}) or {}
-    # The encryption key + auth pepper must arrive via a mounted file, not a
+    # The column master key + auth pepper must arrive via a mounted file, not a
     # literal env value — so they live in /run/secrets, never in the image or
     # the process env table as cleartext.
-    for knob in ("DB_ENCRYPTION_KEY_FILE", "DB_COLUMN_MASTER_KEY_FILE", "API_AUTH_PEPPER_FILE"):
+    for knob in ("DB_COLUMN_MASTER_KEY_FILE", "API_AUTH_PEPPER_FILE"):
         value = env.get(knob, "")
         assert value.startswith("/run/secrets/"), (
             f"api {knob} must point at a mounted Docker-secret under /run/secrets/; got {value!r}"
@@ -1413,7 +1398,7 @@ def test_compose_api_uses_secret_file_indirection(compose: dict[str, Any]) -> No
     # And those files must be wired as Docker secrets (read-only /run/secrets
     # mount that fails loudly when the source file is absent).
     secret_refs = {s if isinstance(s, str) else s.get("source") for s in (api.get("secrets") or [])}
-    assert {"db_encryption_key", "db_column_master_key", "api_auth_pepper"} <= secret_refs, (
+    assert {"db_column_master_key", "api_auth_pepper"} <= secret_refs, (
         f"api must mount its key files as Docker secrets; got {secret_refs}"
     )
 
@@ -1422,7 +1407,6 @@ def test_compose_api_uses_secret_file_indirection(compose: dict[str, Any]) -> No
 def test_compose_top_level_secrets_are_file_sourced(compose: dict[str, Any]) -> None:
     secrets = compose.get("secrets", {})
     assert {
-        "db_encryption_key",
         "db_column_master_key",
         "api_auth_pepper",
         *_POSTGRES_SECRETS,
@@ -1661,11 +1645,11 @@ def test_create_secrets_makes_every_compose_secret(compose: dict[str, Any], tmp_
 @pytest.mark.security
 @pytest.mark.decision("D005")
 def test_create_secrets_never_changes_an_existing_file(tmp_path: Path) -> None:
-    kept = tmp_path / "db_encryption_key"
+    kept = tmp_path / "db_column_master_key"
     kept.write_text("already-here", encoding="utf-8")
     assert _create_secrets(tmp_path).returncode == 0
     first = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
-    assert first["db_encryption_key"] == b"already-here"
+    assert first["db_column_master_key"] == b"already-here"
     assert _create_secrets(tmp_path).returncode == 0
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == first
     # An empty file is a mistake to look at, not a secret to keep or to replace.
@@ -1973,10 +1957,10 @@ def test_cloud_manifest_bakes_no_secret(path: Path) -> None:
 def test_cloud_api_secret_knobs_use_secret_manager(cloud_api: dict[str, Any]) -> None:
     env = _env_by_name(_service_container(cloud_api))
     present_secrets = [name for name in _SECRET_ENV if name in env]
-    # Sanity: the cloud API actually configures the encryption key + pepper, so
+    # Sanity: the cloud API actually configures the API key + pepper, so
     # the assertion below is never vacuous.
-    assert {"DB_ENCRYPTION_KEY", "API_AUTH_PEPPER"} <= set(present_secrets), (
-        f"cloud API must configure DB_ENCRYPTION_KEY + API_AUTH_PEPPER; got {present_secrets}"
+    assert {"API_KEY", "API_AUTH_PEPPER"} <= set(present_secrets), (
+        f"cloud API must configure API_KEY + API_AUTH_PEPPER; got {present_secrets}"
     )
     for name in present_secrets:
         assert _uses_secret_manager(env[name]), (
@@ -2834,14 +2818,12 @@ def test_ci_tests_run_on_the_image_lock(ci_workflow: str) -> None:
     # every job that installs the project: the tests, mypy, the database tests and the
     # real embedder.
     for name in _LOCKED_INSTALL_JOBS:
-        runs = [step["run"] for step in jobs[name]["steps"] if "run" in step]
         installs = [line for line in _job_install_lines(jobs[name]) if "torch==" not in line]
         assert installs == [
-            'python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"',
+            "python -m pip install --require-hashes --no-deps -r deploy/requirements.txt",
             "python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt",
             "python -m pip install --no-deps -e .",
         ], name
-        assert any('tests/locked_env.py filter > "$IMAGE_LOCK"' in run for run in runs), name
     test_runs = [step["run"] for step in jobs["test"]["steps"] if "run" in step]
     check = test_runs.index("python tests/locked_env.py check")
     assert check < next(i for i, run in enumerate(test_runs) if run.startswith("pytest "))
@@ -3931,7 +3913,7 @@ def test_orjson_ignores_hold_only_for_the_reviewed_version(ci_workflow: str) -> 
 def test_ci_workflow_audits_the_api_image_lock(ci_workflow: str) -> None:
     """Every lock is CVE-audited on every change (F26).
 
-    They are what the image and CI install, build backends included (D46). The audit
+    They are what the image and CI install, the build backend included (D46). The audit
     is also the compensating control for pinning: a pin with a new advisory turns CI
     red instead of shipping quietly.
     """
@@ -3943,7 +3925,6 @@ def test_ci_workflow_audits_the_api_image_lock(ci_workflow: str) -> None:
             _API_LOCK_IN_CONTEXT,
             "deploy/requirements-dev.txt",
             _BUILD_LOCK_IN_CONTEXT,
-            _SDIST_LOCK_IN_CONTEXT,
         )
     }
     assert len(audits) == 3 and all(len(found) == 1 for found in by_lock.values()), by_lock
@@ -3957,4 +3938,4 @@ def test_ci_workflow_audits_the_api_image_lock(ci_workflow: str) -> None:
     )
     assert not _ignored_vulns(dev)
     (build,) = by_lock[_BUILD_LOCK_IN_CONTEXT]
-    assert by_lock[_SDIST_LOCK_IN_CONTEXT] == [build] and not _ignored_vulns(build)
+    assert not _ignored_vulns(build)

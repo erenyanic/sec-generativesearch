@@ -469,7 +469,7 @@ reason = "Portable import; reworded as a target rule at step 5."
 class = "rewrite"
 step = "1, 2, 6a"
 decisions = ["D084", "D126", "D128"]
-reason = "provider commands; the SQLCipher hint goes at WI-1.5, the demo-mode test at WI-2.10 (retire list), the command at step 6a."
+reason = "provider commands; the demo-mode test at WI-2.10 (retire list), the command at step 6a."
 
 [files."tests/cli/test_rag.py"]
 class = "rewrite"
@@ -498,7 +498,7 @@ reason = "Constants; unchanged by the rebuild."
 class = "rewrite"
 step = "0, 1, 2, 3"
 decisions = ["D014", "D047", "D108"]
-reason = "Settings models; the reader lock and the moved bound and cross-check refusals rewritten for the catalogue at WI-0.7; the SQLCipher and demo-reset settings retire at steps 1 and 2 (retire list); the catalogue replaces the reader rule at step 3."
+reason = "Settings models; the reader lock and the moved bound and cross-check refusals rewritten for the catalogue at WI-0.7; the old database key's settings retired at WI-1.5, the demo-reset settings retire at step 2 (retire list); the catalogue replaces the reader rule at step 3."
 
 [files."tests/config/test_settings_catalogue.py"]
 class = "keep"
@@ -583,13 +583,13 @@ reason = "ChromaDB client; ChromaDB is removed at step 5."
 [files."tests/database/test_credentials.py"]
 class = "keep"
 decisions = ["D006", "D061", "D126"]
-reason = "The stored LLM keys, column-encrypted on PostgreSQL (rewritten at WI-1.4; the SQLCipher guard and SQLite migration classes retired)."
+reason = "The stored LLM keys, column-encrypted on PostgreSQL (rewritten at WI-1.4; the old driver's guard and SQLite migration classes retired)."
 
 [files."tests/database/test_metadata.py"]
 class = "rewrite"
 step = "4"
 decisions = ["D054", "D064", "D126"]
-reason = "The registry and task history on PostgreSQL (rewritten at WI-1.4; the SQLite pragma and SQLCipher key classes retired); task history moves to the job rows at step 4."
+reason = "The registry and task history on PostgreSQL (rewritten at WI-1.4; the SQLite pragma and database-key classes retired); task history moves to the job rows at step 4."
 
 [files."tests/database/test_migrate.py"]
 class = "keep"
@@ -628,7 +628,7 @@ reason = "FilingStore over SQLite and ChromaDB (rule W); rebuilt on PostgreSQL a
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D006", "D126"]
-reason = "Today's user store on PostgreSQL (rewritten at WI-1.4; the SQLCipher guard retired); accounts at WI-2.1."
+reason = "Today's user store on PostgreSQL (rewritten at WI-1.4; the old driver's guard retired); accounts at WI-2.1."
 
 [files."tests/integration/test_citation_integrity_integration.py"]
 class = "rewrite"
@@ -700,7 +700,7 @@ reason = "Mixed: the Cloud Run, Cloud Build and deploy.yml parts retire at WI-1.
 class = "rewrite"
 step = "1, 6"
 decisions = ["D046"]
-reason = "CI on the image lock (WI-0.3). The pysqlcipher3 exception goes at WI-1.5; torch joins a lock at step 6."
+reason = "CI on the image lock (WI-0.3), with no exception since WI-1.5; torch joins a lock at step 6."
 
 [files."tests/ops/test_mypy.py"]
 class = "keep"

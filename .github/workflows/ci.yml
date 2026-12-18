@@ -65,14 +65,10 @@ jobs:
 
       - name: Install the image lock and the locked test tools
         # D46: tests run on the versions the API image ships. torch comes from its
-        # own CPU index at the version deploy/Dockerfile.api pins. pysqlcipher3 is
-        # the one package filtered out (tests/locked_env.py says why; until WI-1.5).
-        env:
-          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
+        # own CPU index at the version deploy/Dockerfile.api pins.
         run: |
-          python tests/locked_env.py filter > "$IMAGE_LOCK"
           python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements.txt
           python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
           python -m pip install --no-deps -e .
           python -m pip check
@@ -129,12 +125,9 @@ jobs:
 
       - name: Install the image lock and the locked test tools
         # The same install as the test job: the image lock's versions, CPU torch.
-        env:
-          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
         run: |
-          python tests/locked_env.py filter > "$IMAGE_LOCK"
           python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements.txt
           python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
           python -m pip install --no-deps -e .
           python -m pip check
@@ -202,12 +195,9 @@ jobs:
 
       - name: Install the image lock and the locked test tools
         # The same install as the test job: the image lock's versions, CPU torch.
-        env:
-          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
         run: |
-          python tests/locked_env.py filter > "$IMAGE_LOCK"
           python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements.txt
           python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
           python -m pip install --no-deps -e .
           python -m pip check
@@ -249,12 +239,9 @@ jobs:
 
       - name: Install the image lock and the locked test tools
         # The same install as the test job: the image lock's versions, CPU torch.
-        env:
-          IMAGE_LOCK: ${{ runner.temp }}/image-lock.txt
         run: |
-          python tests/locked_env.py filter > "$IMAGE_LOCK"
           python -m pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --require-hashes --no-deps -r "$IMAGE_LOCK"
+          python -m pip install --require-hashes --no-deps -r deploy/requirements.txt
           python -m pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
           python -m pip install --no-deps -e .
           python -m pip check
@@ -417,10 +404,9 @@ jobs:
       - name: Audit the locked test and lint tools
         run: python -m pip_audit -r deploy/requirements-dev.txt --disable-pip
 
-      - name: Audit the image's locked build backends
-        # hatchling (the wheel's backend) and setuptools (pysqlcipher3's, until
-        # WI-1.5), installed by hash so the image builds without isolation (D46).
-        run: python -m pip_audit -r deploy/requirements-build.txt -r deploy/requirements-sdist.txt --disable-pip
+      - name: Audit the image's locked build backend
+        # hatchling, installed by hash so the wheel builds without isolation (D46).
+        run: python -m pip_audit -r deploy/requirements-build.txt --disable-pip
 
   secret-scan:
     # Scan the working tree for accidentally-committed

@@ -76,6 +76,36 @@ step = "1"
 work_item = "WI-1.4"
 
 [[retire]]
+test = "tests/config/test_settings.py::TestEncryptionKeyResolution"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/config/test_settings.py::TestProviderCredentialPersistenceToggle::test_persist_true_with_key_file_path_resolves"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/ops/test_locked_env.py::test_the_only_exception_is_pysqlcipher3"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/ops/test_locked_env.py::test_filter_drops_the_exception_and_keeps_every_other_hash"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
+test = "tests/ops/test_locked_env.py::test_a_stale_exception_is_refused"
+decision = "D126"
+step = "1"
+work_item = "WI-1.5"
+
+[[retire]]
 test = "tests/database/test_migrations.py"
 decision = "D054"
 step = "1"
@@ -432,6 +462,11 @@ test = "tests/ops/test_test_lists.py::TestBaseInventoryFromGit::test_update_and_
 decision = "D106"
 step = "0"
 work_item = "WI-0.2 follow-up (owner, 2026-12-03: the history check replaces --base-ref)"
+
+[[moved]]
+from = "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_database_error_carries_no_piece_of_the_key"
+to = "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_value_and_file_error_carries_no_piece_of_the_value"
+work_item = "WI-1.5"
 
 [[moved]]
 from = "tests/ops/test_test_lists.py::TestBaseInventory"

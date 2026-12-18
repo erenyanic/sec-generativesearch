@@ -10,7 +10,7 @@ Environment variable mapping (examples):
     LLM_DEFAULT_PROVIDER    -> settings.llm.default_provider
     PROVIDER_TIMEOUT         -> settings.provider.timeout
     RAG_CONTEXT_TOKEN_BUDGET -> settings.rag.context_token_budget
-    DB_ENCRYPTION_KEY       -> settings.database.encryption_key
+    DB_CHROMA_PATH          -> settings.database.chroma_path
     API_KEY                 -> settings.api.key
 
 Defaults, environment prefixes, bounds and cross-checks come from the
@@ -145,12 +145,12 @@ def resolve_secret_from_value_or_file(
     explicitly so error messages name the operator-facing knob rather
     than the internal field.
 
-    This is the single canonical secret-file resolver. Besides the
-    encryption key and auth pepper wrappers below, it backs the
-    admin-default provider-key ``*_FILE`` indirection consumed by
+    This is the single canonical secret-file resolver. Besides the auth
+    pepper wrapper below, it backs the admin-default provider-key
+    ``*_FILE`` indirection consumed by
     :func:`sec_generative_search.providers.factory.default_api_key_resolver`,
     so a Secret-Manager file mount works for provider keys exactly as it
-    does for the SQLCipher key and the pepper.
+    does for the pepper.
     """
     if value and file_path:
         raise ValueError(
@@ -173,44 +173,6 @@ def resolve_secret_from_value_or_file(
         return content
 
     return None
-
-
-def resolve_encryption_key_from_values(key: str | None, key_file: str | None) -> str | None:
-    """Resolve an encryption key from a direct value or file path.
-
-    Enforces mutual exclusion between the two sources and validates the
-    file when ``key_file`` is used. Returns the resolved key string, or
-    ``None`` if neither source is set.
-
-    Used by both ``DatabaseSettings`` (Pydantic validation) and
-    ``MetadataRegistry`` (runtime resolution without re-instantiating
-    settings).
-    """
-    return resolve_secret_from_value_or_file(
-        key,
-        key_file,
-        value_env_name="DB_ENCRYPTION_KEY",
-        file_env_name="DB_ENCRYPTION_KEY_FILE",
-    )
-
-
-def resolve_runtime_encryption_key(default_key: str | None) -> str | None:
-    """Resolve the current SQLCipher key from env vars without revalidating paths.
-
-    MetadataRegistry supports tests that override database paths with temporary
-    directories outside the project root. Re-instantiating DatabaseSettings()
-    would re-run path validation and fail those tests. For the registry we only
-    need the encryption key fields, so resolve them directly from the current
-    process environment and fall back to the already-loaded settings value.
-    """
-    env_key = os.environ.get("DB_ENCRYPTION_KEY")
-    env_key_file = os.environ.get("DB_ENCRYPTION_KEY_FILE")
-
-    # If either env var is set, resolve from them (ignoring default_key).
-    if env_key or env_key_file:
-        return resolve_encryption_key_from_values(env_key, env_key_file)
-
-    return default_key
 
 
 def read_provider_default_key(provider: str) -> str | None:
@@ -240,11 +202,8 @@ def resolve_auth_pepper_from_values(
 ) -> str | None:
     """Resolve the HMAC auth pepper from a direct value or file path.
 
-    Mirrors :func:`resolve_encryption_key_from_values` byte-for-byte —
-    the pepper for ``auth_hash`` shares the deployment story of the
-    SQLCipher key: an env-var inline in Scenario A, a file mount in
-    Scenario B/C secrets managers. The two sources are mutually
-    exclusive.
+    An env-var inline in Scenario A, a file mount in Scenario B/C
+    secrets managers. The two sources are mutually exclusive.
 
     Returns ``None`` when neither source is set; the runtime caller
     (``UserStore`` construction) is responsible for refusing to operate
@@ -305,7 +264,6 @@ class DatabaseSettings(BaseSettings):
     # Profile names are checked by the catalogue (case preserved verbatim).
     deployment_profile: str = cat.DB_DEPLOYMENT_PROFILE.default
     chroma_path: str = cat.DB_CHROMA_PATH.default
-    metadata_db_path: str = cat.DB_METADATA_DB_PATH.default
 
     # PostgreSQL, read by :func:`database.postgres.open_pool`.  No host = no
     # connection.  ``role`` is the app role, which reads and writes rows only.
@@ -327,15 +285,6 @@ class DatabaseSettings(BaseSettings):
     # ``_DEPLOYMENT_PROFILE_DEFAULTS``.  The catalogue refuses a negative
     # value, which would invert the WHERE clause and delete recent filings.
     retention_max_age_days: int = cat.DB_RETENTION_MAX_AGE_DAYS.default
-
-    # SQLCipher encryption key; unset = plain sqlite3 (local dev).
-    encryption_key: str | None = cat.DB_ENCRYPTION_KEY.default
-
-    # Path to a file containing the SQLCipher encryption key (e.g. Docker
-    # secrets at ``/run/secrets/db_encryption_key``). Mutually exclusive with
-    # ``encryption_key``. Preferred in production — file contents are not
-    # visible in ``/proc/<pid>/environ``.
-    encryption_key_file: str | None = cat.DB_ENCRYPTION_KEY_FILE.default
 
     # Task history privacy settings.
     # 0 = keep indefinitely
@@ -393,25 +342,12 @@ class DatabaseSettings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _resolve_encryption_key(self) -> "DatabaseSettings":
-        """Resolve ``encryption_key`` from ``encryption_key_file`` if set.
-
-        Delegates to :func:`resolve_encryption_key_from_values` for the
-        actual validation and file reading. See that function's docstring
-        for the mutual-exclusion and file-validation rules.
-        """
-        self.encryption_key = resolve_encryption_key_from_values(
-            self.encryption_key, self.encryption_key_file
-        )
-        return self
-
-    @model_validator(mode="after")
     def _validate_paths(self) -> "DatabaseSettings":
-        """Validate that database paths resolve within the working directory.
+        """Validate that ChromaDB's path resolves within the working directory.
 
         Prevents path traversal attacks where an attacker controls environment
-        variables (e.g. ``DB_METADATA_DB_PATH=../../sensitive/data.sqlite``)
-        to write files outside the project directory.
+        variables (e.g. ``DB_CHROMA_PATH=../../sensitive``) to write files
+        outside the project directory.
 
         Checks:
         - Resolved path must be relative to ``Path.cwd()``.
@@ -422,32 +358,30 @@ class DatabaseSettings(BaseSettings):
           whose target happens to live inside cwd.
         """
         base_dir = Path.cwd().resolve()
-        for field_name in ("chroma_path", "metadata_db_path"):
-            raw_value = getattr(self, field_name)
-            lexical = Path(raw_value).absolute()
-            resolved = Path(raw_value).resolve()
-            # The messages name the variable, never a path (SV-F12).
-            env_name = f"{cat.SECTION_PREFIX['database']}{field_name.upper()}"
+        lexical = Path(self.chroma_path).absolute()
+        resolved = Path(self.chroma_path).resolve()
+        # The messages name the variable, never a path (SV-F12).
+        env_name = cat.DB_CHROMA_PATH.key
 
-            # Check the resolved path stays within the working directory.
-            if not resolved.is_relative_to(base_dir):
+        # Check the resolved path stays within the working directory.
+        if not resolved.is_relative_to(base_dir):
+            raise ValueError(
+                f"{env_name} resolves outside the project directory. "
+                f"Use a relative path within the project directory."
+            )
+
+        # Walk up the lexical path and refuse if any existing parent
+        # is a symlink.  Stops at cwd once it is reached.
+        check = lexical
+        while check != check.parent:  # stop at filesystem root
+            if check.exists() and check.is_symlink():
                 raise ValueError(
-                    f"{env_name} resolves outside the project directory. "
-                    f"Use a relative path within the project directory."
+                    f"{env_name} passes through a symlink. Symlinks are "
+                    f"not permitted in database paths for security."
                 )
-
-            # Walk up the lexical path and refuse if any existing parent
-            # is a symlink.  Stops at cwd once it is reached.
-            check = lexical
-            while check != check.parent:  # stop at filesystem root
-                if check.exists() and check.is_symlink():
-                    raise ValueError(
-                        f"{env_name} passes through a symlink. Symlinks are "
-                        f"not permitted in database paths for security."
-                    )
-                if check == base_dir:
-                    break
-                check = check.parent
+            if check == base_dir:
+                break
+            check = check.parent
 
         return self
 
@@ -937,7 +871,7 @@ class Settings(BaseSettings):
         extra="ignore",  # Ignore prefixed env vars handled by nested classes
         # Every settings model hides its input from validation errors: pydantic
         # would otherwise render the configured values — API / admin keys, the
-        # pepper, the SQLCipher key, the EDGAR identity — in full or as a tail
+        # pepper, the EDGAR identity — in full or as a tail
         # into the boot error, i.e. into the container log.
         hide_input_in_errors=True,
     )

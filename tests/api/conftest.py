@@ -7,7 +7,7 @@ The API tests exercise the route and middleware stack. We deliberately
 *skip* the production lifespan (which boots the embedder, ChromaDB,
 SQLite, and the credential stores) and inject a minimal set of stubs on
 ``app.state`` instead. This keeps the tests fast, hermetic, and free
-of optional-extras dependencies (sentence-transformers, SQLCipher).
+of optional-extras dependencies (sentence-transformers).
 
 Pattern: build the app via :func:`create_app`, attach the singletons
 the routes actually read, then return a :class:`TestClient` *without*

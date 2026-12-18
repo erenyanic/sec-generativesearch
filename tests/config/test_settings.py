@@ -25,7 +25,6 @@ from sec_generative_search.config.settings import (
     Settings,
     reload_settings,
     resolve_auth_pepper_from_values,
-    resolve_encryption_key_from_values,
 )
 
 # ---------------------------------------------------------------------------
@@ -605,7 +604,7 @@ class TestSettingsComposition:
 
 
 # ---------------------------------------------------------------------------
-# DatabaseSettings security — path traversal + encryption key resolution
+# DatabaseSettings security — path traversal
 # ---------------------------------------------------------------------------
 
 
@@ -618,7 +617,6 @@ class TestDatabasePathSecurity:
         clean_env: pytest.MonkeyPatch,
     ) -> None:
         clean_env.setenv("DB_CHROMA_PATH", "./data/chroma_db")
-        clean_env.setenv("DB_METADATA_DB_PATH", "./data/metadata.sqlite")
         # Should not raise.
         DatabaseSettings()
 
@@ -694,11 +692,6 @@ class TestDatabaseDeploymentProfile:
         clean_env: pytest.MonkeyPatch,
     ) -> None:
         clean_env.setenv("DB_DEPLOYMENT_PROFILE", "team")
-        # Team default for credential persistence is True, which requires
-        # SQLCipher.  Disable here so this test stays focused on
-        # max_filings / retention defaults — the persistence default is
-        # covered separately.
-        clean_env.setenv("DB_PERSIST_PROVIDER_CREDENTIALS", "false")
         s = DatabaseSettings()
         assert s.deployment_profile == "team"
         assert s.max_filings == 10000
@@ -777,21 +770,19 @@ class TestProviderCredentialPersistenceToggle:
         s = DatabaseSettings()
         assert s.persist_provider_credentials is False
 
-    def test_team_profile_defaults_to_on_with_sqlcipher(
+    def test_team_profile_defaults_to_on(
         self,
         clean_env: pytest.MonkeyPatch,
     ) -> None:
         clean_env.setenv("DB_DEPLOYMENT_PROFILE", "team")
-        clean_env.setenv("DB_ENCRYPTION_KEY", "team-key-not-a-secret")
         s = DatabaseSettings()
         assert s.persist_provider_credentials is True
 
-    def test_cloud_profile_defaults_to_on_with_sqlcipher(
+    def test_cloud_profile_defaults_to_on(
         self,
         clean_env: pytest.MonkeyPatch,
     ) -> None:
         clean_env.setenv("DB_DEPLOYMENT_PROFILE", "cloud")
-        clean_env.setenv("DB_ENCRYPTION_KEY", "cloud-key-not-a-secret")
         s = DatabaseSettings()
         assert s.persist_provider_credentials is True
 
@@ -800,7 +791,6 @@ class TestProviderCredentialPersistenceToggle:
         clean_env: pytest.MonkeyPatch,
     ) -> None:
         clean_env.setenv("DB_PERSIST_PROVIDER_CREDENTIALS", "true")
-        clean_env.setenv("DB_ENCRYPTION_KEY", "key-not-a-secret")
         s = DatabaseSettings()
         assert s.persist_provider_credentials is True
 
@@ -817,61 +807,6 @@ class TestProviderCredentialPersistenceToggle:
         clean_env.setenv("DB_PERSIST_PROVIDER_CREDENTIALS", "false")
         s = DatabaseSettings()
         assert s.persist_provider_credentials is False
-
-    def test_persist_true_with_key_file_path_resolves(
-        self,
-        clean_env: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        """The persistence guard must run *after* ``encryption_key`` has
-        been resolved from ``encryption_key_file`` — otherwise an
-        operator who configures only the file path would be falsely
-        rejected.  Pin the validator ordering with a behavioural test."""
-        key_file = tmp_path / "db.key"
-        key_file.write_text("file-key-not-a-secret\n")
-        clean_env.setenv("DB_PERSIST_PROVIDER_CREDENTIALS", "true")
-        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", str(key_file))
-        s = DatabaseSettings()
-        assert s.persist_provider_credentials is True
-        assert s.encryption_key == "file-key-not-a-secret"
-
-
-@pytest.mark.security
-class TestEncryptionKeyResolution:
-    """Security: DB_ENCRYPTION_KEY / DB_ENCRYPTION_KEY_FILE mutual exclusion
-    and file validation — prevents silent misconfiguration of the at-rest
-    encryption key.
-    """
-
-    def test_direct_key_used(self) -> None:
-        assert resolve_encryption_key_from_values("secret", None) == "secret"
-
-    def test_no_source_returns_none(self) -> None:
-        assert resolve_encryption_key_from_values(None, None) is None
-
-    def test_both_sources_is_error(self) -> None:
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            resolve_encryption_key_from_values("secret", "/some/file")
-
-    def test_key_file_read(self, tmp_path: Path) -> None:
-        key_file = tmp_path / "db.key"
-        key_file.write_text("my-secret-key\n")
-        assert resolve_encryption_key_from_values(None, str(key_file)) == "my-secret-key"
-
-    def test_key_file_missing_is_error(self, tmp_path: Path) -> None:
-        missing = tmp_path / "nonexistent.key"
-        with pytest.raises(ValueError, match="does not exist"):
-            resolve_encryption_key_from_values(None, str(missing))
-
-    def test_key_file_empty_is_error(self, tmp_path: Path) -> None:
-        empty = tmp_path / "empty.key"
-        empty.write_text("")
-        with pytest.raises(ValueError, match="empty"):
-            resolve_encryption_key_from_values(None, str(empty))
-
-    def test_key_file_is_directory_is_error(self, tmp_path: Path) -> None:
-        with pytest.raises(ValueError, match="not a file"):
-            resolve_encryption_key_from_values(None, str(tmp_path))
 
 
 # ---------------------------------------------------------------------------
@@ -959,7 +894,7 @@ class TestAuthPepperResolution:
         tmp_path: Path,
     ) -> None:
         """Operator setting both env vars must be a hard fail, not silently
-        prefer one — same contract as DB_ENCRYPTION_KEY."""
+        prefer one."""
         pepper_file = tmp_path / "pepper.key"
         pepper_file.write_text("file-pepper-not-a-secret\n")
         clean_env.setenv("API_AUTH_PEPPER", "inline-pepper-not-a-secret")
@@ -1044,6 +979,11 @@ _REMOVED_KNOBS = {
     "HUGGING_FACE_TOKEN": "hf_not_read_anywhere",  # pragma: allowlist secret
     "API_HOST": "0.0.0.0",  # noqa: S104 - a value the settings must ignore
     "API_PORT": "9999",
+    # The old metadata file and its key (D126). The path and the missing key file would
+    # have been refused while these were settings.
+    "DB_METADATA_DB_PATH": "../../old-metadata.sqlite",
+    "DB_ENCRYPTION_KEY": "old-database-key-not-read",  # pragma: allowlist secret
+    "DB_ENCRYPTION_KEY_FILE": "/run/secrets/old-database-key-file",
 }
 
 
@@ -1059,7 +999,7 @@ class TestRemovedKnobsAreIgnored:
             clean_env.setenv(key, value)
         s = Settings()
         dumped = repr(s.model_dump())
-        for value in ("hf_not_read_anywhere", "footnote", "analytical", "9999"):
+        for value in ("hf_not_read_anywhere", "footnote", "analytical", "9999", "old-"):
             assert value not in dumped
         for gone in ("log_file", "hugging_face"):
             assert gone not in Settings.model_fields
@@ -1068,16 +1008,14 @@ class TestRemovedKnobsAreIgnored:
         assert "cost_tracking_enabled" not in ProviderSettings.model_fields
         assert {"citation_mode", "default_answer_mode"}.isdisjoint(RAGSettings.model_fields)
         assert {"host", "port"}.isdisjoint(ApiSettings.model_fields)
+        assert {"metadata_db_path", "encryption_key", "encryption_key_file"}.isdisjoint(
+            DatabaseSettings.model_fields
+        )
 
 
 # Fields read only inside ``config/`` itself: by a validator in
 # ``settings.py``, or by a cross-check in the settings catalogue.
 _READER_ALLOW_LIST = {
-    ("database", "encryption_key_file"): "resolved into encryption_key by a validator",
-    # Unread since WI-1.4 moved the registry to PostgreSQL; WI-1.5 deletes both
-    # settings with the rest of SQLCipher (D126).
-    ("database", "encryption_key"): "the SQLCipher key; deleted at WI-1.5",
-    ("database", "metadata_db_path"): "the SQLite file; deleted at WI-1.5",
     ("api", "auth_pepper_file"): "resolved into auth_pepper by a validator",
     ("local_llm", "allow_non_local"): "read by the catalogue's loopback cross-check",
     ("api", "demo_reset_token_file"): "resolved into demo_reset_token by a validator",
@@ -1258,11 +1196,11 @@ class TestValidationErrorsNeverEchoConfiguredValues:
     log.  Pydantic renders the model input in it (``input_value={...}``) —
     in full for a small input, middle-truncated to its *tail* for a large one
     — so without ``hide_input_in_errors`` a misconfigured deployment wrote
-    its API / admin keys, pepper or SQLCipher key into the log."""
+    its API / admin keys or pepper into the log."""
 
     # Random-looking so no 5-character window can occur in an English error.
     _API_KEY = "Zq7rXv9Lm2Wn4Pk8Rt6Yh3Gd5Fs1Jb0Qc"  # pragma: allowlist secret
-    _DB_KEY = "Hx4Tq9Vb2Nm7Kw3Rj8Pf5Ld1Gz6Yc0Sa"  # pragma: allowlist secret
+    _PEPPER = "Hx4Tq9Vb2Nm7Kw3Rj8Pf5Ld1Gz6Yc0Sa"  # pragma: allowlist secret
 
     @staticmethod
     def _pieces(secret: str, size: int = 5) -> set[str]:
@@ -1287,18 +1225,18 @@ class TestValidationErrorsNeverEchoConfiguredValues:
         assert "API_CORS_ORIGINS" in rendered  # the useful part survives
         assert not any(piece in rendered for piece in self._pieces(self._API_KEY))
 
-    def test_database_error_carries_no_piece_of_the_key(
+    def test_value_and_file_error_carries_no_piece_of_the_value(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        # A model-level failure (key + key file both set) — the kind whose
-        # error renders the whole input dict, key included.
-        key_file = tmp_path / "db.key"
-        key_file.write_text("unused-file-key-value")
-        clean_env.setenv("DB_ENCRYPTION_KEY", self._DB_KEY)
-        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", str(key_file))
+        # A model-level failure (value + file both set) — the kind whose
+        # error renders the whole input dict, secret included.
+        pepper_file = tmp_path / "pepper"
+        pepper_file.write_text("unused-file-value")
+        clean_env.setenv("API_AUTH_PEPPER", self._PEPPER)
+        clean_env.setenv("API_AUTH_PEPPER_FILE", str(pepper_file))
         with pytest.raises(ValueError, match="mutually exclusive") as excinfo:
-            DatabaseSettings()
-        assert not any(piece in str(excinfo.value) for piece in self._pieces(self._DB_KEY))
+            ApiSettings()
+        assert not any(piece in str(excinfo.value) for piece in self._pieces(self._PEPPER))
 
     # SV-F12: the validators that stay outside the catalogue name the
     # variable, never the URL or the path.
@@ -1325,9 +1263,7 @@ class TestValidationErrorsNeverEchoConfiguredValues:
             assert "admin" not in rendered
 
     @pytest.mark.decision("D014", "D108")
-    @pytest.mark.parametrize(
-        "env", ["DB_METADATA_DB_PATH", "DB_CHROMA_PATH", "PROVIDER_CATALOGUE_OVERLAY_PATH"]
-    )
+    @pytest.mark.parametrize("env", ["DB_CHROMA_PATH", "PROVIDER_CATALOGUE_OVERLAY_PATH"])
     def test_path_error_carries_no_path(self, clean_env: pytest.MonkeyPatch, env: str) -> None:
         clean_env.setenv(env, "/sv-f12-decoy-dir/outside/file")
         with pytest.raises(ValidationError) as excinfo:
@@ -1343,11 +1279,11 @@ class TestValidationErrorsNeverEchoConfiguredValues:
         monkeypatch.chdir(tmp_path)
         (tmp_path / "sv-f12-real").mkdir()
         (tmp_path / "sv-f12-link").symlink_to(tmp_path / "sv-f12-real")
-        clean_env.setenv("DB_METADATA_DB_PATH", "sv-f12-link/metadata.sqlite")
+        clean_env.setenv("DB_CHROMA_PATH", "sv-f12-link/chroma_db")
         with pytest.raises(ValidationError) as excinfo:
             DatabaseSettings()
         rendered = str(excinfo.value)
-        assert "DB_METADATA_DB_PATH passes through a symlink" in rendered
+        assert "DB_CHROMA_PATH passes through a symlink" in rendered
         assert "sv-f12-link" not in rendered
 
     @pytest.mark.decision("D014", "D108")
@@ -1357,11 +1293,11 @@ class TestValidationErrorsNeverEchoConfiguredValues:
         empty = tmp_path / "sv-f12-empty.key"
         empty.write_text("\n")
         for path in (tmp_path / "sv-f12-missing.key", tmp_path, empty):
-            clean_env.setenv("DB_ENCRYPTION_KEY_FILE", str(path))
+            clean_env.setenv("API_AUTH_PEPPER_FILE", str(path))
             with pytest.raises(ValidationError) as excinfo:
-                DatabaseSettings()
+                ApiSettings()
             rendered = str(excinfo.value)
-            assert "DB_ENCRYPTION_KEY_FILE " in rendered
+            assert "API_AUTH_PEPPER_FILE " in rendered
             assert str(tmp_path) not in rendered
 
 
@@ -1374,7 +1310,6 @@ class TestRootLoadAcceptsFileSecrets:
     re-ran its resolver on an already-resolved secret and refused it as
     "mutually exclusive" with its own file."""
 
-    _DB_KEY = "Tn6Rv2Xq8Lm4Wk0Pz7Hc3Gb9Jd5Fs1Ya"  # pragma: allowlist secret
     _PEPPER = "Bq3Nz7Kx1Vm5Rt9Lc2Hw6Pj0Gd4Sf8Ye"  # pragma: allowlist secret
     _TOKEN = "root-load-demo-reset-token-0123456789abcdef"  # pragma: allowlist secret
 
@@ -1386,32 +1321,28 @@ class TestRootLoadAcceptsFileSecrets:
     def test_root_load_reads_every_file_secret(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", self._write(tmp_path, "db.key", self._DB_KEY))
         clean_env.setenv("API_AUTH_PEPPER_FILE", self._write(tmp_path, "pepper", self._PEPPER))
         clean_env.setenv("API_DEMO_MODE", "true")
         clean_env.setenv(
             "API_DEMO_RESET_TOKEN_FILE", self._write(tmp_path, "demo.token", self._TOKEN)
         )
         settings = reload_settings()
-        assert settings.database.encryption_key == self._DB_KEY
         assert settings.api.auth_pepper == self._PEPPER
         assert settings.api.demo_reset_token == self._TOKEN
 
-    @pytest.mark.parametrize(
-        ("env", "name"),
-        [("DB_ENCRYPTION_KEY_FILE", "db.key"), ("API_AUTH_PEPPER_FILE", "pepper")],
-    )
+    @pytest.mark.parametrize("env", ["API_AUTH_PEPPER_FILE", "API_DEMO_RESET_TOKEN_FILE"])
     def test_each_file_secret_alone_loads_at_the_root(
-        self, clean_env: pytest.MonkeyPatch, tmp_path: Path, env: str, name: str
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path, env: str
     ) -> None:
-        clean_env.setenv(env, self._write(tmp_path, name, self._DB_KEY))
+        clean_env.setenv("API_DEMO_MODE", "true")
+        clean_env.setenv(env, self._write(tmp_path, "secret", self._TOKEN))
         Settings()
 
     def test_value_and_file_together_are_still_refused_at_the_root(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        clean_env.setenv("DB_ENCRYPTION_KEY", self._DB_KEY)
-        clean_env.setenv("DB_ENCRYPTION_KEY_FILE", self._write(tmp_path, "db.key", self._DB_KEY))
+        clean_env.setenv("API_AUTH_PEPPER", self._PEPPER)
+        clean_env.setenv("API_AUTH_PEPPER_FILE", self._write(tmp_path, "pepper", self._PEPPER))
         with pytest.raises(ValidationError, match="mutually exclusive"):
             Settings()
 

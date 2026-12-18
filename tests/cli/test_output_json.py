@@ -172,10 +172,7 @@ def _stub_db_settings(*, persist_provider_credentials: bool = False) -> Database
         deployment_profile="local",
         retention_max_age_days=0,
         chroma_path="./data/chroma_db",
-        metadata_db_path="./data/metadata.sqlite",
         max_filings=10000,
-        encryption_key=None,
-        encryption_key_file=None,
         task_history_retention_days=0,
         task_history_persist_tickers=False,
         persist_provider_credentials=persist_provider_credentials,
@@ -896,7 +893,7 @@ class TestProviderListJson:
         patched_provider: None,
     ) -> None:
         """``provider list`` MUST work on a fresh deployment where the
-        SQLite file does not yet exist."""
+        database is not set up yet."""
         _ProviderFakeRegistry.raise_on_construct = DatabaseError("no db yet")
         result = runner.invoke(provider_test_app, ["provider", "list", "-o", "json"])
         assert result.exit_code == 0, result.output

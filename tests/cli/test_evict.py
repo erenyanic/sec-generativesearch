@@ -173,10 +173,7 @@ class _StubSettings:
             deployment_profile=deployment_profile,
             retention_max_age_days=retention_max_age_days,
             chroma_path="./data/chroma_db",
-            metadata_db_path="./data/metadata.sqlite",
             max_filings=10000,
-            encryption_key=None,
-            encryption_key_file=None,
             task_history_retention_days=0,
             task_history_persist_tickers=False,
         )

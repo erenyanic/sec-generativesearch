@@ -36,7 +36,7 @@ options:
   # No user-specified logs bucket; stream build logs to Cloud Logging only.
   logging: CLOUD_LOGGING_ONLY
 
-# A cold API build (torch + the full hashed lock, pysqlcipher3 compiled) plus
+# A cold API build (torch + the full hashed lock) plus
 # the cache export can outrun Cloud Build's 10-minute default. Cold builds are
 # the first of every cache epoch, so this bound must hold for them.
 timeout: 3600s

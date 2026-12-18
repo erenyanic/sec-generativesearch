@@ -80,11 +80,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# SQLCipher encryption support — requires system-level sqlcipher library.
-encryption = [
-    "pysqlcipher3>=1.2",
-]
-
 # Local embedding provider. Pulls torch + sentence-transformers
 # (~2 GB install) — kept optional so cloud deployments that rely on hosted
 # embedding APIs (OpenAI, Gemini, Mistral, Qwen) do not carry the payload.
@@ -192,9 +187,8 @@ warn_unused_ignores = true
 enable_error_code = ["ignore-without-code"]
 
 [[tool.mypy.overrides]]
-# Installed without type information (doc2dict), or not installed until WI-1.5
-# deletes it (pysqlcipher3).
-module = ["doc2dict", "pysqlcipher3"]
+# Installed without type information.
+module = ["doc2dict"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

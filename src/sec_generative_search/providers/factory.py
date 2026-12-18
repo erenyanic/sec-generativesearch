@@ -93,7 +93,7 @@ def default_api_key_resolver(provider: str) -> str | None:
     ``Callable[[str], str | None]`` shape.
 
     Each provider key supports two mutually-exclusive sources, mirroring
-    the SQLCipher key and the auth pepper: the inline ``{ENV_VAR}``
+    the auth pepper: the inline ``{ENV_VAR}``
     (e.g. ``OPENAI_API_KEY``) or a ``{ENV_VAR}_FILE`` path
     (e.g. ``OPENAI_API_KEY_FILE``) whose contents are read and stripped.
     The file form keeps the key out of ``/proc/<pid>/environ`` and maps

@@ -26,30 +26,9 @@ def _load() -> ModuleType:
 le = _load()
 
 LOCK = (
-    "# header\n"
-    "aaa==1.0 \\\n    --hash=sha256:00\n    # via x\n"
-    "pysqlcipher3==1.2.0 \\\n    --hash=sha256:11\n"
-    "zzz==2.0 \\\n    --hash=sha256:22\n"
+    "# header\naaa==1.0 \\\n    --hash=sha256:00\n    # via x\nzzz==2.0 \\\n    --hash=sha256:22\n"
 )
 DOCKERFILE = 'RUN pip install "torch==2.14.1" --index-url x\n'
-
-
-def test_the_only_exception_is_pysqlcipher3() -> None:
-    # Owner, 2026-12-02: until WI-1.5. Another exception is a new decision.
-    assert sorted(le.NOT_INSTALLED) == ["pysqlcipher3"]
-
-
-def test_filter_drops_the_exception_and_keeps_every_other_hash() -> None:
-    out = le.filter_lock(LOCK)
-    assert "pysqlcipher3" not in out and "sha256:11" not in out
-    assert "sha256:00" in out and "sha256:22" in out
-    real = le.IMAGE_LOCK.read_text(encoding="utf-8")
-    assert le.pins(le.filter_lock(real)).keys() == le.pins(real).keys() - le.NOT_INSTALLED
-
-
-def test_a_stale_exception_is_refused() -> None:
-    with pytest.raises(ValueError, match="drop the exception"):
-        le.filter_lock("aaa==1.0\n")
 
 
 def test_expected_packages_come_from_both_locks_and_the_dockerfile() -> None:
@@ -88,9 +67,13 @@ def test_runner_bootstrap_packages_are_ignored_only_while_unlocked() -> None:
 
 
 def test_the_tracked_locks_load() -> None:
+    # Every package of the image lock is expected in CI and development (WI-1.5): leaving
+    # one out is a new decision.
+    image = le.IMAGE_LOCK.read_text(encoding="utf-8")
     expected = le.expected_packages(
-        le.IMAGE_LOCK.read_text(encoding="utf-8"),
+        image,
         le.DEV_LOCK.read_text(encoding="utf-8"),
         le.DOCKERFILE.read_text(encoding="utf-8"),
     )
     assert {"edgartools", "torch", "pytest", "ruff"} <= expected.keys()
+    assert le.pins(image).items() <= expected.items()

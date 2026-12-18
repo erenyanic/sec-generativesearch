@@ -37,8 +37,6 @@ services:
       - ${E2E_DIR:?set by tests/e2e/stack.sh}/certs:/etc/nginx/certs:ro
 
 secrets:
-  db_encryption_key:
-    file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_encryption_key
   db_column_master_key:
     file: ${E2E_DIR:?set by tests/e2e/stack.sh}/db_column_master_key
   api_auth_pepper:

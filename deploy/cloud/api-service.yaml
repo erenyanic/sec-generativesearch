@@ -160,11 +160,6 @@ spec:
                 secretKeyRef:
                   name: sec-gs-auth-pepper
                   key: latest
-            - name: DB_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: sec-gs-db-encryption-key
-                  key: latest
             # Shared-secret token for the scheduled demo reset — a secret that can do
             # nothing but that reset (never API_KEY / API_ADMIN_KEY). The same
             # Secret Manager secret feeds the Cloud Scheduler job's header.
@@ -189,16 +184,15 @@ spec:
                   name: sec-gs-hf-token
                   key: latest
           volumeMounts:
-            # Durable Tier-2/3 state: SQLite/SQLCipher + ChromaDB under
-            # /app/data. The HF model cache is deliberately NOT here (HF_HOME
-            # is overridden to container-local disk above).
+            # Durable Tier-2/3 state: ChromaDB under /app/data. The HF model
+            # cache is deliberately NOT here (HF_HOME is overridden to container-local disk above).
             - name: data
               mountPath: /app/data
           startupProbe:
             httpGet:
               path: /api/health
               port: 8000
-            # Cold start = SQLCipher open + the embedder warm-up (weight
+            # Cold start = the embedder warm-up (weight
             # download + load); 10 + 30 × 10 s ≈ 310 s budget.
             initialDelaySeconds: 10
             periodSeconds: 10
@@ -214,7 +208,7 @@ spec:
         # GCS FUSE CSI volume — the durable store for a Cloud Run instance with
         # no persistent local disk. Bucket is operator-provisioned. Cloud
         # Storage FUSE has NO file locking ("last write wins"), so this
-        # service MUST stay the only writer of the SQLite / ChromaDB files:
+        # service MUST stay the only writer of the ChromaDB files:
         # nothing else may mount this bucket (the old demo-reset Job did; the
         # reset now runs in-process — tests/ops lock this).
         - name: data

@@ -141,7 +141,7 @@ class TestDefaultApiKeyResolver:
 class TestDefaultApiKeyResolverFileIndirection:
     """Admin-default provider keys resolve from ``{ENV_VAR}_FILE`` too.
 
-    Mirrors the SQLCipher-key / auth-pepper ``*_FILE`` story so a
+    Mirrors the auth-pepper ``*_FILE`` story so a
     Secret-Manager / Docker-secret file mount supplies the key without
     it ever landing in ``/proc/<pid>/environ``. The two sources are
     mutually exclusive and an empty file is rejected — exactly the

@@ -5,14 +5,12 @@
 # Four assertions that a static/test-suite pass structurally cannot make,
 # because each one depends on the *built image* rather than the source tree:
 #
-#   1. SQLCipher at rest      — with DB_ENCRYPTION_KEY set, the metadata
-#                               database on the volume is genuinely
-#                               ciphertext, the runtime stage's compiled
-#                               pysqlcipher3 opens it with the key, and a
-#                               plain sqlite3 open of the same file fails.
-#   2. Boot refusal           — DB_PERSIST_PROVIDER_CREDENTIALS=true with no
-#                               key aborts at settings load, before uvicorn
-#                               binds a port.
+#   1. Stored key at rest     — a provider key stored with the image's own
+#                               `sec-rag provider set` is ciphertext in
+#                               PostgreSQL, resolves again, and is in no
+#                               database dump and no log, in any form.
+#   2. Boot refusal           — without the column master key the API exits
+#                               before uvicorn serves, naming the setting.
 #   3. Docs 404 under API_KEY — /docs, /redoc and /openapi.json are 404 (in
 #                               the unified error envelope) when API_KEY is
 #                               set, and 200 when it is not.
@@ -21,13 +19,17 @@
 #                               plus Retry-After (SecurityHeaders sits
 #                               OUTSIDE RateLimit in the middleware stack).
 #
+# The API needs PostgreSQL, so the script runs a throwaway server: the image
+# docker-compose.yml pins, the shipped role script and secrets script, and the
+# schema from the image's own `sec-rag migrate`.
+#
 # The image is NOT built here — build it first, then point the script at it:
 #
 #   docker build -f deploy/Dockerfile.api -t sec-gs-api:smoke .
 #   deploy/smoke-release-image.sh sec-gs-api:smoke
 #
-# Requires: a container engine (docker or podman) and curl.  Everything the
-# script needs *inside* the container is already in the release image.
+# Requires: a container engine (docker or podman), curl and openssl.
+# Everything the script needs *inside* a container is in the two images.
 #
 # Exit code is 0 only when all four probes pass.
 # ===========================================================================
@@ -37,6 +39,10 @@ IMAGE="${1:-${SMOKE_IMAGE:-sec-gs-api:smoke}}"
 PORT="${SMOKE_PORT:-18000}"
 BASE_URL="http://127.0.0.1:${PORT}"
 PREFIX="sec-gs-smoke-$$"
+DEPLOY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The server image comes from the Compose file, so the two never differ.
+POSTGRES_IMAGE="$(sed -n 's/^ *image: &postgres_image //p' "${DEPLOY_DIR}/docker-compose.yml")"
+: "${POSTGRES_IMAGE:?docker-compose.yml names no postgres image}"
 
 # Container engine: honour $CONTAINER_ENGINE, else prefer a reachable docker
 # daemon, else podman.  Both drive the identical OCI image.
@@ -53,9 +59,14 @@ if [ -z "${ENGINE}" ]; then
 fi
 
 # Ephemeral secrets, generated per run — never literals in this file, and
-# never reused across runs.  The SQLCipher key is asserted absent from the
-# container's own logs in probe 1.
-DB_KEY="$(openssl rand -hex 32)"
+# never reused across runs.  The database passwords, the pepper and the column
+# master key come from the shipped script; probe 1 asserts that the master key
+# and the stored provider key reach no log.
+WORK_DIR="$(mktemp -d)"
+SECRETS_DIR="${WORK_DIR}/secrets"
+"${DEPLOY_DIR}/create-secrets.sh" "${SECRETS_DIR}" >/dev/null
+MASTER_KEY="$(cat "${SECRETS_DIR}/db_column_master_key")"
+PROVIDER_KEY="sk-smoke-$(openssl rand -hex 24)"
 API_KEY_VALUE="$(openssl rand -hex 24)"
 
 PASSES=0
@@ -96,34 +107,72 @@ check_absent() {
 # --------------------------------------------------------------------------
 # Container helpers
 # --------------------------------------------------------------------------
+# Every container runs with --rm, so stopping it also removes it and its
+# anonymous volumes; its output goes to a file that outlives it.
+CONTAINER_LOG=""
+
 cleanup() {
-    "${ENGINE}" rm -f -v "${PREFIX}-encrypted" "${PREFIX}-refuse" \
-        "${PREFIX}-docs-on" "${PREFIX}-docs-off" "${PREFIX}-rate" \
-        >/dev/null 2>&1 || true
-    "${ENGINE}" volume rm -f "${PREFIX}-data" >/dev/null 2>&1 || true
+    local name
+    for name in stored refuse docs-on docs-off rate migrate postgres; do
+        "${ENGINE}" stop "${PREFIX}-${name}" >/dev/null 2>&1 || true
+    done
+    wait
+    "${ENGINE}" network rm "${PREFIX}" >/dev/null 2>&1 || true
+    rm -rf "${WORK_DIR}"
 }
 trap cleanup EXIT
 
-# wait_for_health <container name> — poll the unauthenticated /api/health
-# until it answers 200 or the budget runs out.
+# secret <file name> — the mount that puts one secret file at /run/secrets.
+secret() { printf '%s:/run/secrets/%s:ro,z' "${SECRETS_DIR}/$1" "$1"; }
+
+# start_api <name> [extra engine args...] — the image under test as the Compose
+# stack runs it: the app role, on the script's own PostgreSQL.  The column
+# master key is the caller's to add (with_master_key), so probe 2 can leave it out.
+start_api() {
+    local name="$1"; shift
+    CONTAINER_LOG="${WORK_DIR}/${name}.log"
+    "${ENGINE}" run --rm --name "${PREFIX}-${name}" --network "${PREFIX}" \
+        -p "127.0.0.1:${PORT}:8000" \
+        -v "$(secret db_app_password)" \
+        -e DB_HOST="${PREFIX}-postgres" \
+        -e DB_PASSWORD_FILE=/run/secrets/db_app_password \
+        "$@" "${IMAGE}" >"${CONTAINER_LOG}" 2>&1 &
+    API_PID=$!
+}
+with_master_key=(
+    -v "$(secret db_column_master_key)"
+    -e DB_COLUMN_MASTER_KEY_FILE=/run/secrets/db_column_master_key
+)
+
+# stop_api <name> — stop it and wait until it is gone, so the port is free.
+stop_api() {
+    "${ENGINE}" stop "${PREFIX}-$1" >/dev/null 2>&1 || true
+    wait "${API_PID}" 2>/dev/null || true
+}
+
+# wait_for_health — poll the unauthenticated /api/health until it answers 200,
+# the container exits, or the budget runs out.
 wait_for_health() {
-    local name="$1" attempt=0
-    while [ "${attempt}" -lt 60 ]; do
+    local attempt=0
+    while [ "${attempt}" -lt 120 ]; do
         if [ "$(curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/api/health" || true)" = "200" ]; then
             return 0
         fi
-        if [ "$("${ENGINE}" inspect -f '{{.State.Running}}' "${name}" 2>/dev/null || echo false)" != "true" ]; then
-            echo "FATAL: ${name} exited before becoming healthy. Logs:" >&2
-            "${ENGINE}" logs "${name}" >&2 2>&1 || true
+        if ! kill -0 "${API_PID}" 2>/dev/null; then
+            echo "FATAL: the API exited before becoming healthy. Logs:" >&2
+            cat "${CONTAINER_LOG}" >&2
             return 1
         fi
         attempt=$((attempt + 1))
-        sleep 1
+        sleep 0.5
     done
-    echo "FATAL: ${name} never became healthy within 60s. Logs:" >&2
-    "${ENGINE}" logs "${name}" >&2 2>&1 || true
+    echo "FATAL: the API never became healthy within 60s. Logs:" >&2
+    cat "${CONTAINER_LOG}" >&2
     return 1
 }
+
+# in_postgres <command...> — run it in the server's container as its own user.
+in_postgres() { "${ENGINE}" exec -u postgres "${PREFIX}-postgres" "$@"; }
 
 # status_of <path> [extra curl args...]
 status_of() {
@@ -143,108 +192,144 @@ if ! "${ENGINE}" image inspect "${IMAGE}" >/dev/null 2>&1; then
 fi
 
 # ==========================================================================
-# Probe 1 — SQLCipher at rest
+# PostgreSQL, the roles and the schema, as the Compose stack sets them up
 # ==========================================================================
-banner "1. SQLCipher at rest (DB_ENCRYPTION_KEY set)"
+banner "0. Throwaway PostgreSQL, roles and schema"
 
-"${ENGINE}" volume create "${PREFIX}-data" >/dev/null
-"${ENGINE}" run -d --name "${PREFIX}-encrypted" \
-    -p "127.0.0.1:${PORT}:8000" \
-    -v "${PREFIX}-data:/app/data" \
-    -e DB_ENCRYPTION_KEY="${DB_KEY}" \
-    -e DB_PERSIST_PROVIDER_CREDENTIALS=true \
-    "${IMAGE}" >/dev/null
+"${ENGINE}" network create "${PREFIX}" >/dev/null
+"${ENGINE}" run --rm --name "${PREFIX}-postgres" --network "${PREFIX}" \
+    -v "$(secret db_owner_password)" \
+    -v "$(secret db_app_password)" \
+    -v "$(secret db_maintenance_password)" \
+    -e POSTGRES_DB=sec_gs \
+    -e POSTGRES_PASSWORD_FILE=/proc/sys/kernel/random/uuid \
+    -e POSTGRES_INITDB_ARGS="--auth-local=peer --auth-host=scram-sha-256" \
+    "${POSTGRES_IMAGE}" >"${WORK_DIR}/postgres.log" 2>&1 &
+POSTGRES_PID=$!
 
-wait_for_health "${PREFIX}-encrypted"
+# Over TCP: while it initialises, the server listens on its local socket only.
+attempt=0
+until in_postgres pg_isready -q -h 127.0.0.1 -d sec_gs >/dev/null 2>&1; do
+    attempt=$((attempt + 1))
+    # The client also ends when the image cannot be pulled or started.
+    if [ "${attempt}" -ge 240 ] || ! kill -0 "${POSTGRES_PID}" 2>/dev/null; then
+        echo "FATAL: PostgreSQL did not become ready. Logs:" >&2
+        cat "${WORK_DIR}/postgres.log" >&2
+        exit 1
+    fi
+    sleep 0.5
+done
 
-# (a) The file on the volume must NOT be a readable SQLite database.  A
-#     plain sqlite3 file starts with the 16-byte "SQLite format 3\0" magic;
-#     SQLCipher encrypts from byte 0, salt included.
-HEADER="$("${ENGINE}" exec "${PREFIX}-encrypted" python -c \
-    "print(open('/app/data/metadata.sqlite','rb').read(16))" 2>&1 || true)"
-check_absent "metadata.sqlite carries no plain-SQLite magic header" \
-    "${HEADER}" "SQLite format 3"
-
-# (b) The compiled pysqlcipher3 extension in the runtime stage opens it with
-#     the key.  This is what proves libsqlcipher0 is actually linked — a
-#     header check alone would also pass on a corrupt file.
-OPEN_WITH_KEY="$("${ENGINE}" exec -e SMOKE_DB_KEY="${DB_KEY}" "${PREFIX}-encrypted" python -c '
-import os
-from pysqlcipher3 import dbapi2 as sqlcipher
-
-conn = sqlcipher.connect("/app/data/metadata.sqlite")
-conn.execute("PRAGMA key = \"x\x27%s\x27\"" % os.environ["SMOKE_DB_KEY"].encode().hex())
-names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
-conn.close()
-print("OPENED" if {"schema_version", "filings"} <= names else "MISSING_TABLES:%s" % sorted(names))
-' 2>&1 || true)"
-check "pysqlcipher3 opens the database with the key" "${OPEN_WITH_KEY}" "OPENED"
-
-# (c) The same file must NOT open with the stdlib sqlite3 driver (no key).
-OPEN_NO_KEY="$("${ENGINE}" exec "${PREFIX}-encrypted" python -c '
-import sqlite3
-
-try:
-    conn = sqlite3.connect("/app/data/metadata.sqlite")
-    conn.execute("SELECT name FROM sqlite_master").fetchall()
-    print("READABLE")
-except sqlite3.Error:
-    print("REFUSED")
-' 2>&1 || true)"
-check "plain sqlite3 cannot read the encrypted database" "${OPEN_NO_KEY}" "REFUSED"
-
-ENCRYPTED_LOGS="$("${ENGINE}" logs "${PREFIX}-encrypted" 2>&1 || true)"
-
-# (d) The registry must not have taken the silent plain-sqlite3 fallback that
-#     fires when the [encryption] extra is missing from the image.
-check_absent "SQLCipher driver did not fall back to plain sqlite3" \
-    "${ENCRYPTED_LOGS}" "pysqlcipher3 is not installed"
-
-# (e) The key must never reach the container's own log stream.
-check_absent "boot logs never echo the SQLCipher key" "${ENCRYPTED_LOGS}" "${DB_KEY}"
-
-"${ENGINE}" rm -f -v "${PREFIX}-encrypted" >/dev/null 2>&1 || true
+# Copied, not mounted: a mount would need the checkout relabelled on SELinux.
+"${ENGINE}" cp "${DEPLOY_DIR}/postgres" "${PREFIX}-postgres:/opt/postgres"
+in_postgres /opt/postgres/apply-roles.sh
+"${ENGINE}" run --rm --name "${PREFIX}-migrate" --network "${PREFIX}" \
+    --user appuser --entrypoint sec-rag \
+    -v "$(secret db_owner_password)" \
+    -e DB_HOST="${PREFIX}-postgres" \
+    -e DB_ROLE=sec_gs_owner \
+    -e DB_PASSWORD_FILE=/run/secrets/db_owner_password \
+    "${IMAGE}" migrate
+pass "roles applied and schema migrated from the image"
 
 # ==========================================================================
-# Probe 2 — boot refusal without a key
+# Probe 1 — a stored provider key is ciphertext
 # ==========================================================================
-banner "2. Boot refusal: DB_PERSIST_PROVIDER_CREDENTIALS=true, no key"
+banner "1. Stored provider key at rest"
 
-set +e
-REFUSE_OUTPUT="$("${ENGINE}" run --name "${PREFIX}-refuse" \
-    -e DB_PERSIST_PROVIDER_CREDENTIALS=true \
-    "${IMAGE}" 2>&1)"
-REFUSE_EXIT=$?
-set -e
+start_api stored "${with_master_key[@]}" -e DB_PERSIST_PROVIDER_CREDENTIALS=true
+wait_for_health
 
-if [ "${REFUSE_EXIT}" -ne 0 ]; then
-    pass "container exits non-zero (exit ${REFUSE_EXIT})"
+# --no-validate: the command would otherwise send the key to the provider.
+if SET_OUTPUT="$(printf '%s\n' "${PROVIDER_KEY}" \
+    | "${ENGINE}" exec -i -u appuser "${PREFIX}-stored" \
+        sec-rag provider set openai --no-validate 2>&1)"; then
+    pass "sec-rag provider set stores a key"
 else
-    fail "container exited 0 — it must refuse to boot"
+    fail "sec-rag provider set stores a key (${SET_OUTPUT})"
+fi
+check_absent "the command never echoes the key" "${SET_OUTPUT}" "${PROVIDER_KEY}"
+
+# (a) The column: one value, in the envelope format (format 1, key version 1),
+#     so the absence checks below are never about an empty table.
+STORED="$(in_postgres psql -X -At -d sec_gs -c \
+    "SELECT encode(api_key, 'hex') FROM provider_credentials WHERE provider = 'openai'")"
+case "${STORED}" in
+    0100000001*) pass "the column holds an encrypted value (format 1, data key 1)" ;;
+    *)           fail "the column holds an encrypted value (got ${#STORED} characters)" ;;
+esac
+
+# (b) A dump of the whole database, as a thief or a backup has it: neither key,
+#     as text or as pg_dump's hex of a bytea.
+PROVIDER_KEY_HEX="$(printf '%s' "${PROVIDER_KEY}" | od -An -v -tx1 | tr -d ' \n')"
+MASTER_KEY_HEX="$(printf '%s' "${MASTER_KEY}" | od -An -v -tx1 | tr -d ' \n')"
+DUMP="$(in_postgres pg_dump sec_gs)"
+check_contains "the dump includes the stored value" "${DUMP}" "${STORED:-<no stored value>}"
+check_absent "the dump holds no provider key" "${DUMP}" "${PROVIDER_KEY}"
+check_absent "the dump holds no provider key (hex)" "${DUMP}" "${PROVIDER_KEY_HEX}"
+check_absent "the dump holds no column master key" "${DUMP}" "${MASTER_KEY}"
+check_absent "the dump holds no column master key (hex)" "${DUMP}" "${MASTER_KEY_HEX}"
+
+# (c) The image opens it again: the value is the key, not only unreadable bytes.
+OPENED="$("${ENGINE}" exec -i -u appuser "${PREFIX}-stored" python - <<'PY' 2>/dev/null || true
+from sec_generative_search.database.column_keys import process_key_ring
+from sec_generative_search.database.credentials import EncryptedCredentialStore
+from sec_generative_search.database.metadata import MetadataRegistry
+
+registry = MetadataRegistry()
+store = EncryptedCredentialStore(registry, key_ring=process_key_ring(registry.pool))
+print(store.get("__admin__", "openai"))
+PY
+)"
+if [ "$(printf '%s\n' "${OPENED}" | tail -n 1)" = "${PROVIDER_KEY}" ]; then
+    pass "the image decrypts the stored key"
+else
+    fail "the image decrypts the stored key"
 fi
 
-# The refusal must land at settings load, BEFORE the server binds a port.
+# (d) Neither key in the API's log or the server's.
+stop_api stored
+LOGS="$(cat "${CONTAINER_LOG}" "${WORK_DIR}/postgres.log")"
+check_contains "the API log was captured" "${LOGS}" "API ready"
+check_absent "no log holds the provider key" "${LOGS}" "${PROVIDER_KEY}"
+check_absent "no log holds the column master key" "${LOGS}" "${MASTER_KEY}"
+
+# ==========================================================================
+# Probe 2 — boot refusal without the column master key
+# ==========================================================================
+banner "2. Boot refusal: no column master key"
+
+# The same boot as probe 1 but for the key.  A container that does not refuse
+# would run on, so the wait is bounded.
+start_api refuse -e DB_PERSIST_PROVIDER_CREDENTIALS=true
+attempt=0
+while kill -0 "${API_PID}" 2>/dev/null && [ "${attempt}" -lt 120 ]; do
+    attempt=$((attempt + 1))
+    sleep 0.5
+done
+if kill -0 "${API_PID}" 2>/dev/null; then
+    fail "container exits — it was still running after 60s"
+    stop_api refuse
+elif wait "${API_PID}"; then
+    fail "container exited 0 — it must refuse to boot"
+else
+    pass "container exits non-zero"
+fi
+REFUSE_OUTPUT="$(cat "${CONTAINER_LOG}")"
+
 check_absent "uvicorn never reaches the listening state" \
     "${REFUSE_OUTPUT}" "Uvicorn running on"
-
-# The message must name both knobs the operator can act on.
-check_contains "refusal names DB_PERSIST_PROVIDER_CREDENTIALS" \
-    "${REFUSE_OUTPUT}" "DB_PERSIST_PROVIDER_CREDENTIALS"
-check_contains "refusal names DB_ENCRYPTION_KEY" \
-    "${REFUSE_OUTPUT}" "DB_ENCRYPTION_KEY"
-
-"${ENGINE}" rm -f -v "${PREFIX}-refuse" >/dev/null 2>&1 || true
+# The message must name the setting the operator can act on.
+check_contains "refusal names DB_COLUMN_MASTER_KEY_FILE" \
+    "${REFUSE_OUTPUT}" "DB_COLUMN_MASTER_KEY_FILE"
 
 # ==========================================================================
 # Probe 3 — docs surfaces 404 under API_KEY (and 200 without it)
 # ==========================================================================
 banner "3. Docs endpoints 404 with API_KEY set"
 
-"${ENGINE}" run -d --name "${PREFIX}-docs-on" \
-    -p "127.0.0.1:${PORT}:8000" \
-    -e API_KEY="${API_KEY_VALUE}" \
-    "${IMAGE}" >/dev/null
-wait_for_health "${PREFIX}-docs-on"
+start_api docs-on "${with_master_key[@]}" -e API_KEY="${API_KEY_VALUE}"
+wait_for_health
 
 for path in /docs /redoc /openapi.json; do
     check "GET ${path} is 404 (unauthenticated)" "$(status_of "${path}")" "404"
@@ -260,22 +345,20 @@ check_contains "404 body uses the unified error envelope" "${DOCS_BODY}" '"error
 check_absent "404 body does not leak Starlette's raw detail shape" \
     "${DOCS_BODY}" '"detail"'
 
-"${ENGINE}" rm -f -v "${PREFIX}-docs-on" >/dev/null 2>&1 || true
+stop_api docs-on
 
 # Control run: the same image with API_KEY unset must SERVE the docs.  Without
 # this differential the 404s above would also pass on a broken server.
 banner "3b. Control: docs served when API_KEY is unset"
 
-"${ENGINE}" run -d --name "${PREFIX}-docs-off" \
-    -p "127.0.0.1:${PORT}:8000" \
-    "${IMAGE}" >/dev/null
-wait_for_health "${PREFIX}-docs-off"
+start_api docs-off "${with_master_key[@]}"
+wait_for_health
 
 for path in /docs /redoc /openapi.json; do
     check "GET ${path} is 200 without API_KEY" "$(status_of "${path}")" "200"
 done
 
-"${ENGINE}" rm -f -v "${PREFIX}-docs-off" >/dev/null 2>&1 || true
+stop_api docs-off
 
 # ==========================================================================
 # Probe 4 — a 429 carries the full security-header set
@@ -285,12 +368,9 @@ banner "4. 429 carries the security-header set + Retry-After"
 # API_RATE_LIMIT_GENERAL=1 makes the breach deterministic in two requests.
 # The assertion is header presence on a 429, not the numeric limit, so
 # lowering the bucket is faithful to what is under test.
-"${ENGINE}" run -d --name "${PREFIX}-rate" \
-    -p "127.0.0.1:${PORT}:8000" \
-    -e API_KEY="${API_KEY_VALUE}" \
-    -e API_RATE_LIMIT_GENERAL=1 \
-    "${IMAGE}" >/dev/null
-wait_for_health "${PREFIX}-rate"
+start_api rate "${with_master_key[@]}" \
+    -e API_KEY="${API_KEY_VALUE}" -e API_RATE_LIMIT_GENERAL=1
+wait_for_health
 
 # /api/providers/ rides the `general` bucket.  The rate limiter sits OUTSIDE
 # the route's auth dependency, so no key is needed to provoke the 429.
@@ -330,7 +410,7 @@ RATE_BODY="$(curl -s "${BASE_URL}/api/providers/" -H "X-API-Key: ${API_KEY_VALUE
 check_contains "429 body uses the unified error envelope" "${RATE_BODY}" '"rate_limited"'
 check_absent "429 body never echoes the API key" "${RATE_BODY}" "${API_KEY_VALUE}"
 
-"${ENGINE}" rm -f -v "${PREFIX}-rate" >/dev/null 2>&1 || true
+stop_api rate
 
 # ==========================================================================
 # Verdict

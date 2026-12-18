@@ -8,20 +8,19 @@
 # SEC-GenerativeSearch — FastAPI backend image
 # ===========================================================================
 # Multi-stage build:
-#   - builder : installs every THIRD-PARTY package (torch + the hash-pinned
-#               lock deploy/requirements.txt; pysqlcipher3 compiled against
-#               libsqlcipher-dev) into an isolated virtualenv. Never sees src/.
+#   - builder : installs every THIRD-PARTY package (the hash-pinned lock
+#               deploy/requirements.txt, then torch) into an isolated
+#               virtualenv. Never sees src/.
 #   - project : builds the application wheel. The only stage that sees src/.
-#   - runtime : copies the dependency venv onto a fresh base carrying only the
-#               runtime shared libs + gosu, installs the application wheel on
+#   - runtime : copies the dependency venv onto a fresh base carrying only
+#               gosu besides, installs the application wheel on
 #               top, runs as an unprivileged user.
 #
 # Layer-cache contract (F26): a source-only edit rebuilds the project stage and
 # the final small runtime layers — never the dependency install and never the
 # multi-GB venv layer the runtime inherits.
 #
-# Deployment extras baked in: [encryption,metrics,local-embeddings].
-#   - encryption       → pysqlcipher3 (SQLCipher at-rest encryption, B/C).
+# Deployment extras baked in: [metrics,local-embeddings].
 #   - metrics          → prometheus-client (admin-gated GET /api/metrics).
 #   - local-embeddings → torch + sentence-transformers (the default, on-prem
 #                        embedder google/embeddinggemma-300m — keeps query +
@@ -54,53 +53,42 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# Build toolchain + SQLCipher headers. pysqlcipher3 (the [encryption] extra)
-# compiles a C extension against libsqlcipher-dev; neither survives into the
-# runtime stage.
-RUN apt-get update \
-    && apt-get install --no-install-recommends -y \
-        build-essential \
-        libsqlcipher-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-# Isolated virtualenv — copied wholesale into the runtime stage so no build
-# toolchain leaks forward.
+# Isolated virtualenv — copied wholesale into the runtime stage. Every package
+# arrives as a wheel, so this stage has no compiler.
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}"
 
 # pip itself is the base image's, pinned by the digest above: never upgraded
-# from an index. The lock below holds one source-only package (pysqlcipher3,
-# until WI-1.5), and pip's build isolation would fetch its build backend
-# unhashed. Instead setuptools comes first from its own hash-pinned lock, held
-# to the image lock's pin, and the lock installs with --no-build-isolation.
-# It goes before torch, which depends on setuptools and would otherwise bring
-# it unhashed from its own index.
-COPY deploy/requirements-sdist.txt /tmp/requirements-sdist.txt
-RUN pip install --require-hashes --no-deps -r /tmp/requirements-sdist.txt \
-    && rm /tmp/requirements-sdist.txt
+# from an index.
+#
+# Every third-party package but torch comes from the compiled lock (F26). The
+# locks are the ONLY files this stage takes from the build context — so a source
+# edit can never bust this layer. --require-hashes: every downloaded artefact
+# must match a sha256 recorded in the lock. --no-deps: install exactly the
+# pinned set and resolve nothing outside it. --no-build-isolation: should the
+# lock ever hold a source-only package, its build fails here instead of fetching
+# a build backend unhashed. Regenerate the lock with deploy/compile-locks.sh
+# whenever pyproject.toml's dependencies change.
+#
+# The lock goes BEFORE torch: torch depends on setuptools, jinja2, sympy and
+# others that the lock pins. Installed first, they are already satisfied and stay
+# the hashed ones; the other way round torch's index would bring them unhashed.
+COPY deploy/requirements.txt /tmp/requirements.txt
+RUN pip install --require-hashes --no-deps --no-build-isolation -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
 
 # Torch wheel index. Default = CUDA 12.6 (see the header); override with
 # --build-arg for a CPU-only image. torch is the ONE dependency outside the
-# hash-pinned lock below: its wheel index is a build-arg, so no single set of
+# hash-pinned lock above: its wheel index is a build-arg, so no single set of
 # hashes fits every variant. The lock is compiled against CPU torch with torch
 # omitted, which keeps it variant-agnostic: the accelerator payload (nvidia-*,
 # triton) arrives only from this step, never from the lock. The version is exact
 # and equals ci.yml's: 2.14.1 is the newest release on both the CUDA 12.6 and the
-# CPU index (the CPU index goes further, cu126 does not).
+# CPU index (the CPU index goes further, cu126 does not). pip check then fails
+# the build if the lock and the index-resolved torch disagree.
 ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu126
-RUN pip install "torch==2.14.1" --index-url "${TORCH_INDEX_URL}"
-
-# Every other third-party package comes from the compiled lock (F26). The
-# locks are the ONLY files this stage takes from the build context — so a source
-# edit can never bust this layer. --require-hashes: every downloaded artefact
-# must match a sha256 recorded in the lock. --no-deps: install exactly the
-# pinned set and resolve nothing outside it. pip check then fails the build if
-# the lock and the index-resolved torch disagree. Regenerate the lock with
-# deploy/compile-locks.sh whenever pyproject.toml's dependencies change.
-COPY deploy/requirements.txt /tmp/requirements.txt
-RUN pip install --require-hashes --no-deps --no-build-isolation -r /tmp/requirements.txt \
-    && pip check \
-    && rm /tmp/requirements.txt
+RUN pip install "torch==2.14.1" --index-url "${TORCH_INDEX_URL}" \
+    && pip check
 
 # Bake the tiktoken BPE files into the image (F25). RetrievalService builds its
 # cl100k_base counter inside the API lifespan, and with an empty cache tiktoken
@@ -157,13 +145,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_USER=appuser \
     APP_DATA_DIR=/app/data
 
-# Runtime-only system packages:
-#   - libsqlcipher0 : shared lib the compiled pysqlcipher3 extension links.
-#   - gosu          : drop from root → appuser in the entrypoint after the
-#                     mounted volume has been re-owned (non-root server).
+# The one runtime system package, gosu: drop from root → appuser in the
+# entrypoint after the mounted volume has been re-owned (non-root server).
 RUN apt-get update \
     && apt-get install --no-install-recommends -y \
-        libsqlcipher0 \
         gosu \
     && rm -rf /var/lib/apt/lists/*
 
@@ -192,13 +177,12 @@ RUN pip install --no-deps --no-index --no-cache-dir --disable-pip-version-check 
     && pip check --disable-pip-version-check \
     && rm -rf /tmp/wheels
 
-# SQLite + ChromaDB persistence, plus the HF model cache (HF_HOME=/app/data/hf)
-# so the gated embedder weights are downloaded once per volume, not once per
-# container. Operators MUST attach a durable volume here — task_history is the
-# only crash-durable ingest record. Exception: on a FUSE-backed volume (Cloud
-# Run gcsfuse) the manifest overrides HF_HOME to container-local disk, so the
-# weights are never memory-mapped over FUSE. Keep HF_HOME in lockstep with the
-# default in docker-entrypoint.sh.
+# ChromaDB persistence, plus the HF model cache (HF_HOME=/app/data/hf) so the
+# gated embedder weights are downloaded once per volume, not once per
+# container. Operators MUST attach a durable volume here. Exception: on a
+# FUSE-backed volume (Cloud Run gcsfuse) the manifest overrides HF_HOME to
+# container-local disk, so the weights are never memory-mapped over FUSE. Keep
+# HF_HOME in lockstep with the default in docker-entrypoint.sh.
 VOLUME ["/app/data"]
 EXPOSE 8000
 

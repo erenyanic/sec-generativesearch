@@ -56,7 +56,6 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 - [`uv`](https://docs.astral.sh/uv/) package manager (recommended)
 - Node 22 LTS + pnpm 11.2.2 (web frontend only)
 - PostgreSQL 18 or 19 (the Compose stack runs its own; see "Deployment scenarios")
-- `libsqlcipher-dev` system package (only for the optional `[encryption]` extra, which nothing uses any more)
 - A CUDA-capable NVIDIA GPU is recommended for the local embedder (CPU works, slower; BF16 is applied automatically on CUDA)
 
 ---
@@ -74,27 +73,25 @@ source .venv/bin/activate
 
 # Install the hash-pinned locks: the versions the API image ships and CI tests.
 # CPU torch shown; for a GPU use https://download.pytorch.org/whl/cu126.
-python tests/locked_env.py filter > /tmp/image-lock.txt
 uv pip install --no-deps "torch==2.14.1" --index-url https://download.pytorch.org/whl/cpu
-uv pip install --require-hashes --no-deps -r /tmp/image-lock.txt
+uv pip install --require-hashes --no-deps -r deploy/requirements.txt
 uv pip install --require-hashes --no-deps -r deploy/requirements-dev.txt
 uv pip install --no-deps -e .
 python tests/locked_env.py check
 ```
 
-The lock leaves out `pysqlcipher3`, which needs a system library. For a quick install with your own choice of extras and unpinned versions, use the table below.
+For a quick install with your own choice of extras and unpinned versions, use the table below.
 
 ### Optional extras
 
 | Extra                | Installs                         | When to use                                                          |
 | -------------------- | -------------------------------- | -------------------------------------------------------------------- |
 | `[local-embeddings]` | `sentence-transformers`, `torch` | The default on-device embedder. Needed for the local retrieval path. |
-| `[encryption]`       | `pysqlcipher3`                   | Not used: the data moved from SQLite to PostgreSQL. Being removed.   |
 | `[metrics]`          | `prometheus-client`              | The admin-gated `GET /api/metrics` OpenMetrics endpoint.             |
 
 ```bash
 # Everything, newest versions (not the tested set)
-uv pip install -e ".[dev,test,encryption,local-embeddings,metrics]"
+uv pip install -e ".[dev,test,local-embeddings,metrics]"
 ```
 
 ---
@@ -279,7 +276,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 The image ships CUDA torch because the on-device embedder is meant to run on a GPU; the stack reserves one NVIDIA GPU, which needs the NVIDIA Container Toolkit. For a CPU-only host, add `-f deploy/docker-compose.cpu.yml` (CPU torch, no reservation); embedding on a CPU is slow. `HF_TOKEN` is needed because the default embedding model is gated.
 
-The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_encryption_key`, `db_column_master_key` (it encrypts the stored provider keys: keep a copy apart from database backups), `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects, or without the column master key. Only the API holds that key; the `migrate` job never does.
+The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_column_master_key` (it encrypts the stored provider keys: keep a copy apart from database backups), `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects, or without the column master key. Only the API holds that key; the `migrate` job never does.
 
 All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
 
@@ -352,7 +349,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3190 tests, of which 1441 are security-regression locks (`@pytest.mark.security`), and 344 more that need PostgreSQL, 229 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3177 tests, of which 1430 are security-regression locks (`@pytest.mark.security`), and 344 more that need PostgreSQL, 229 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

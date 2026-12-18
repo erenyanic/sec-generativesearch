@@ -80,9 +80,8 @@ _CHUNKS_NAME = "chunks.jsonl"
 def _refuse_symlink_lexical_parents(path: Path, *, label: str) -> None:
     """Refuse if any existing lexical parent of *path* is a symlink.
 
-    Mirrors :meth:`DatabaseSettings._validate_paths` and the matching
-    helper in :mod:`database.backup`.  The walk is over the *lexical*
-    parents — calling :meth:`Path.resolve` first would have already
+    Mirrors :meth:`DatabaseSettings._validate_paths`.  The walk is over
+    the *lexical* parents — calling :meth:`Path.resolve` first would have already
     followed every symlink.
     """
     check = path.absolute()
