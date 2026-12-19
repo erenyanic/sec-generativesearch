@@ -4,7 +4,7 @@ name: CI
 #
 # Design principles:
 #   - Parallel jobs so failures are surfaced independently.
-#   - No GCP credentials here — deployment lives in a separate workflow.
+#   - No cloud credentials: no workflow deploys anything.
 #   - Actions pinned by full commit SHA (supply-chain hardening).
 #   - No ``${{ github.event.* }}`` interpolation inside ``run:`` blocks
 #     (command-injection prevention).  Data-dependent paths use env vars.

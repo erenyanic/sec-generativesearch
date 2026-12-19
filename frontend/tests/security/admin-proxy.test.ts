@@ -341,13 +341,12 @@ describe("header injection", () => {
   });
 
   it("strips client-set X-Forwarded-* headers (M2: rate-limit key integrity)", async () => {
-    // Load-bearing for the Cloud Run half of M2. The API image ships with no
-    // baked trusted-proxy set, and the Cloud Run manifest deliberately leaves
-    // FORWARDED_ALLOW_IPS unset, on the strength of THIS strip: the proxy is
-    // the API's only peer there, so if it forwarded a caller-supplied
-    // X-Forwarded-For the backend's per-IP rate-limit key would become
-    // client-controlled again. Removing any entry below silently re-opens
-    // that path, which is why it is pinned here rather than left implicit.
+    // Load-bearing for M2. The frontend sits on the subnet that Compose puts in
+    // the API's FORWARDED_ALLOW_IPS, so the API trusts this proxy as a hop: if
+    // it forwarded a caller-supplied X-Forwarded-For, the backend's per-IP
+    // rate-limit key would become client-controlled again. Removing any entry
+    // below silently re-opens that path, which is why it is pinned here rather
+    // than left implicit.
     const fetchMock = mockBackend();
     const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
     await callHandler("GET", ["filings"], {

@@ -93,7 +93,7 @@ FROM ${NODE_BASE} AS runtime
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     # The standalone server.js binds HOSTNAME/PORT from the environment.
-    # 0.0.0.0 so nginx/GFE can reach it across the container boundary.
+    # 0.0.0.0 so nginx can reach it across the container boundary.
     HOSTNAME=0.0.0.0 \
     PORT=3000
 

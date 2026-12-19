@@ -30,8 +30,8 @@
 # is too slow for real use), and EMBEDDING_DEVICE=auto only picks CUDA when the
 # installed torch was built with it — a CPU-torch image would silently embed on
 # the CPU even on a GPU host. cu126's newest torch is the 2.14.1 pinned
-# below (the CPU index goes further) and it runs on any driver for CUDA >= 12.6 (Cloud Run L4: driver 580 /
-# CUDA 13.0); older CUDA indexes stop early (cu124's newest torch is 2.6.0), so
+# below (the CPU index goes further) and it runs on any driver for CUDA >= 12.6;
+# older CUDA indexes stop early (cu124's newest torch is 2.6.0), so
 # check a candidate index's /torch/ listing before switching. For a CPU-only
 # host (smaller, faster to build) opt out explicitly:
 #   docker build -f deploy/Dockerfile.api \
@@ -179,10 +179,8 @@ RUN pip install --no-deps --no-index --no-cache-dir --disable-pip-version-check 
 
 # ChromaDB persistence, plus the HF model cache (HF_HOME=/app/data/hf) so the
 # gated embedder weights are downloaded once per volume, not once per
-# container. Operators MUST attach a durable volume here. Exception: on a
-# FUSE-backed volume (Cloud Run gcsfuse) the manifest overrides HF_HOME to
-# container-local disk, so the weights are never memory-mapped over FUSE. Keep
-# HF_HOME in lockstep with the default in docker-entrypoint.sh.
+# container. Operators MUST attach a durable volume here. Keep HF_HOME in
+# lockstep with the default in docker-entrypoint.sh.
 VOLUME ["/app/data"]
 EXPOSE 8000
 
@@ -194,7 +192,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 # Exactly one worker: TaskManager runs ingest workers in-process and mints
 # task IDs in-process, so a second worker produces orphan task-404s.
-# --proxy-headers because nginx / GFE terminates TLS and forwards the client
+# --proxy-headers because nginx terminates TLS and forwards the client
 # address upstream.
 #
 # The trusted-proxy set is DEPLOYMENT-SUPPLIED via $FORWARDED_ALLOW_IPS, never

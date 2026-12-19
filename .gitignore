@@ -39,9 +39,7 @@ data/
 !deploy/**/*.json
 
 # The API image's compiled, hash-pinned dependency lock (F26), despite the
-# blanket *.txt rule above. Load-bearing twice: git must track it, and
-# `gcloud builds submit` (no .gcloudignore) derives its upload set from this
-# file — without the carve-out Cloud Build never receives the lock.
+# blanket *.txt rule above: CI and the image build install from it.
 !deploy/requirements.txt
 # The hash-pinned test and lint tools that CI and development add to it.
 !deploy/requirements-dev.txt

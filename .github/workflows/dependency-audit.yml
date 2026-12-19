@@ -14,9 +14,8 @@ name: Dependency audit (scheduled)
 # or deleted on development needs no change here. Right before development is merged
 # into main for 1.0, change every `development` in the steps below to `main`.
 #
-# Deliberately NOT named "CI": deploy.yml triggers on workflow_run of "CI", and a
-# scheduled run must never deploy. Read-only token, no GCP credentials, actions
-# pinned by full commit SHA, no event data interpolated into a `run:` block.
+# Read-only token, no cloud credentials, actions pinned by full commit SHA, no event
+# data interpolated into a `run:` block.
 #
 # GitHub disables scheduled workflows in a repository with no activity for 60
 # days; re-enable it from the Actions tab if it goes quiet.

@@ -44,7 +44,7 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 - **Bring-your-own-key (BYOK)** — twelve hosted providers via their first-party SDKs (no aggregator middleware), plus a keyless self-hosted **`local_llm`** endpoint (Ollama / llama.cpp-server / vLLM / LM Studio); supply your own key — or none, for `local_llm` — per session, per user, or per operator.
 - **Local-by-default retrieval** — the on-device embedder keeps the retrieval step off the network, so the LLM provider is the *only* third party in the default configuration (and a loopback `local_llm` endpoint removes even that).
 - **Streaming chat** — interactive RAG chat over a corpus with cancellable, citation-aware streaming in both CLI and web UI; prior-turn filing chunks never re-enter a later prompt.
-- **Three deployment profiles** — Local (single user), Team (shared server), Cloud (GCP Cloud Run, internet-facing), each with hardened defaults.
+- **Three deployment profiles** — Local (single user), Team (shared server), Cloud (internet-facing), each with hardened defaults.
 - **Full web UI** — Next.js 16 + React 19 SPA with strict per-request CSP nonce, Trusted Types, and a per-user encrypted vault for provider keys.
 - **Security-first throughout** — two-tier API keys, per-session EDGAR identity, column-encrypted stored provider keys, sliding-TTL rate limits, content-free logs and metrics, and a large dedicated security-regression suite.
 
@@ -263,7 +263,7 @@ Twelve hosted providers, each via its first-party SDK, plus a self-hosted `local
 | **B — Team**  | Small team, shared server | API + admin key               | stored keys column-encrypted; disk encryption | per-session, per-user vault |
 | **C — Cloud** | Internet-facing           | API + admin key + rate limits | stored keys column-encrypted; disk encryption | per-session, per-user vault |
 
-The repo ships a digest-pinned API image (`deploy/Dockerfile.api`), a stateless frontend image (`deploy/Dockerfile.frontend`), a portable Compose + nginx stack, and GCP Cloud Run manifests with a CI-gated keyless (Workload Identity Federation) deploy workflow.
+The repo ships a digest-pinned API image (`deploy/Dockerfile.api`), a stateless frontend image (`deploy/Dockerfile.frontend`), and a portable Compose + nginx stack.
 
 > **HTTPS is mandatory for Scenarios B and C.** Without TLS, API keys, per-session EDGAR credentials, and queries cross the network in plaintext. The `api` service must run as **exactly one replica** — task IDs are minted in process.
 
@@ -278,7 +278,7 @@ The image ships CUDA torch because the on-device embedder is meant to run on a G
 
 The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_column_master_key` (it encrypts the stored provider keys: keep a copy apart from database backups), `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects, or without the column master key. Only the API holds that key; the `migrate` job never does.
 
-All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the GCP Cloud Run manifests (`cloud/`) with their Cloud Build config and Grafana dashboard.
+All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the Grafana dashboard (`grafana/`).
 
 ---
 
@@ -354,7 +354,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3197 tests, of which 1450 are security-regression locks (`@pytest.mark.security`), and 354 more that need PostgreSQL, 239 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3165 tests, of which 1424 are security-regression locks (`@pytest.mark.security`), and 354 more that need PostgreSQL, 239 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 
@@ -364,7 +364,7 @@ tests/e2e/stack.sh down
 SEC-GenerativeSearch/
 ├── pyproject.toml                       # Package config, dependencies, CLI entry point (sec-rag)
 ├── .env.example                         # Environment variable template
-├── deploy/                              # Dockerfiles, Compose + nginx, Cloud Run manifests, Grafana dashboard
+├── deploy/                              # Dockerfiles, Compose + nginx, PostgreSQL roles, Grafana dashboard
 ├── src/sec_generative_search/
 │   ├── config/                          # Pydantic settings, deployment profiles, constants
 │   ├── core/                            # Types, exceptions, security primitives, logging, metrics, resilience

@@ -56,15 +56,9 @@ _NEXT_CONFIG = _REPO_ROOT / "frontend" / "next.config.ts"
 _COMPOSE = _REPO_ROOT / "deploy" / "docker-compose.yml"
 _NGINX_CONF = _REPO_ROOT / "deploy" / "nginx" / "nginx.conf"
 _GITIGNORE = _REPO_ROOT / ".gitignore"
-_CLOUD_API = _REPO_ROOT / "deploy" / "cloud" / "api-service.yaml"
-_CLOUD_FRONTEND = _REPO_ROOT / "deploy" / "cloud" / "frontend-service.yaml"
-_CLOUD_DIR = _REPO_ROOT / "deploy" / "cloud"
 _WORKFLOWS_DIR = _REPO_ROOT / ".github" / "workflows"
-_DEPLOY_WORKFLOW = _WORKFLOWS_DIR / "deploy.yml"
 _CI_WORKFLOW = _WORKFLOWS_DIR / "ci.yml"
 _AUDIT_WORKFLOW = _WORKFLOWS_DIR / "dependency-audit.yml"
-_CLOUDBUILD = _REPO_ROOT / "deploy" / "cloudbuild.yaml"
-_BUILDKITD_CONFIG = _REPO_ROOT / "deploy" / "buildkitd.toml"
 _FRONTEND_PACKAGE_JSON = _REPO_ROOT / "frontend" / "package.json"
 
 _DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}\b")
@@ -323,7 +317,7 @@ def test_server_runs_single_worker_behind_proxy(dockerfile: str) -> None:
     assert re.search(r'"--workers",\s*"1"', cmd), (
         "uvicorn must run exactly one worker (in-process TaskManager contract)"
     )
-    assert "--proxy-headers" in cmd, "uvicorn must run with --proxy-headers behind nginx/GFE"
+    assert "--proxy-headers" in cmd, "uvicorn must run with --proxy-headers behind nginx"
 
 
 # ---------------------------------------------------------------------------
@@ -1008,15 +1002,12 @@ def test_scheduled_workflows_match_the_locks_by_pattern() -> None:
         _API_LOCK_IN_CONTEXT,
         "deploy/requirements-dev.txt",
         _BUILD_LOCK_IN_CONTEXT,
-        "deploy/buildkitd.toml",
     ],
 )
 def test_committed_build_inputs_are_not_git_ignored(path: str) -> None:
-    # `gcloud builds submit` derives its upload set from .gitignore (the repo has
-    # no .gcloudignore), so an ignored build input never reaches Cloud Build —
-    # even if the file was force-added to git. The lock needs the
-    # `!deploy/requirements.txt` carve-out because `*.txt` is ignored repo-wide.
-    # --no-index tests the rules, not the index.
+    # An ignored build input is missing from every fresh clone, CI's included, even
+    # though the build works where it was written. The locks need their carve-outs
+    # because `*.txt` is ignored repo-wide. --no-index tests the rules, not the index.
     git = shutil.which("git")
     if git is None:
         pytest.skip("git is not installed")
@@ -1029,8 +1020,7 @@ def test_committed_build_inputs_are_not_git_ignored(path: str) -> None:
     if result.returncode == 128:
         pytest.skip("not a git work tree")
     assert result.returncode == 1, (
-        f"{path} matches a .gitignore rule — neither git nor `gcloud builds submit` "
-        "would carry it; add a carve-out"
+        f"{path} matches a .gitignore rule — git would not carry it; add a carve-out"
     )
 
 
@@ -1814,215 +1804,6 @@ def test_nginx_no_baked_secret(nginx_conf: str) -> None:
     assert "private key" not in lowered, "nginx.conf contains secret-shaped material"
 
 
-# ==========================================================================
-# GCP Cloud Run manifests (deploy/cloud/{api,frontend}-service.yaml) — the
-# Cloud Run counterparts of the Compose stack and
-# carry the same load-bearing contracts, expressed in Knative annotations:
-#
-#   - the in-process TaskManager single-instance contract (maxScale=1, no
-#     scale-to-zero, no CPU throttling between requests);
-#   - Secret Manager indirection for every secret-bearing knob (the Cloud Run
-#     analogue of the Compose *_FILE / Docker-secret mounts);
-#   - a keyless, GFE-TLS frontend service whose only env knob is the server-side
-#     SEC_API_BASE_URL (no NEXT_PUBLIC_*, no secret);
-#   - an internal-ingress API the browser can never reach directly.
-#
-# Like every other locker here, the assertions are on tracked, CI-visible
-# files and need no gcloud / network / Docker daemon.
-# ===========================================================================
-
-_KNATIVE_SERVICE_KIND = "Service"
-
-
-def _load_yaml(path: Path) -> dict[str, Any]:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
-
-
-def _service_container(doc: dict[str, Any]) -> dict[str, Any]:
-    """The first container of a Knative ``Service`` revision template."""
-    containers = doc["spec"]["template"]["spec"]["containers"]
-    assert containers, "Knative Service defines no container"
-    return containers[0]
-
-
-def _template_annotations(doc: dict[str, Any]) -> dict[str, str]:
-    return doc["spec"]["template"]["metadata"].get("annotations", {}) or {}
-
-
-def _env_by_name(container: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return {entry["name"]: entry for entry in (container.get("env") or [])}
-
-
-def _uses_secret_manager(entry: dict[str, Any]) -> bool:
-    """True iff the env entry resolves from Secret Manager (no inline value)."""
-    if "value" in entry:
-        return False
-    return "secretKeyRef" in (entry.get("valueFrom") or {})
-
-
-@pytest.fixture(scope="module")
-def cloud_api() -> dict[str, Any]:
-    return _load_yaml(_CLOUD_API)
-
-
-@pytest.fixture(scope="module")
-def cloud_frontend() -> dict[str, Any]:
-    return _load_yaml(_CLOUD_FRONTEND)
-
-
-def test_cloud_artifacts_exist() -> None:
-    assert _CLOUD_API.is_file(), "deploy/cloud/api-service.yaml is missing"
-    assert _CLOUD_FRONTEND.is_file(), "deploy/cloud/frontend-service.yaml is missing"
-
-
-def test_cloud_services_have_expected_kinds(
-    cloud_api: dict[str, Any], cloud_frontend: dict[str, Any]
-) -> None:
-    assert cloud_api["kind"] == _KNATIVE_SERVICE_KIND, "api-service.yaml must be a Knative Service"
-    assert cloud_frontend["kind"] == _KNATIVE_SERVICE_KIND, (
-        "frontend-service.yaml must be a Knative Service"
-    )
-
-
-# ---------------------------------------------------------------------------
-# In-process TaskManager: exactly one API instance, never scaled to zero.
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-def test_cloud_api_is_single_instance(cloud_api: dict[str, Any]) -> None:
-    ann = _template_annotations(cloud_api)
-    max_scale = ann.get("autoscaling.knative.dev/maxScale")
-    assert max_scale == "1", (
-        f"api maxScale must be '1' (the in-process TaskManager mints task IDs "
-        f"in-process; a second instance orphans them); got {max_scale!r}"
-    )
-
-
-@pytest.mark.security
-def test_cloud_api_never_scales_to_zero(cloud_api: dict[str, Any]) -> None:
-    # Scale-to-zero or CPU-throttling between requests kills the daemon-thread
-    # ingest workers mid-flight (retired at WI-1.7: D49, D116).
-    ann = _template_annotations(cloud_api)
-    min_scale = ann.get("autoscaling.knative.dev/minScale")
-    assert min_scale is not None and int(min_scale) >= 1, (
-        f"api minScale must be >= 1 — scale-to-zero kills in-flight ingest "
-        f"workers; got {min_scale!r}"
-    )
-    throttle = ann.get("run.googleapis.com/cpu-throttling")
-    assert throttle == "false", (
-        f"api cpu-throttling must be 'false' so background worker threads keep "
-        f"running between requests; got {throttle!r}"
-    )
-
-
-@pytest.mark.security
-def test_cloud_api_ingress_is_internal(cloud_api: dict[str, Any]) -> None:
-    # The browser must reach the backend only through the keyless Next admin
-    # proxy on the frontend service — never the API directly.
-    ingress = cloud_api["metadata"].get("annotations", {}).get("run.googleapis.com/ingress")
-    assert ingress == "internal", (
-        f"api ingress must be 'internal' (browser reaches it only via the Next "
-        f"proxy on the frontend); got {ingress!r}"
-    )
-
-
-# ---------------------------------------------------------------------------
-# No baked secret; secret-bearing knobs only via Secret Manager.
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-@pytest.mark.parametrize("path", sorted(_CLOUD_DIR.glob("*.yaml")), ids=lambda p: p.name)
-def test_cloud_manifest_bakes_no_secret(path: Path) -> None:
-    text = path.read_text(encoding="utf-8")
-    lowered = text.lower()
-    assert not re.search(r"\bsk-[a-z0-9]{8,}", lowered), (
-        f"{path.name} contains an sk- API-key-shaped token"
-    )
-    for needle in ("bearer ", "authorization:", "private key", "begin certificate"):
-        assert needle not in lowered, f"{path.name} contains secret-shaped material: {needle!r}"
-    # No secret-bearing knob may be ASSIGNED a literal `value:`. The Secret
-    # Manager indirection (valueFrom.secretKeyRef) carries no literal here, so a
-    # `<NAME>` ... `value: <x>` pairing on adjacent lines is the leak shape.
-    for name in _SECRET_ENV:
-        bad = re.search(rf"name:\s*{name}\b[^\n]*\n\s*value:\s*\S", text)
-        assert not bad, (
-            f"{path.name} assigns a literal `value:` to {name} — resolve it from "
-            "Secret Manager via valueFrom.secretKeyRef, never inline."
-        )
-
-
-@pytest.mark.security
-def test_cloud_api_secret_knobs_use_secret_manager(cloud_api: dict[str, Any]) -> None:
-    env = _env_by_name(_service_container(cloud_api))
-    present_secrets = [name for name in _SECRET_ENV if name in env]
-    # Sanity: the cloud API actually configures the API key + pepper, so
-    # the assertion below is never vacuous.
-    assert {"API_KEY", "API_AUTH_PEPPER"} <= set(present_secrets), (
-        f"cloud API must configure API_KEY + API_AUTH_PEPPER; got {present_secrets}"
-    )
-    for name in present_secrets:
-        assert _uses_secret_manager(env[name]), (
-            f"api {name} must resolve from Secret Manager (valueFrom.secretKeyRef), "
-            f"never an inline value; got {env[name]!r}"
-        )
-
-
-@pytest.mark.security
-def test_cloud_api_persists_data_via_gcsfuse(cloud_api: dict[str, Any]) -> None:
-    container = _service_container(cloud_api)
-    mounts = {m.get("mountPath") for m in (container.get("volumeMounts") or [])}
-    assert "/app/data" in mounts, (
-        "api must mount a durable volume at /app/data — task_history is the only "
-        "crash-durable ingest record (until D16's queue)"
-    )
-    volumes = cloud_api["spec"]["template"]["spec"].get("volumes") or []
-    drivers = {v.get("csi", {}).get("driver") for v in volumes}
-    assert "gcsfuse.run.googleapis.com" in drivers, (
-        "api /app/data must be backed by the GCS FUSE CSI driver on Cloud Run "
-        f"(no persistent local disk); got volume drivers {drivers}"
-    )
-
-
-def test_cloud_api_hf_cache_is_not_on_the_fuse_volume(cloud_api: dict[str, Any]) -> None:
-    # F25: the image default HF_HOME is on /app/data, which on Cloud Run is
-    # gcsfuse — memory-mapping ~0.6 GB of weights over FUSE on every cold
-    # start. The manifest must pin the cache to container-local disk.
-    container = _service_container(cloud_api)
-    env = _env_by_name(container)
-    assert "HF_HOME" in env and "value" in env["HF_HOME"], (
-        "api-service.yaml must set HF_HOME explicitly — the image default "
-        "(/app/data/hf) is on the gcsfuse volume"
-    )
-    hf_home = str(env["HF_HOME"]["value"])
-    for mount in container.get("volumeMounts") or []:
-        path = str(mount.get("mountPath", "")).rstrip("/")
-        assert hf_home != path and not hf_home.startswith(path + "/"), (
-            f"HF_HOME={hf_home!r} sits on the {path!r} volume mount (gcsfuse)"
-        )
-
-
-@pytest.mark.security
-def test_cloud_api_local_embedder_is_warmed_with_a_secret_managed_token(
-    cloud_api: dict[str, Any],
-) -> None:
-    env = _env_by_name(_service_container(cloud_api))
-    if env.get("EMBEDDING_PROVIDER", {}).get("value") != "local":
-        pytest.skip("cloud API does not use the local embedder")
-    # google/embeddinggemma-300m is gated: no token, no weights.
-    assert "HF_TOKEN" in env, "local (gated) embedder configured without HF_TOKEN"
-    assert _uses_secret_manager(env["HF_TOKEN"]), (
-        "HF_TOKEN must resolve from Secret Manager (valueFrom.secretKeyRef)"
-    )
-    # Every new instance downloads the weights; warm them before the startup
-    # probe passes rather than inside the first user request.
-    assert str(env.get("EMBEDDING_WARM_ON_BOOT", {}).get("value", "")).lower() == "true", (
-        "api-service.yaml must set EMBEDDING_WARM_ON_BOOT=true (fresh instances "
-        "re-download the embedder)"
-    )
-
-
 # ---------------------------------------------------------------------------
 # GPU by default — the on-device embedder is too slow on a CPU for real use.
 #
@@ -2063,8 +1844,8 @@ _ComposeLoader.add_constructor("!override", lambda loader, node: loader.construc
 
 
 def _key_values(value: Any) -> dict[str, str]:
-    """A Compose ``build.args``/``environment`` block, or buildx ``--build-arg``
-    values, as a dict — both the mapping and the ``K=V`` list forms."""
+    """A Compose ``build.args``/``environment`` block as a dict — both the mapping
+    and the ``K=V`` list forms."""
     if isinstance(value, dict):
         return {str(key): str(val) for key, val in value.items()}
     return dict(str(item).split("=", 1) for item in value or [] if "=" in str(item))
@@ -2084,29 +1865,6 @@ def test_api_image_defaults_to_cuda_torch_without_pinning_the_device(dockerfile:
     assert _env_value(_dockerfile_stages(dockerfile)["runtime"], "EMBEDDING_DEVICE") is None, (
         "the image must not pin EMBEDDING_DEVICE: 'auto' keeps a plain `docker run` "
         "without a GPU working; GPU deployments pin 'cuda' in their own manifests"
-    )
-
-
-def test_cloud_run_gpu_revision_builds_cuda_torch_and_pins_the_device(
-    cloud_api: dict[str, Any], cloudbuild: dict[str, Any], dockerfile: str
-) -> None:
-    container = _service_container(cloud_api)
-    limits = (container.get("resources") or {}).get("limits") or {}
-    assert "nvidia.com/gpu" in limits, (
-        "GPU is the product default: api-service.yaml must request a GPU for the embedder"
-    )
-    build_args = _key_values(
-        _flag_values(_step_args(_cloudbuild_step(cloudbuild, "build-api")), "--build-arg")
-    )
-    index = _effective_torch_index(dockerfile, build_args)
-    assert _CUDA_INDEX_RE.match(index), (
-        f"the Cloud Run revision reserves a GPU but build-api installs torch from "
-        f"{index!r} — a CPU-torch image leaves the GPU idle and embeds on the CPU"
-    )
-    device = _env_by_name(container).get("EMBEDDING_DEVICE", {}).get("value")
-    assert device == "cuda", (
-        f"api-service.yaml sets EMBEDDING_DEVICE={device!r}; a GPU revision must pin "
-        "'cuda' so an unusable GPU refuses the boot instead of silently using the CPU"
     )
 
 
@@ -2152,200 +1910,12 @@ def test_compose_cpu_override_is_a_coherent_opt_out() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
-# Keyless, GFE-TLS frontend service.
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-def test_cloud_frontend_is_keyless(cloud_frontend: dict[str, Any]) -> None:
-    container = _service_container(cloud_frontend)
-    env = _env_by_name(container)
-    for name, entry in env.items():
-        assert not name.startswith("NEXT_PUBLIC_"), (
-            f"frontend sets {name} — a NEXT_PUBLIC_* var reaches the browser bundle"
-        )
-        assert name not in _SECRET_ENV, f"frontend env carries a secret-bearing knob {name}"
-        assert "valueFrom" not in entry, (
-            f"frontend env {name} resolves from a secret store — the SPA image is keyless"
-        )
-    assert "SEC_API_BASE_URL" in env, "frontend must point at the backend via SEC_API_BASE_URL"
-    assert "NEXT_PUBLIC_SEC_API_BASE_URL" not in env, (
-        "SEC_API_BASE_URL must stay server-side, never NEXT_PUBLIC_*"
-    )
-
-
-@pytest.mark.security
-def test_cloud_frontend_is_public_gfe_tls(cloud_frontend: dict[str, Any]) -> None:
-    # GFE terminates TLS and serves a managed certificate for a public service;
-    # the manifest defines NO TLS material of its own, and the service is
-    # publicly reachable (ingress: all, or unset which defaults to all).
-    ingress = (
-        cloud_frontend["metadata"].get("annotations", {}).get("run.googleapis.com/ingress", "all")
-    )
-    assert ingress == "all", (
-        f"frontend must be publicly reachable (ingress 'all') so GFE fronts it "
-        f"with managed TLS; got {ingress!r}"
-    )
-    text = _CLOUD_FRONTEND.read_text(encoding="utf-8").lower()
-    for needle in ("ssl_certificate", "tls_cert", "443", "begin private key"):
-        assert needle not in text, (
-            f"frontend manifest defines TLS material ({needle!r}); GFE owns TLS — "
-            "the service must not terminate it"
-        )
-
-
-# ---------------------------------------------------------------------------
-# F27 — the data bucket has exactly one writer; the demo reset runs in-process.
-#
-# Cloud Storage FUSE "does not provide concurrency control for multiple writes
-# (file locking) to the same file" — the last write wins. The old demo-reset
-# Cloud Run Job ran `sec-rag manage clear -y` against the SQLite / ChromaDB
-# files while the API served (and wrote) them. The reset is now
-# POST /api/admin/demo-reset inside the API, gated by a dedicated token.
-# ---------------------------------------------------------------------------
-
-
-def _gcsfuse_buckets(doc: dict[str, Any]) -> list[str]:
-    """Every gcsfuse CSI bucket a Service / Job manifest mounts."""
-    found: list[str] = []
-
-    def _walk(node: Any) -> None:
-        if isinstance(node, dict):
-            csi = node.get("csi")
-            if isinstance(csi, dict) and csi.get("driver") == "gcsfuse.run.googleapis.com":
-                found.append(str((csi.get("volumeAttributes") or {}).get("bucketName")))
-            for value in node.values():
-                _walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                _walk(value)
-
-    _walk(doc)
-    return found
-
-
-@pytest.mark.security
-def test_only_the_api_service_mounts_the_data_bucket() -> None:
-    mounts = {
-        path.name: _gcsfuse_buckets(_load_yaml(path)) for path in sorted(_CLOUD_DIR.glob("*.yaml"))
-    }
-    writers = {name for name, buckets in mounts.items() if buckets}
-    assert writers == {"api-service.yaml"}, (
-        "gcsfuse has no file locking — no manifest other than api-service.yaml may "
-        f"mount the data bucket (a second writer corrupts SQLite / ChromaDB): {mounts}"
-    )
-    assert not any(_load_yaml(path).get("kind") == "Job" for path in _CLOUD_DIR.glob("*.yaml")), (
-        "a Cloud Run Job is back in deploy/cloud — the demo reset runs in-process (F27)"
-    )
-
-
-@pytest.mark.security
-def test_cloud_demo_reset_token_is_secret_managed_and_needs_demo_mode(
-    cloud_api: dict[str, Any],
-) -> None:
-    env = _env_by_name(_service_container(cloud_api))
-    assert "API_DEMO_RESET_TOKEN" in env, (
-        "the cloud API must configure API_DEMO_RESET_TOKEN for the scheduled reset"
-    )
-    assert _uses_secret_manager(env["API_DEMO_RESET_TOKEN"]), (
-        "API_DEMO_RESET_TOKEN must resolve from Secret Manager (valueFrom.secretKeyRef)"
-    )
-    # Settings refuse the token outside demo mode — a manifest that dropped
-    # demo mode would fail its own boot.
-    assert env.get("API_DEMO_MODE", {}).get("value") == "true", (
-        "API_DEMO_RESET_TOKEN requires API_DEMO_MODE=true on the same service"
-    )
-
-
-@pytest.mark.security
-def test_cloud_reset_token_is_not_an_admin_credential(cloud_api: dict[str, Any]) -> None:
-    env = _env_by_name(_service_container(cloud_api))
-    secret_names = {
-        name: (entry.get("valueFrom") or {}).get("secretKeyRef", {}).get("name")
-        for name, entry in env.items()
-        if _uses_secret_manager(entry)
-    }
-    token_secret = secret_names["API_DEMO_RESET_TOKEN"]
-    assert token_secret not in {secret_names.get("API_KEY"), secret_names.get("API_ADMIN_KEY")}, (
-        "the demo-reset token must be its own secret — least privilege for the scheduler"
-    )
-
-
 # ===========================================================================
-# Cloud Run deploy workflow + Cloud Build config.
+# Workflows — the properties every file under .github/workflows/ must keep.
 # ===========================================================================
-# `.github/workflows/deploy.yml` builds the two images via Cloud Build and
-# applies the Knative manifests, authenticating to GCP with KEYLESS Workload
-# Identity Federation. Like the manifests it deploys, the workflow is an
-# operator artefact whose security properties must not silently regress. These
-# static lockers pin:
-#
-#   - SUPPLY CHAIN. Every `uses:` Action is pinned by a 40-hex commit SHA
-#     (mirrors ci.yml); the deployed Cloud Run revision references an immutable
-#     @sha256 digest, never a floating `:latest`.
-#   - KEYLESS AUTH. WIF only — no `credentials_json` (no long-lived SA key);
-#     `id-token: write` is granted for the OIDC exchange.
-#   - CI GATE. Deploy fires only after the "CI" workflow concludes successfully.
-#   - COMMAND-INJECTION GUARD. No `${{ github.event.* }}` interpolation inside a
-#     `run:` shell (mirrors ci.yml's stated principle).
-#   - CONTAINMENT. ci.yml carries no GCP credential surface whatsoever — every
-#     GCP touch lives in deploy.yml.
-#   - BUILD HYGIENE. cloudbuild.yaml builds each image with the correct context
-#     (api → `.`, frontend → `frontend/`) and pushes commit-tagged refs.
-#
-# All assertions are on tracked, CI-visible files; nothing here needs gcloud,
-# a network, or a Docker daemon.
-# ---------------------------------------------------------------------------
-
 _USES_RE = re.compile(r"uses:\s*(\S+)")
 # owner/repo[/path…]@<40 hex>  — a fully SHA-pinned Action reference.
 _SHA_PINNED_USES_RE = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w.-]+)*@[0-9a-f]{40}$")
-_RUN_BLOCK_RE = re.compile(r"^(\s*)run:\s*[|>]")
-
-
-def _run_block_bodies(workflow_text: str) -> list[str]:
-    """Return the shell body of every ``run: |`` / ``run: >`` block.
-
-    A block is delimited by indentation: lines indented deeper than the ``run:``
-    key belong to the script. Used to assert no ``${{ github.event.* }}`` value
-    is interpolated straight into a shell command.
-    """
-    bodies: list[str] = []
-    lines = workflow_text.splitlines()
-    index = 0
-    while index < len(lines):
-        match = _RUN_BLOCK_RE.match(lines[index])
-        if not match:
-            index += 1
-            continue
-        indent = len(match.group(1))
-        index += 1
-        body: list[str] = []
-        while index < len(lines):
-            line = lines[index]
-            if line.strip() == "":
-                body.append(line)
-                index += 1
-                continue
-            if (len(line) - len(line.lstrip())) <= indent:
-                break
-            body.append(line)
-            index += 1
-        bodies.append("\n".join(body))
-    return bodies
-
-
-def _cloudbuild_step(cloudbuild: dict[str, Any], step_id: str) -> dict[str, Any]:
-    for step in cloudbuild.get("steps", []):
-        if step.get("id") == step_id:
-            return step
-    raise AssertionError(f"cloudbuild.yaml has no step id {step_id!r}")
-
-
-@pytest.fixture(scope="module")
-def deploy_workflow() -> str:
-    return _DEPLOY_WORKFLOW.read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
@@ -2353,27 +1923,17 @@ def ci_workflow() -> str:
     return _CI_WORKFLOW.read_text(encoding="utf-8")
 
 
-@pytest.fixture(scope="module")
-def cloudbuild() -> dict[str, Any]:
-    return yaml.safe_load(_CLOUDBUILD.read_text(encoding="utf-8"))
-
-
-def test_deploy_workflow_artifacts_exist() -> None:
-    assert _DEPLOY_WORKFLOW.is_file(), ".github/workflows/deploy.yml is missing"
-    assert _CLOUDBUILD.is_file(), "deploy/cloudbuild.yaml is missing"
-
-
 # ---------------------------------------------------------------------------
 # Every workflow file — generalised supply-chain lockers
 #
 # These hold for EVERY file under .github/workflows/, so a new workflow (e.g.
 # the scheduled dependency audit) cannot escape them: actions pinned by commit
-# SHA, no `github.event.*` interpolated into a `run:` script, and no GCP /
-# deployment credential outside deploy.yml.
+# SHA, no `github.event.*` interpolated into a `run:` script, and no cloud
+# credential or deployment at all (D49, D116).
 # ---------------------------------------------------------------------------
 
 _WORKFLOW_FILES = sorted(_WORKFLOWS_DIR.glob("*.y*ml"))
-_GCP_CREDENTIAL_NEEDLES = (
+_CLOUD_CREDENTIAL_NEEDLES = (
     "google-github-actions",
     "workload_identity_provider",
     "credentials_json",
@@ -2388,7 +1948,7 @@ def test_workflow_lockers_see_every_workflow() -> None:
     # The parametrised lockers below iterate this glob; if it ever matched
     # nothing they would silently pass on an empty set.
     names = {path.name for path in _WORKFLOW_FILES}
-    assert {"ci.yml", "deploy.yml", "dependency-audit.yml", "lock-refresh.yml"} <= names, names
+    assert {"ci.yml", "dependency-audit.yml", "lock-refresh.yml"} <= names, names
 
 
 @pytest.mark.security
@@ -2413,34 +1973,61 @@ def test_no_workflow_interpolates_event_data_into_a_run_script(workflow: Path) -
 
 
 @pytest.mark.security
-@pytest.mark.parametrize(
-    "workflow",
-    [path for path in _WORKFLOW_FILES if path != _DEPLOY_WORKFLOW],
-    ids=lambda path: path.name,
-)
-def test_only_the_deploy_workflow_touches_gcp(workflow: Path) -> None:
+@pytest.mark.decision("D49", "D116")
+@pytest.mark.parametrize("workflow", _WORKFLOW_FILES, ids=lambda path: path.name)
+def test_no_workflow_holds_a_cloud_credential(workflow: Path) -> None:
     lowered = workflow.read_text(encoding="utf-8").lower()
-    for needle in _GCP_CREDENTIAL_NEEDLES:
+    for needle in _CLOUD_CREDENTIAL_NEEDLES:
         assert needle not in lowered, (
-            f"{workflow.name} references {needle!r} — deployment/GCP credentials must "
-            "live only in deploy.yml"
+            f"{workflow.name} references {needle!r} — no workflow deploys or signs in to a "
+            "cloud (the public Cloud Run path was deleted at WI-1.7)"
         )
+
+
+# How the old path built and deployed. Step 7's private Cloud Run is Terraform that the
+# customer runs (D49), not these.
+_PUBLIC_CLOUD_RUN_RE = re.compile(
+    r"gcloud\s+(?:run|builds)\b|knative\.dev|_CACHE_EPOCH", re.IGNORECASE
+)
+
+
+@pytest.mark.security
+@pytest.mark.decision("D49", "D116")
+def test_no_tracked_file_deploys_to_the_public_cloud_run_path() -> None:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git is not installed")
+    listed = subprocess.run(  # noqa: S603 — fixed argv, no shell
+        [git, "ls-files", "-z", "--", "deploy", ".github"],
+        cwd=_REPO_ROOT,
+        capture_output=True,
+        check=False,
+    )
+    if listed.returncode == 128:
+        pytest.skip("not a git work tree")
+    assert listed.returncode == 0, listed.stderr.decode("utf-8", "replace")
+    names = [name for name in listed.stdout.decode("utf-8").split("\0") if name]
+    # Never vacuous: both folders are in the listing.
+    assert {"deploy/docker-compose.yml", ".github/workflows/ci.yml"} <= set(names)
+    found = [
+        name
+        for name in names
+        if (path := _REPO_ROOT / name).is_file()
+        and _PUBLIC_CLOUD_RUN_RE.search(path.read_text(encoding="utf-8"))
+    ]
+    assert found == [], f"the public Cloud Run path is back in {found} (D49, D116)"
 
 
 @pytest.mark.security
 def test_scheduled_lock_audit_cannot_deploy_and_uses_the_reviewed_ignores() -> None:
     """The weekly lock audit (F26 follow-up) is read-only and can never deploy.
 
-    deploy.yml fires on `workflow_run` of the workflow named "CI", so this one
-    must never take that name; it runs on a clock (plus manual dispatch) with a
-    read-only token, and audits the image lock with exactly the reviewed
-    chromadb ignore set — a fifth suppression here is as unreviewed as in ci.yml.
+    It runs on a clock (plus manual dispatch) with a read-only token, and audits the
+    image lock with exactly the reviewed ignore set — one more suppression here is as
+    unreviewed as in ci.yml.
     """
     text = _AUDIT_WORKFLOW.read_text(encoding="utf-8")
     workflow = yaml.safe_load(text)
-    assert workflow.get("name") != "CI", (
-        "the scheduled audit is named 'CI' — every scheduled run would trigger deploy.yml"
-    )
     triggers = _workflow_triggers(text)
     assert isinstance(triggers, dict), "dependency-audit.yml declares no triggers"
     assert {"schedule", "workflow_dispatch"} <= set(triggers), (
@@ -2466,290 +2053,22 @@ def test_scheduled_lock_audit_cannot_deploy_and_uses_the_reviewed_ignores() -> N
     )
 
 
-@pytest.mark.security
-def test_deploy_workflow_uses_keyless_wif(deploy_workflow: str) -> None:
-    assert "google-github-actions/auth@" in deploy_workflow, (
-        "deploy.yml must authenticate via google-github-actions/auth"
-    )
-    assert "workload_identity_provider:" in deploy_workflow, (
-        "deploy.yml must use Workload Identity Federation (workload_identity_provider)"
-    )
-    assert "service_account:" in deploy_workflow, (
-        "deploy.yml WIF auth must name the service_account to impersonate"
-    )
-    # The entire point of WIF is to NOT store a long-lived SA JSON key.
-    assert "credentials_json" not in deploy_workflow, (
-        "deploy.yml carries a `credentials_json` input — WIF must be keyless; a "
-        "long-lived service-account JSON key is exactly what it eliminates"
-    )
-    assert re.search(r"id-token:\s*write", deploy_workflow), (
-        "deploy.yml must grant `id-token: write` for the OIDC → WIF exchange"
-    )
-
-
-@pytest.mark.security
-def test_deploy_workflow_is_gated_on_ci_success(deploy_workflow: str) -> None:
-    assert "workflow_run:" in deploy_workflow, (
-        "deploy.yml must trigger off the CI workflow (workflow_run), not a raw push"
-    )
-    assert re.search(r'workflows:\s*\[\s*"CI"\s*\]', deploy_workflow), (
-        'deploy.yml workflow_run must key on the "CI" workflow name'
-    )
-    assert "github.event.workflow_run.conclusion == 'success'" in deploy_workflow, (
-        "deploy.yml must deploy ONLY when the gating CI run concluded successfully"
-    )
-
-
-@pytest.mark.security
-def test_deploy_workflow_pins_image_digests(deploy_workflow: str) -> None:
-    # The deployed revision must reference an immutable @sha256 digest resolved at
-    # deploy time — never a floating `:latest` (the supply-chain analogue of the
-    # SHA-pinned Actions and the digest-pinned Dockerfile bases).
-    assert "image_summary.digest" in deploy_workflow, (
-        "deploy.yml must resolve each pushed tag to its immutable @sha256 digest"
-    )
-    assert re.search(r"API_IMAGE=[^\n]*@\$", deploy_workflow), (
-        "deploy.yml must build the API image ref as `…@<digest>`, never `:latest`"
-    )
-    assert re.search(r"FRONTEND_IMAGE=[^\n]*@\$", deploy_workflow), (
-        "deploy.yml must build the frontend image ref as `…@<digest>`, never `:latest`"
-    )
-    assert "gcloud run services replace" in deploy_workflow, (
-        "deploy.yml must apply the api/frontend Services via `gcloud run services replace`"
-    )
-    # F27: the demo reset runs in the API — no Job is deployed any more.
-    assert "gcloud run jobs replace" not in deploy_workflow, (
-        "deploy.yml deploys a Cloud Run Job again — the demo reset runs in-process (F27)"
-    )
-
-
-@pytest.mark.security
-def test_cloudbuild_builds_both_images_with_correct_context(cloudbuild: dict[str, Any]) -> None:
-    api_args = _cloudbuild_step(cloudbuild, "build-api")["args"]
-    frontend_args = _cloudbuild_step(cloudbuild, "build-frontend")["args"]
-    # API: Dockerfile deploy/Dockerfile.api, context the repo root `.` (the root
-    # .dockerignore applies and excludes .env / data / venv / frontend).
-    assert "deploy/Dockerfile.api" in api_args, "api build must use deploy/Dockerfile.api"
-    assert api_args[-1] == ".", f"api build context must be the repo root `.`; got {api_args[-1]!r}"
-    # Frontend: Dockerfile deploy/Dockerfile.frontend, context `frontend/` — the
-    # repo-root .dockerignore excludes frontend/, so `.` would be an empty tree.
-    assert "deploy/Dockerfile.frontend" in frontend_args, (
-        "frontend build must use deploy/Dockerfile.frontend"
-    )
-    assert frontend_args[-1] == "frontend", (
-        f"frontend build context must be `frontend/`, never the repo root; "
-        f"got {frontend_args[-1]!r}"
-    )
-
-
-@pytest.mark.security
-def test_cloudbuild_pushes_commit_tagged_images(cloudbuild: dict[str, Any]) -> None:
-    images = cloudbuild.get("images") or []
-    joined = " ".join(images)
-    assert "/api:${_COMMIT_SHA}" in joined and "/frontend:${_COMMIT_SHA}" in joined, (
-        "cloudbuild.yaml must push api + frontend tagged by ${_COMMIT_SHA} so the "
-        f"deploy step can pin an immutable per-commit digest; got {images}"
-    )
-    # _COMMIT_SHA carries NO default — a missing value must fail the build loudly,
-    # never silently push a mutable `latest`-shaped tag.
-    assert "_COMMIT_SHA" not in (cloudbuild.get("substitutions") or {}), (
-        "cloudbuild.yaml must not default _COMMIT_SHA — require it at submit time"
-    )
-
-
-@pytest.mark.security
-def test_cloudbuild_bakes_no_secret() -> None:
-    text = _CLOUDBUILD.read_text(encoding="utf-8").lower()
-    assert not re.search(r"\bsk-[a-z0-9]{8,}", text), "cloudbuild.yaml contains an sk- token"
-    for needle in ("bearer ", "private key", "begin certificate", "credentials_json"):
-        assert needle not in text, f"cloudbuild.yaml carries secret-shaped material: {needle!r}"
-
-
-# ---------------------------------------------------------------------------
-# API registry layer cache on Cloud Build (F26)
-#
-# Cloud Build workers are ephemeral, so the API build imports/exports a BuildKit
-# layer cache from Artifact Registry. A cache hit reuses a layer WITHOUT
-# re-running the step that made it — including the hash-verified dependency
-# install — so the cache itself is a trust input. These lockers keep it:
-#
-#   - SCOPED. Cache refs live in this project's own Artifact Registry repo
-#     (same write boundary as the images), never a third-party registry, and
-#     never under the deployable `api` image name.
-#   - ROTATED. The cache tag carries ${_CACHE_EPOCH}, which has no default and
-#     which deploy.yml derives from the runner's UTC clock (ISO year-week) —
-#     never from event data. The first build of each epoch is cold, bounding
-#     poisoned-entry persistence and apt/torch staleness to one week.
-#   - COMPLETE + NON-BLOCKING. mode=max (the builder stage is not in the final
-#     image, so min mode would miss the dependency install); ignore-error=true
-#     (a failed export never blocks a deploy); --load (the `images:` push reads
-#     the worker daemon).
-#   - PINNED EXECUTOR. The BuildKit image that runs every build step is
-#     digest-pinned, like the Dockerfile bases.
-# ---------------------------------------------------------------------------
-
-_ARTIFACT_REGISTRY_REPO = "${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/"
-
-
-def _step_args(step: dict[str, Any]) -> list[str]:
-    return [str(arg) for arg in step.get("args", [])]
-
-
-def _flag_values(args: list[str], flag: str) -> list[str]:
-    """Values of *flag* in an argv list, in both ``--flag v`` and ``--flag=v`` form."""
-    values = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == flag]
-    values += [arg.partition("=")[2] for arg in args if arg.startswith(f"{flag}=")]
-    return values
-
-
-def _cache_spec(value: str) -> dict[str, str]:
-    """``type=registry,ref=…,mode=max`` → ``{"type": "registry", …}``."""
-    return dict(part.split("=", 1) for part in value.split(",") if "=" in part)
-
-
-@pytest.mark.security
-def test_cloudbuild_api_layer_cache_is_scoped_rotated_and_non_blocking(
-    cloudbuild: dict[str, Any],
-) -> None:
-    api_args = _step_args(_cloudbuild_step(cloudbuild, "build-api"))
-    assert api_args[:2] == ["buildx", "build"], (
-        f"build-api must run `docker buildx build` to use the registry cache; got {api_args[:2]}"
-    )
-    cache_from = [_cache_spec(v) for v in _flag_values(api_args, "--cache-from")]
-    cache_to = [_cache_spec(v) for v in _flag_values(api_args, "--cache-to")]
-    assert cache_from and len(cache_to) == 1, (
-        "build-api must import (--cache-from) and export (one --cache-to) a layer cache"
-    )
-    for spec in [*cache_from, *cache_to]:
-        ref = spec.get("ref", "")
-        assert spec.get("type") == "registry", f"cache must be a registry cache: {spec}"
-        assert ref.startswith(_ARTIFACT_REGISTRY_REPO), (
-            f"cache ref {ref!r} is outside this project's Artifact Registry repo — a "
-            "third-party cache would let an outside party feed layers into the image"
-        )
-        assert not ref.startswith(f"{_ARTIFACT_REGISTRY_REPO}api:"), (
-            f"cache ref {ref!r} shares the deployable image's name; keep it separate"
-        )
-        assert ref.endswith(":${_CACHE_EPOCH}"), (
-            f"cache ref {ref!r} is not keyed by ${{_CACHE_EPOCH}} — a never-rotated "
-            "cache lets one poisoned or stale layer persist indefinitely"
-        )
-    (export,) = cache_to
-    assert export.get("mode") == "max", (
-        "--cache-to must use mode=max: the builder stage (the dependency install) "
-        "is not in the final image, so min mode caches nothing worth having"
-    )
-    assert export.get("ignore-error") == "true", (
-        "--cache-to must set ignore-error=true — a cache export failure must never block a deploy"
-    )
-    assert "--load" in api_args, (
-        "build-api must --load the image into the worker daemon; the `images:` push "
-        "reads it from there"
-    )
-    assert "_CACHE_EPOCH" not in (cloudbuild.get("substitutions") or {}), (
-        "cloudbuild.yaml must not default _CACHE_EPOCH — a default is a cache that "
-        "never rotates; require it at submit time"
-    )
-
-
-@pytest.mark.security
-def test_cloudbuild_buildkit_executor_is_digest_pinned(cloudbuild: dict[str, Any]) -> None:
-    steps = cloudbuild.get("steps", [])
-    api_index = next(i for i, s in enumerate(steps) if s.get("id") == "build-api")
-    builders = _flag_values(_step_args(steps[api_index]), "--builder")
-    assert len(builders) == 1, "build-api must name its buildx builder explicitly"
-    creates = [
-        (i, _step_args(step))
-        for i, step in enumerate(steps)
-        if _step_args(step)[:2] == ["buildx", "create"]
-        and builders[0] in _flag_values(_step_args(step), "--name")
-    ]
-    assert len(creates) == 1, f"no single step creates the {builders[0]!r} builder"
-    ((create_index, create_args),) = creates
-    assert create_index < api_index, "the buildx builder must be created before build-api"
-    assert _flag_values(create_args, "--driver") == ["docker-container"], (
-        "the builder must use the docker-container driver (the only one here that "
-        "can export a registry cache)"
-    )
-    images = [
-        opt.partition("=")[2]
-        for opt in _flag_values(create_args, "--driver-opt")
-        if opt.startswith("image=")
-    ]
-    assert images, (
-        "the buildx builder does not pin its BuildKit image — buildx would pull a "
-        "floating `moby/buildkit:buildx-stable-1`"
-    )
-    assert all(_DIGEST_RE.search(image) for image in images), (
-        f"BuildKit image not digest-pinned (@sha256:...): {images}. It executes every "
-        "build step; a floating tag is a silent-substitution vector"
-    )
-
-
-@pytest.mark.security
-def test_cloudbuild_buildkit_config_only_mirrors_docker_hub_via_google(
-    cloudbuild: dict[str, Any],
-) -> None:
-    # BuildKit's container does not inherit the worker daemon's registry
-    # settings, so deploy/buildkitd.toml routes Docker Hub pulls through
-    # mirror.gcr.io (anonymous shared-IP pulls hit Docker Hub's limits). The
-    # file must stay exactly that one stanza: a plain-http / insecure registry,
-    # a second mirror, or any daemon setting would slip in unreviewed.
-    creates = [
-        _step_args(step)
-        for step in cloudbuild.get("steps", [])
-        if _step_args(step)[:2] == ["buildx", "create"]
-    ]
-    assert len(creates) == 1, "expected exactly one `buildx create` step"
-    assert _flag_values(creates[0], "--buildkitd-config") == ["deploy/buildkitd.toml"], (
-        "the buildx builder must load deploy/buildkitd.toml (--buildkitd-config)"
-    )
-    config = tomllib.loads(_BUILDKITD_CONFIG.read_text(encoding="utf-8"))
-    assert config == {"registry": {"docker.io": {"mirrors": ["mirror.gcr.io"]}}}, (
-        f"deploy/buildkitd.toml must hold only the docker.io → mirror.gcr.io stanza; got {config}"
-    )
-
-
-@pytest.mark.security
-def test_deploy_workflow_derives_the_cache_epoch_from_the_clock(deploy_workflow: str) -> None:
-    submit = [body for body in _run_block_bodies(deploy_workflow) if "gcloud builds submit" in body]
-    assert len(submit) == 1, "deploy.yml must submit exactly one Cloud Build"
-    (body,) = submit
-    epoch = re.search(r'^\s*(\w+)="\$\(date -u \+%G-w%V\)"\s*$', body, re.MULTILINE)
-    assert epoch, (
-        "deploy.yml must derive the cache epoch from the UTC ISO year-week "
-        '(`epoch="$(date -u +%G-w%V)"`) — a clock-bounded key, never event data'
-    )
-    assert f"_CACHE_EPOCH=${epoch.group(1)}" in body, (
-        "deploy.yml does not pass the clock-derived epoch as _CACHE_EPOCH"
-    )
-
-
 # ===========================================================================
 # CI workflow supply-chain checks.
 # ===========================================================================
-# `deploy.yml` already has its supply-chain posture locked above (SHA-pinned
-# Actions, digest-pinned deploy, command-injection guard). `ci.yml` carries the
-# *other* half of the supply chain — the dependency/secret scan gates and the
-# CPU-torch posture — yet, before this check, only one ci.yml invariant was
-# pinned (`test_ci_workflow_stays_gcp_credential_free`). Several lockers above
-# claim to "mirror ci.yml" without a test that actually holds ci.yml to it.
-# These lockers close that gap and consolidate the CI supply-chain surface:
+# `ci.yml` carries the dependency and secret scan gates and the CPU-torch posture.
+# Action pins and the command-injection guard hold for every workflow, above.
+# These lockers pin the rest:
 #
-#   - ACTION SHA-PINNING. Every `uses:` in ci.yml is a 40-hex commit SHA — a
-#     floating `@v5` tag is a silent-substitution vector (mirrors deploy.yml).
 #   - SCAN GATES. The three dependency/secret scanners (pip-audit,
 #     detect-secrets, pnpm audit) are non-negotiable PR blockers and must not
 #     silently vanish from CI.
 #   - CPU-ONLY TORCH IN CI. The CUDA torch wheel (+ GBs of nvidia-* runtime) is
 #     what the deployment images ship (deploy/Dockerfile.api `TORCH_INDEX_URL`
 #     defaults to …/whl/cu126); it must never enter the CI dependency set.
-#   - COMMAND-INJECTION GUARD. No `${{ github.event.* }}` interpolation inside a
-#     `run:` shell — ci.yml states this design principle in its own header
-#     comment; this test enforces it (mirrors the deploy.yml guard).
 #
-# All assertions are on the tracked `.github/workflows/ci.yml`; no network,
-# gcloud, or Docker daemon needed.
+# All assertions are on the tracked `.github/workflows/ci.yml`; no network or
+# Docker daemon needed.
 # ---------------------------------------------------------------------------
 
 
@@ -2878,7 +2197,7 @@ def _workflow_run_commands(workflow_text: str) -> list[str]:
     """Every step's ``run:`` script across all jobs in a parsed workflow.
 
     Captures both single-line (``run: ruff check .``) and block
-    (``run: |`` …) step bodies, which ``_run_block_bodies`` alone would miss.
+    (``run: |`` …) step bodies.
     """
     workflow = yaml.safe_load(workflow_text)
     commands: list[str] = []

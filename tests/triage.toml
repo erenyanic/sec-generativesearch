@@ -700,7 +700,7 @@ reason = "CI's test signing with throwaway keys (WI-0.8); images join at step 6,
 class = "rewrite"
 step = "0, 1, 2, 5, 6, 7"
 decisions = ["D037", "D038", "D046", "D049", "D055", "D109", "D115", "D116", "D129"]
-reason = "Mixed: the Cloud Run, Cloud Build and deploy.yml parts retire at WI-1.7, the admin-proxy route at WI-2.9, the ChromaDB lockers at step 5, the single-replica and WebSocket parts at step 6 (retire list); lockers rewritten at WI-0.3 and WI-0.5."
+reason = "Mixed: the Cloud Run, Cloud Build and deploy.yml parts retired at WI-1.7 (retire list), the admin-proxy route at WI-2.9, the ChromaDB lockers at step 5, the single-replica and WebSocket parts at step 6 (retire list); lockers rewritten at WI-0.3 and WI-0.5."
 
 [files."tests/ops/test_locked_env.py"]
 class = "rewrite"

@@ -1050,6 +1050,8 @@ python = [
     "tests/ops/test_deployment_artifacts.py::test_nginx_sets_no_csp_or_security_headers",
     "tests/ops/test_deployment_artifacts.py::test_nginx_websocket_upgrade_to_api",
     "tests/ops/test_deployment_artifacts.py::test_no_baked_secret_in_image_definition",
+    "tests/ops/test_deployment_artifacts.py::test_no_tracked_file_deploys_to_the_public_cloud_run_path",
+    "tests/ops/test_deployment_artifacts.py::test_no_workflow_holds_a_cloud_credential",
     "tests/ops/test_deployment_artifacts.py::test_no_workflow_interpolates_event_data_into_a_run_script",
     "tests/ops/test_deployment_artifacts.py::test_no_workflow_suppresses_an_unreviewed_cve",
     "tests/ops/test_deployment_artifacts.py::test_only_the_api_service_mounts_the_data_bucket",

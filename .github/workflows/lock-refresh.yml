@@ -18,8 +18,6 @@ name: Lock refresh (scheduled)
 # commit before that, so the locks are matched by pattern: one added or deleted on
 # development needs no change here. Right before development is merged into main for
 # 1.0, change every `development` in the steps below to `main`.
-#
-# Deliberately NOT named "CI": deploy.yml triggers on workflow_run of "CI".
 
 on:
   schedule:
