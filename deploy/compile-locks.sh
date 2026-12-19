@@ -17,7 +17,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-python_version=3.12.16
+python_version=3.13.18
 platform=x86_64-manylinux_2_36
 
 uv pip compile pyproject.toml \

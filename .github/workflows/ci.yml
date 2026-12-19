@@ -35,7 +35,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install the locked lint tools
@@ -60,7 +60,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install the image lock and the locked test tools
@@ -120,7 +120,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install the image lock and the locked test tools
@@ -190,7 +190,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install the image lock and the locked test tools
@@ -242,7 +242,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install the image lock and the locked test tools
@@ -299,7 +299,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install pip-audit
@@ -435,7 +435,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Install detect-secrets
@@ -521,7 +521,7 @@ jobs:
       - name: Set up Python for the test-list check
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
 
       - name: Check the tracked test lists (Vitest side)
         # D106, D125: the security tree under frontend/tests/security/ against
@@ -641,7 +641,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: "3.12.16"
+          python-version: "3.13.18"
           cache: pip
 
       - name: Build the wheel

@@ -1030,6 +1030,7 @@ python = [
     "tests/ops/test_deployment_artifacts.py::test_e2e_stack_is_the_shipped_compose_files_plus_test_inputs",
     "tests/ops/test_deployment_artifacts.py::test_entrypoint_drops_privileges_via_gosu",
     "tests/ops/test_deployment_artifacts.py::test_every_base_image_is_digest_pinned",
+    "tests/ops/test_deployment_artifacts.py::test_every_python_floor_is_the_minor_version_ci_tests",
     "tests/ops/test_deployment_artifacts.py::test_every_workflow_pins_actions_by_commit_sha",
     "tests/ops/test_deployment_artifacts.py::test_every_workflow_pins_service_and_container_images_by_digest",
     "tests/ops/test_deployment_artifacts.py::test_frontend_dockerignore_excludes_secrets_and_state",

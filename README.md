@@ -52,7 +52,7 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 
 ## Requirements
 
-- Python 3.12 or later
+- Python 3.13 or later
 - [`uv`](https://docs.astral.sh/uv/) package manager (recommended)
 - Node 22 LTS + pnpm 11.2.2 (web frontend only)
 - PostgreSQL 18 or 19 (the Compose stack runs its own; see "Deployment scenarios")
@@ -68,7 +68,7 @@ git clone https://github.com/ErenYanic/SEC-GenerativeSearch.git
 cd SEC-GenerativeSearch
 
 # Create and activate a virtual environment
-uv venv .venv --python 3.12
+uv venv .venv --python 3.13
 source .venv/bin/activate
 
 # Install the hash-pinned locks: the versions the API image ships and CI tests.
@@ -354,7 +354,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3165 tests, of which 1424 are security-regression locks (`@pytest.mark.security`), and 354 more that need PostgreSQL, 239 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3166 tests, of which 1425 are security-regression locks (`@pytest.mark.security`), and 354 more that need PostgreSQL, 239 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "sec-generative-search"
 version = "0.1.0"
 description = "RAG system for SEC filings (10-K, 10-Q, 8-K and amended variants) with grounded financial analysis and citations."
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 license = "MIT"
 authors = [
     { name = "Eren Yanic" },
@@ -123,7 +123,7 @@ sec-rag = "sec_generative_search.cli.main:main"
 # Ruff — linter and formatter configuration
 # ---------------------------------------------------------------------------
 [tool.ruff]
-target-version = "py312"
+target-version = "py313"
 src = ["src", "tests"]
 line-length = 100
 
@@ -176,7 +176,7 @@ known-first-party = ["sec_generative_search"]
 # security-critical module (identity, keys, vault server side, ledger, audit,
 # queue lease, settings catalogue).
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 files = ["src/sec_generative_search"]
 mypy_path = "src"
 explicit_package_bases = true

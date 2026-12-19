@@ -511,10 +511,10 @@ _IMAGE_EXTRAS = ("metrics", "local-embeddings")
 # Installed from the TORCH_INDEX_URL build-arg (CPU default, CUDA opt-in), so
 # no single set of lock hashes can fit it.
 _INDEX_RESOLVED_PACKAGES = frozenset({"torch"})
-# The image's marker environment (python:3.12-slim-bookworm, x86_64).
+# The image's marker environment (python:3.13-slim-bookworm, x86_64).
 _IMAGE_MARKER_ENV = {
-    "python_version": "3.12",
-    "python_full_version": "3.12.16",
+    "python_version": "3.13",
+    "python_full_version": "3.13.18",
     "sys_platform": "linux",
     "platform_system": "Linux",
     "platform_machine": "x86_64",
@@ -923,6 +923,28 @@ def test_python_is_one_exact_version_everywhere(dockerfile: str) -> None:
                     seen += 1
                     assert step["with"]["python-version"] == version, workflow.name
     assert seen >= 6
+
+
+@pytest.mark.security
+@pytest.mark.decision("D46", "D127")
+def test_every_python_floor_is_the_minor_version_ci_tests(dockerfile: str) -> None:
+    """Nothing offers, installs or checks against a Python version CI never runs."""
+    minor = _IMAGE_MARKER_ENV["python_version"]
+    assert _IMAGE_MARKER_ENV["python_full_version"].startswith(f"{minor}.")
+    bases = re.findall(r"^ARG PYTHON_BASE=(\S+)$", dockerfile, re.MULTILINE)
+    assert len(bases) == 1
+    assert re.fullmatch(
+        rf"python:{re.escape(minor)}-slim-bookworm@sha256:[0-9a-f]{{64}}", bases[0]
+    ), bases[0]
+
+    pyproject = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))
+    assert pyproject["project"]["requires-python"] == f">={minor}"
+    assert pyproject["tool"]["ruff"]["target-version"] == f"py{minor.replace('.', '')}"
+    assert pyproject["tool"]["mypy"]["python_version"] == minor
+
+    readme = (_REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"- Python {minor} or later\n" in readme
+    assert re.findall(r"uv venv \S+ --python (\S+)", readme) == [minor]
 
 
 @pytest.mark.security
