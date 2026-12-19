@@ -17,6 +17,7 @@ Exception hierarchy:
     ├── ChunkingError — Text chunking failures
     ├── EmbeddingError — Embedding generation failures
     ├── DatabaseError — ChromaDB or PostgreSQL failures
+    │   ├── DatabaseUnavailableError — PostgreSQL cannot be reached
     │   ├── FilingLimitExceededError — Maximum filing count reached
     │   └── EmbeddingCollectionMismatchError — Collection stamp disagrees with configured embedder
     ├── SearchError — Search operation failures
@@ -123,6 +124,18 @@ class DatabaseError(SECGenerativeSearchError):
         - ChromaDB connection failures
         - PostgreSQL query errors
         - Collection not found
+    """
+
+
+class DatabaseUnavailableError(DatabaseError):
+    """
+    Raised when PostgreSQL cannot be reached (D74): no pooled connection
+    within the wait, a connection lost in the middle of a query, or a server
+    that is shutting down, starting or out of connections.
+
+    It says nothing about the rows asked for, so it never reads as "no such
+    user" or "no session": the API answers ``503 database_unavailable``,
+    never ``401`` or ``404``.
     """
 
 

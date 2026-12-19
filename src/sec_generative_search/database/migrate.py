@@ -37,7 +37,12 @@ from psycopg.rows import TupleRow
 from sec_generative_search.config.settings import DatabaseSettings
 from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
 from sec_generative_search.core.logging import get_logger
-from sec_generative_search.database.postgres import connection_kwargs
+from sec_generative_search.database.postgres import (
+    MAINTENANCE_LIMITS,
+    TimeLimits,
+    connection_kwargs,
+    session_options,
+)
 from sec_generative_search.database.schema import (
     NO_TRANSACTION_MARK,
     Migration,
@@ -65,6 +70,9 @@ CREATE TABLE IF NOT EXISTS public.schema_migrations (
 """
 
 
+_WAITING_LIMITS = TimeLimits(statement=MAINTENANCE_LIMITS.statement, lock=0)
+
+
 @dataclass(frozen=True)
 class MigrationRun:
     """What one run did: the files it applied, in order, and the version after it."""
@@ -87,8 +95,9 @@ def run_migrations(
             **connection_kwargs(settings, application_name="sec-gs-migrate"),
             autocommit=True,
             connect_timeout=_CONNECT_TIMEOUT_SECONDS,
-            # Every object goes into public, whatever schemas the role can see.
-            options="-c search_path=public",
+            # Every object goes into public, whatever schemas the role can see.  No lock
+            # limit yet: a second run waits for the first one's advisory lock (D54).
+            options=f"-c search_path=public {session_options(_WAITING_LIMITS)}",
         )
     except psycopg.OperationalError:
         raise DatabaseError(
@@ -98,6 +107,8 @@ def run_migrations(
     with conn:
         _refuse_wrong_role(conn)
         _lock(conn)
+        # From here a migration never queues behind a long transaction for ever (D74).
+        conn.execute(f"SET lock_timeout = '{MAINTENANCE_LIMITS.lock}s'")
         conn.execute(_RUNNER_TABLE)
         _take_back_write_rights(conn)
         applied = conn.execute(

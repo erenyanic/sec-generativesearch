@@ -66,7 +66,7 @@ from sec_generative_search.api.websocket import router as websocket_router
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
-from sec_generative_search.core.exceptions import ConfigurationError
+from sec_generative_search.core.exceptions import ConfigurationError, DatabaseUnavailableError
 from sec_generative_search.core.logging import get_logger
 from sec_generative_search.core.types import EmbedderStamp
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
@@ -74,6 +74,7 @@ from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.credentials import EncryptedCredentialStore
 from sec_generative_search.database.postgres import (
     API_POOL_SIZE,
+    REQUEST_LIMITS,
     close_process_pool,
     process_pool,
 )
@@ -186,6 +187,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.database,
         application_name="sec-gs-api",
         max_size=API_POOL_SIZE,
+        limits=REQUEST_LIMITS,
     )
     try:
         key_ring = await asyncio.to_thread(process_key_ring, postgres, settings.database)
@@ -235,6 +237,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     user_store: UserStore | None = None
     try:
         user_store = UserStore(registry)
+    except DatabaseUnavailableError:
+        # An outage now must not turn sign-in off until the next restart (D74).
+        close_process_pool()
+        raise
     except Exception:
         logger.exception(
             "UserStore failed to initialise — user-tier auth surface will not be available."

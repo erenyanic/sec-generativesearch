@@ -109,7 +109,7 @@ def demo_reset(
         ) from exc
     except DatabaseError as exc:
         logger.error("demo reset failed: %s", exc.details)
-        raise database_error() from exc
+        raise database_error(exc) from exc
 
     audit_log(
         "demo_reset",

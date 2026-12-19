@@ -174,7 +174,7 @@ def _require_pepper() -> str:
     tags=["auth"],
     summary="Return salt + KDF params for a username (real or decoy)",
 )
-async def login_params(
+def login_params(
     request: Request,
     response: Response,
     username: str,
@@ -264,7 +264,7 @@ def _enforce_per_username_gate(
     tags=["auth"],
     summary="Validate auth_proof and mint a session",
 )
-async def login(
+def login(
     request: Request,
     response: Response,
     body: LoginRequest,
@@ -300,7 +300,7 @@ async def login(
             message="Login refused.",
         ) from None
     except DatabaseError as exc:
-        raise database_error() from exc
+        raise database_error(exc) from exc
 
     # Rotate any prior session: clear stored credentials (and with them
     # any user binding) AND the EDGAR identity under the old
@@ -351,7 +351,7 @@ async def login(
     summary="Complete enrolment with a signed one-time token",
     status_code=201,
 )
-async def complete_enrolment(
+def complete_enrolment(
     request: Request,
     body: EnrolmentCompleteRequest,
     store: UserStore | None = Depends(get_user_store),
@@ -421,7 +421,7 @@ async def complete_enrolment(
             enrolment_nonce=token_payload.nonce,
         )
     except DatabaseError as exc:
-        raise database_error() from exc
+        raise database_error(exc) from exc
 
     return EnrolmentCompleteResponse(
         enrolled=True,
@@ -480,7 +480,7 @@ def _resolve_active_user(
     tags=["auth"],
     summary="Atomic password change",
 )
-async def change_password(
+def change_password(
     request: Request,
     body: PasswordChangeRequest,
     store: UserStore | None = Depends(get_user_store),
@@ -524,7 +524,7 @@ async def change_password(
             pbkdf2_iterations=body.pbkdf2_iterations,
         )
     except DatabaseError as exc:
-        raise database_error() from exc
+        raise database_error(exc) from exc
 
     return PasswordChangeResponse(rotated=rotated)
 
@@ -582,7 +582,7 @@ async def sign_out(
     tags=["auth"],
     summary="Re-upload an updated vault ciphertext blob",
 )
-async def update_vault(
+def update_vault(
     request: Request,
     body: VaultUpdateRequest,
     store: UserStore | None = Depends(get_user_store),
@@ -611,7 +611,7 @@ async def update_vault(
             vault_iv=iv,
         )
     except DatabaseError as exc:
-        raise database_error() from exc
+        raise database_error(exc) from exc
 
     return VaultUpdateResponse(updated=updated)
 

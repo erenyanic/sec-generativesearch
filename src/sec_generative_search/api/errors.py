@@ -47,6 +47,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from sec_generative_search.core.exceptions import DatabaseError, DatabaseUnavailableError
 from sec_generative_search.core.logging import get_logger
 
 __all__ = [
@@ -113,13 +114,25 @@ def http_error(
     )
 
 
-def database_error() -> HTTPException:
-    """The one ``500 database_error`` envelope for a storage failure.
+# What ``503 database_unavailable`` tells the caller to wait (D74).
+_DATABASE_RETRY_AFTER_SECONDS = 5
+
+
+def database_error(exc: DatabaseError) -> HTTPException:
+    """The one envelope for a storage failure: ``500``, or ``503`` in an outage (D74).
 
     Fixed text: never echo ``DatabaseError.details`` (PostgreSQL / ChromaDB
     driver strings carry file paths, SQL fragments and row values) — the caller logs
     it.  Shared by every route so the wording cannot drift (F33).
     """
+    if isinstance(exc, DatabaseUnavailableError):
+        return http_error(
+            status_code=503,
+            error="database_unavailable",
+            message="The database is not available at the moment.",
+            hint="Retry in a few seconds.",
+            headers={"Retry-After": str(_DATABASE_RETRY_AFTER_SECONDS)},
+        )
     return http_error(
         status_code=500,
         error="database_error",
@@ -186,6 +199,15 @@ async def _validation_exception_handler(
     )
 
 
+async def _database_unavailable_handler(
+    request: Request, exc: DatabaseUnavailableError
+) -> JSONResponse:
+    """An outage no route caught: ``503``, never a ``500`` or a ``401`` (D74)."""
+    # The details are the SQLSTATE and the error class only (rule C).
+    logger.error("PostgreSQL is not available: %s", exc.details)
+    return await _http_exception_handler(request, database_error(exc))
+
+
 async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Catch-all: log the exception, return a generic 500 envelope.
 
@@ -220,4 +242,5 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(HTTPException, _http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(DatabaseUnavailableError, _database_unavailable_handler)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, _unhandled_exception_handler)

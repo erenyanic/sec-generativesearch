@@ -292,7 +292,7 @@ def _resolve_owned_task(
     status_code=202,
     summary="Ingest filings for a single ticker",
 )
-async def ingest_add(
+def ingest_add(
     request: Request,
     body: IngestRequest,
     manager: TaskManager = Depends(get_task_manager),
@@ -322,7 +322,7 @@ async def ingest_add(
     status_code=202,
     summary="Ingest filings for one or more tickers",
 )
-async def ingest_batch(
+def ingest_batch(
     request: Request,
     body: IngestRequest,
     manager: TaskManager = Depends(get_task_manager),
@@ -337,7 +337,7 @@ async def ingest_batch(
     response_model=TaskListResponse,
     summary="List ingestion tasks owned by the current session",
 )
-async def list_tasks(
+def list_tasks(
     request: Request,
     manager: TaskManager = Depends(get_task_manager),
 ) -> TaskListResponse:
@@ -357,7 +357,7 @@ async def list_tasks(
     response_model=TaskStatusResponse,
     summary="Get a single task's status",
 )
-async def get_task(
+def get_task(
     request: Request,
     task_id: str = Path(pattern=_TASK_ID_PATH_PATTERN),
     manager: TaskManager = Depends(get_task_manager),
@@ -372,7 +372,7 @@ async def get_task(
     response_model=IngestCancelResponse,
     summary="Cancel a running task the caller owns",
 )
-async def cancel_task(
+def cancel_task(
     request: Request,
     task_id: str = Path(pattern=_TASK_ID_PATH_PATTERN),
     manager: TaskManager = Depends(get_task_manager),

@@ -146,7 +146,7 @@ def search_filings(
     except DatabaseError as exc:
         # Storage-layer failure — same redaction pattern as filings.
         logger.error("search database failure: %s", exc.details)
-        raise database_error() from exc
+        raise database_error(exc) from exc
 
     audit_log(
         "search_executed",

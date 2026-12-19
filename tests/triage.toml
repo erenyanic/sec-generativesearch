@@ -607,6 +607,12 @@ class = "keep"
 decisions = ["D054", "D055", "D069"]
 reason = "The three database roles and the process pool (WI-1.1), on a live server; the pool refuses another schema version (WI-1.2)."
 
+[files."tests/database/test_postgres_outage.py"]
+class = "rewrite"
+step = "2, 4, 6"
+decisions = ["D055", "D074", "D126"]
+reason = "PostgreSQL slow or gone (WI-1.6): 503 and never 401, time limits, checked connections; sessions in PostgreSQL at step 2, the worker's limits at step 4, readiness and LISTEN at step 6."
+
 [files."tests/database/test_schema.py"]
 class = "keep"
 decisions = ["D054"]

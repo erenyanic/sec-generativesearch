@@ -90,6 +90,7 @@ from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.correlation import bind_correlation_id, get_correlation_id
 from sec_generative_search.core.exceptions import (
     DatabaseError,
+    DatabaseUnavailableError,
     FetchError,
     FilingLimitExceededError,
     SECGenerativeSearchError,
@@ -610,6 +611,9 @@ class TaskManager:
 
         try:
             history = self._registry.get_task_history(task_id)
+        except DatabaseUnavailableError:
+            # Not "no such task": the caller answers 503 (D74).
+            raise
         except Exception:
             logger.debug("Task history lookup failed for %s", task_id[:8])
             return None

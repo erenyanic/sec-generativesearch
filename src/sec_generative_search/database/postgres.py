@@ -8,6 +8,10 @@ Commits are synchronous: accounts, settings, the audit trail and the ledger
 survive a power loss.  :func:`ingest_transaction` is the one exception, for a
 filing that can be ingested again.
 
+A slow or missing server fails fast (D74): a request waits at most
+:data:`POOL_WAIT_SECONDS` for a connection, every connection carries its time
+limits and keepalives, and the pool tests a connection before handing it out.
+
 The app never changes the schema.  The pool opens only on the schema version
 this release expects; the ``migrate`` job moves it (D54).
 """
@@ -15,12 +19,16 @@ this release expects; the ``migrate`` job moves it (D54).
 from __future__ import annotations
 
 import atexit
+import select
+import socket
 import threading
+import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from typing import Any
 
-from psycopg import Connection
+from psycopg import Connection, OperationalError
 from psycopg import Error as PsycopgError
 from psycopg.errors import InsufficientPrivilege
 from psycopg.rows import TupleRow
@@ -31,14 +39,22 @@ from sec_generative_search.config.settings import (
     get_settings,
     resolve_secret_from_value_or_file,
 )
-from sec_generative_search.core.exceptions import ConfigurationError, DatabaseError
+from sec_generative_search.core.exceptions import (
+    ConfigurationError,
+    DatabaseError,
+    DatabaseUnavailableError,
+)
 from sec_generative_search.core.logging import get_logger
 from sec_generative_search.database.schema import expected_version
 
 __all__ = [
     "API_POOL_SIZE",
     "CLI_POOL_SIZE",
+    "MAINTENANCE_LIMITS",
+    "POOL_WAIT_SECONDS",
+    "REQUEST_LIMITS",
     "PostgresPool",
+    "TimeLimits",
     "check_schema_version",
     "close_process_pool",
     "connection_kwargs",
@@ -46,6 +62,7 @@ __all__ = [
     "ingest_transaction",
     "open_pool",
     "process_pool",
+    "session_options",
 ]
 
 logger = get_logger(__name__)
@@ -58,7 +75,76 @@ API_POOL_SIZE = 10
 # A ``sec-rag`` command's: it runs one thing at a time.
 CLI_POOL_SIZE = 2
 
+# The longest a caller waits for a connection; then DatabaseUnavailableError (D74).
+POOL_WAIT_SECONDS = 2.0
+
 _OPEN_TIMEOUT_SECONDS = 10.0
+# How long one attempt to connect may take, and how long the pool repeats it with
+# growing pauses.  After that the next caller starts afresh, so the pauses never
+# outgrow a few seconds (psycopg's 300 s left the pool down for minutes after the
+# server was back).
+_CONNECT_TIMEOUT_SECONDS = 5
+_LOOKUP_SECONDS = 2.0
+_RECONNECT_SECONDS = 10.0
+# How long the test of a pooled connection may take: a frozen server or a cut
+# network answers nothing at all.
+_CHECK_SECONDS = 1.0
+
+# A dead peer is noticed after 60 s of silence and three probes 10 s apart.  The
+# last line does the same for data that is sent and never acknowledged, which
+# keepalives do not cover.
+_CLIENT_KEEPALIVES = {
+    "keepalives": 1,
+    "keepalives_idle": 60,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 90_000,
+}
+_SERVER_KEEPALIVES = {
+    "tcp_keepalives_idle": "60s",
+    "tcp_keepalives_interval": "10s",
+    "tcp_keepalives_count": "3",
+}
+
+
+@dataclass(frozen=True)
+class TimeLimits:
+    """The server's time limits for one kind of connection, in seconds; 0 is none."""
+
+    statement: int
+    lock: int
+
+
+# Initial values (D74); E1 and E5 confirm them.  Step 4 adds the worker's.
+REQUEST_LIMITS = TimeLimits(statement=5, lock=2)
+MAINTENANCE_LIMITS = TimeLimits(statement=0, lock=10)
+
+
+def session_options(limits: TimeLimits) -> str:
+    """libpq's ``options``: the limits and the server's keepalives, set as it connects.
+
+    A transaction left open for 60 s is ended on every connection, so a dead
+    process cannot hold locks.
+    """
+    values = {
+        "statement_timeout": f"{limits.statement}s",
+        "lock_timeout": f"{limits.lock}s",
+        "idle_in_transaction_session_timeout": "60s",
+        **_SERVER_KEEPALIVES,
+    }
+    return " ".join(f"-c {name}={value}" for name, value in values.items())
+
+
+# The server is shutting down, crashed, starting, or out of connections.  Class 08
+# is a connection failure; an OperationalError without a SQLSTATE never got an
+# answer from the server (a lost connection, the pool's own timeout).
+_UNAVAILABLE_SQLSTATES = frozenset({"57P01", "57P02", "57P03", "53300"})
+
+
+def _is_unavailable(exc: PsycopgError) -> bool:
+    if exc.sqlstate is None:
+        return isinstance(exc, OperationalError)
+    return exc.sqlstate in _UNAVAILABLE_SQLSTATES or exc.sqlstate.startswith("08")
 
 
 def database_error(message: str, exc: PsycopgError) -> DatabaseError:
@@ -66,11 +152,11 @@ def database_error(message: str, exc: PsycopgError) -> DatabaseError:
 
     PostgreSQL's error text quotes row values (``Key (username)=(…) already
     exists``), so it never goes into a message or a log (rule C); the server's
-    log has it.
+    log has it.  A server that cannot be reached gives the subclass
+    :class:`DatabaseUnavailableError` (D74).
     """
-    return DatabaseError(
-        message, details=f"SQLSTATE {exc.sqlstate or 'none'} ({type(exc).__name__})."
-    )
+    kind = DatabaseUnavailableError if _is_unavailable(exc) else DatabaseError
+    return kind(message, details=f"SQLSTATE {exc.sqlstate or 'none'} ({type(exc).__name__}).")
 
 
 def connection_kwargs(settings: DatabaseSettings, *, application_name: str) -> dict[str, Any]:
@@ -101,23 +187,106 @@ def connection_kwargs(settings: DatabaseSettings, *, application_name: str) -> d
         "user": settings.role,
         "password": password,
         "application_name": application_name,
+        **_CLIENT_KEEPALIVES,
     }
 
 
-def open_pool(settings: DatabaseSettings, *, application_name: str, max_size: int) -> PostgresPool:
+def _await_lookup(host: str) -> None:
+    """Refuse an attempt to connect when *host* does not resolve within two seconds.
+
+    libpq's ``connect_timeout`` does not cover the lookup.  The name of a stopped
+    container can take 40 s to fail, and the pool makes one attempt at a time, so
+    it would still be waiting for that answer long after the server is back.  The
+    lookup left behind ends by itself.
+    """
+    if host.startswith("/"):
+        return  # a local socket
+
+    done = threading.Event()
+
+    def look_up() -> None:
+        # Whether the name exists is the connection's own answer to give.
+        with suppress(OSError):
+            socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        done.set()
+
+    threading.Thread(target=look_up, name="postgres-lookup", daemon=True).start()
+    if not done.wait(_LOOKUP_SECONDS):
+        raise OperationalError("the database's host name did not resolve in time")
+
+
+def _check_connection(conn: Connection[TupleRow]) -> None:
+    """Refuse a connection that does not answer an empty query within a second.
+
+    psycopg's own check waits for the answer without a limit, so a frozen server
+    would hold the request for as long as it stays frozen.
+    """
+    pgconn = conn.pgconn
+    deadline = time.monotonic() + _CHECK_SECONDS
+    try:
+        pgconn.send_query(b"")
+        poller = select.poll()
+        while True:
+            unsent = pgconn.flush()
+            if not unsent and not pgconn.is_busy():
+                if pgconn.get_result() is None:
+                    return
+                continue
+            poller.register(pgconn.socket, select.POLLIN | (select.POLLOUT if unsent else 0))
+            left = deadline - time.monotonic()
+            if left <= 0 or not poller.poll(left * 1000):
+                raise OperationalError("the server did not answer the connection check")
+            pgconn.consume_input()
+    except PsycopgError:
+        conn.close()
+        raise
+
+
+def open_pool(
+    settings: DatabaseSettings,
+    *,
+    application_name: str,
+    max_size: int,
+    limits: TimeLimits = REQUEST_LIMITS,
+) -> PostgresPool:
     """Open this process's pool, or refuse to start.
 
     Refuses when the server cannot be reached or rejects the role, when the
     role holds more than the app's rights (:func:`_refuse_privileged_role`),
     and when the schema is not at the version this release expects
     (:func:`check_schema_version`).  No message carries the password.
+
+    *limits* are the time limits of every connection in the pool.
     """
+
+    def check(conn: Connection[TupleRow]) -> None:
+        try:
+            _check_connection(conn)
+        except PsycopgError:
+            # The others are as old: after a restart all of them are dead, and
+            # testing them one by one would use up the caller's wait.
+            pool.drain()
+            raise
+
+    parameters = {
+        **connection_kwargs(settings, application_name=application_name),
+        "connect_timeout": _CONNECT_TIMEOUT_SECONDS,
+        "options": session_options(limits),
+    }
+
+    def for_this_attempt() -> dict[str, Any]:
+        _await_lookup(parameters["host"])
+        return parameters
+
     pool: PostgresPool = ConnectionPool(
-        kwargs=connection_kwargs(settings, application_name=application_name),
+        kwargs=for_this_attempt,
         min_size=1,
         max_size=max_size,
         open=False,
         name=application_name,
+        timeout=POOL_WAIT_SECONDS,
+        reconnect_timeout=_RECONNECT_SECONDS,
+        check=check,
     )
     try:
         pool.open(wait=True, timeout=_OPEN_TIMEOUT_SECONDS)
@@ -214,12 +383,14 @@ def process_pool(
     *,
     application_name: str = "sec-gs-cli",
     max_size: int = CLI_POOL_SIZE,
+    limits: TimeLimits = MAINTENANCE_LIMITS,
 ) -> PostgresPool:
     """This process's one pool, opened on first use and kept until the process ends.
 
-    The API opens it in its lifespan (``sec-gs-api``); a ``sec-rag`` command
-    opens it with its first store.  Later calls return the same pool, whatever
-    they pass.  Refuses as :func:`open_pool` does; there is no SQLite fallback.
+    The API opens it in its lifespan (``sec-gs-api``, with the request limits); a
+    ``sec-rag`` command opens it with its first store (the maintenance limits).
+    Later calls return the same pool, whatever they pass.  Refuses as
+    :func:`open_pool` does; there is no SQLite fallback.
     """
     global _process_pool
     with _process_pool_lock:
@@ -227,7 +398,7 @@ def process_pool(
             if settings is None:
                 settings = get_settings().database
             _process_pool = open_pool(
-                settings, application_name=application_name, max_size=max_size
+                settings, application_name=application_name, max_size=max_size, limits=limits
             )
         return _process_pool
 

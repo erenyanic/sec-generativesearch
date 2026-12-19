@@ -217,6 +217,14 @@ jobs:
           TIKTOKEN_CACHE_DIR: ${{ runner.temp }}/tiktoken-cache
         run: pytest -n auto
 
+      - name: Run the outage test with the server stopped
+        # D74 (WI-1.6): the test stops this job's server and starts it again, so it
+        # runs alone, after the suite. Without the container's name it would skip.
+        env:
+          SEC_GS_TEST_POSTGRES: "1"
+          SEC_GS_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: pytest tests/database/test_postgres_outage.py -k stopped
+
   embedder:
     # D129 (WI-0.5): the real embedder with the product's own model on CPU, at the
     # revision tests/ci_embedder.py pins. The Hugging Face token is the HF_TOKEN

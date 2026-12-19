@@ -3135,6 +3135,23 @@ def test_ci_runs_the_database_tests_on_every_postgres_major(ci_workflow: str) ->
 
 
 @pytest.mark.security
+@pytest.mark.decision("D074")
+def test_ci_stops_the_postgres_server_under_the_api(ci_workflow: str) -> None:
+    job = yaml.safe_load(ci_workflow)["jobs"]["postgres"]
+    names = [step.get("name") for step in job["steps"]]
+    outage = _step(job, "Run the outage test with the server stopped")
+    assert outage["run"] == "pytest tests/database/test_postgres_outage.py -k stopped"
+    # Without the container's name the test skips, and the step would pass on nothing.
+    assert outage["env"] == {
+        "SEC_GS_TEST_POSTGRES": "1",
+        "SEC_GS_TEST_POSTGRES_CONTAINER": "${{ job.services.postgres.id }}",
+    }
+    assert "if" not in outage and "continue-on-error" not in outage
+    # It takes the server from every other test, so it runs after them, alone.
+    assert names.index(outage["name"]) == names.index("Run the test suite on PostgreSQL") + 1
+
+
+@pytest.mark.security
 @pytest.mark.decision("D115")
 def test_ci_runs_mypy_as_a_blocking_job(ci_workflow: str) -> None:
     job = yaml.safe_load(ci_workflow)["jobs"]["mypy"]

@@ -313,11 +313,16 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 # Backend — the suite on PostgreSQL: the store, user-tier and integration tests need psql and a
 # throwaway server (they create and drop databases and roles on it). CI runs the whole suite
 # this way on 18 and 19; without the flag those tests skip.
-docker run -d --rm --name sec-gs-test-postgres -p 127.0.0.1:55432:5432 \
+docker run -d --name sec-gs-test-postgres -p 127.0.0.1:55432:5432 \
   -e POSTGRES_PASSWORD=throwaway postgres:18.7-bookworm
 SEC_GS_TEST_POSTGRES=1 PGHOST=localhost PGPORT=55432 PGUSER=postgres PGPASSWORD=throwaway \
   .venv/bin/python -m pytest -n auto
-docker stop sec-gs-test-postgres
+# The outage test stops and starts that server, so it runs alone (CI runs it after the suite).
+# With Podman, also set SEC_GS_TEST_CONTAINER_TOOL=podman.
+SEC_GS_TEST_POSTGRES=1 SEC_GS_TEST_POSTGRES_CONTAINER=sec-gs-test-postgres \
+  PGHOST=localhost PGPORT=55432 PGUSER=postgres PGPASSWORD=throwaway \
+  .venv/bin/python -m pytest tests/database/test_postgres_outage.py -k stopped
+docker stop sec-gs-test-postgres && docker rm sec-gs-test-postgres
 
 # Lint and format
 .venv/bin/python -m ruff check .
@@ -349,7 +354,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3177 tests, of which 1430 are security-regression locks (`@pytest.mark.security`), and 344 more that need PostgreSQL, 229 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3197 tests, of which 1450 are security-regression locks (`@pytest.mark.security`), and 354 more that need PostgreSQL, 239 of them security locks. **Frontend:** 324 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

@@ -446,6 +446,26 @@ class TestTwoRunners:
         assert len(results) == 1 and isinstance(results[0], MigrationRun), results
         assert results[0].version == len(load_migrations(files))
 
+    @pytest.mark.decision("D074")
+    def test_the_lock_limit_spares_the_wait_for_the_other_run_only(
+        self, fresh_database: PostgresDatabase, tmp_path: Path
+    ) -> None:
+        """No limit while it waits for another run; then ten seconds for a table's lock."""
+        (tmp_path / "0001_limits.sql").write_text(
+            "CREATE TABLE limits AS SELECT name, setting FROM pg_settings WHERE name IN "
+            "('lock_timeout', 'statement_timeout', 'idle_in_transaction_session_timeout');\n",
+            encoding="utf-8",
+        )
+        _run(fresh_database, tmp_path)
+        with fresh_database.connect(fresh_database.owner) as conn:
+            shown = dict(conn.execute("SELECT name, setting FROM limits").fetchall())
+        assert shown == {
+            "lock_timeout": "10000",
+            "statement_timeout": "0",
+            "idle_in_transaction_session_timeout": "60000",
+        }
+        assert migrate._WAITING_LIMITS.lock == 0
+
     def test_the_role_script_waits_for_a_running_migrate_job(
         self,
         fresh_database: PostgresDatabase,

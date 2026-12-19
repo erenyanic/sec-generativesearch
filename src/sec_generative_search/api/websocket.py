@@ -71,6 +71,7 @@ We use the application-layer range (4000-4999) per RFC 6455 §7.4.2:
 - ``4003`` — origin not on the allow-list.
 - ``4001`` — unauthenticated (missing / invalid API key).
 - ``4404`` — task not found, or owned by a different session.
+- ``4503`` — PostgreSQL cannot be reached; connect again later (D74).
 
 Disconnect handling: the worker thread is decoupled from the consumer
 via :class:`asyncio.Queue`; a client disconnect during streaming raises
@@ -97,6 +98,7 @@ from sec_generative_search.api.dependencies import (
 )
 from sec_generative_search.api.tasks import TaskInfo, TaskManager, TaskState, new_message_queue
 from sec_generative_search.config.settings import get_settings
+from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret, secure_compare
 
@@ -141,6 +143,7 @@ _CLOSE_INVALID_TASK_ID = 4400
 _CLOSE_ORIGIN_NOT_ALLOWED = 4003
 _CLOSE_UNAUTHENTICATED = 4001
 _CLOSE_NOT_FOUND = 4404
+_CLOSE_DATABASE_UNAVAILABLE = 4503
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +181,20 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
 
     session_id = _extract_ws_session_id(websocket)
     manager: TaskManager = websocket.app.state.task_manager
-    info = manager.get_task(task_id)
+    try:
+        # In a thread: a finished task is read from PostgreSQL.
+        info = await asyncio.to_thread(manager.get_task, task_id)
+    except DatabaseUnavailableError:
+        await _send_safe(
+            websocket,
+            {
+                "type": "error",
+                "error": "database_unavailable",
+                "message": "The database is not available at the moment.",
+            },
+        )
+        await websocket.close(code=_CLOSE_DATABASE_UNAVAILABLE, reason="Database unavailable")
+        return
 
     if info is None or info.session_id != session_id:
         # Same shape as ``GET /api/ingest/tasks/{id}`` for a foreign or

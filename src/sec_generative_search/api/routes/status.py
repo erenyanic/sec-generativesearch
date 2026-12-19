@@ -33,7 +33,7 @@ router = APIRouter(dependencies=[Depends(verify_api_key)])
     tags=["status"],
     summary="Deployment status snapshot",
 )
-async def status(
+def status(
     request: Request,
     registry: MetadataRegistry = Depends(get_registry),
 ) -> StatusResponse:

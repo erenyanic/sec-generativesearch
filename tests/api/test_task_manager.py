@@ -53,6 +53,7 @@ from sec_generative_search.api.tasks import (
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.exceptions import (
     DatabaseError,
+    DatabaseUnavailableError,
     FetchError,
     FilingLimitExceededError,
 )
@@ -452,6 +453,19 @@ class TestTaskLifecycle:
         info = manager.get_task("evicted-id")
         assert info is not None
         assert info.state == TaskState.COMPLETED
+
+    @pytest.mark.security
+    @pytest.mark.decision("D074")
+    def test_an_outage_is_not_a_missing_task(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The caller answers 503; ``None`` would read as "no such task" (404)."""
+        manager, _, registry, _, _ = _build_manager()
+
+        def unreachable(_task_id: str) -> None:
+            raise DatabaseUnavailableError("Failed to retrieve task history")
+
+        monkeypatch.setattr(registry, "get_task_history", unreachable)
+        with pytest.raises(DatabaseUnavailableError):
+            manager.get_task("evicted-id")
 
 
 # ---------------------------------------------------------------------------

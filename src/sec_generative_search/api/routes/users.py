@@ -70,7 +70,7 @@ router = APIRouter(dependencies=admin_route_dependencies())
     status_code=201,
     summary="Mint an enrolment token for a fresh username",
 )
-async def create_user(
+def create_user(
     request: Request,
     body: AdminUserCreateRequest,
     store: UserStore | None = Depends(get_user_store),
@@ -130,7 +130,7 @@ async def create_user(
     response_model=AdminUserDeleteResponse,
     summary="Delete a user row + their encrypted vault",
 )
-async def delete_user(
+def delete_user(
     user_id: int = Path(..., ge=1),
     store: UserStore | None = Depends(get_user_store),
 ) -> AdminUserDeleteResponse:
@@ -145,7 +145,7 @@ async def delete_user(
     try:
         deleted = user_store.delete_user(user_id)
     except DatabaseError as exc:
-        raise database_error() from exc
+        raise database_error(exc) from exc
     if not deleted:
         raise http_error(
             status_code=404,
@@ -160,7 +160,7 @@ async def delete_user(
     response_model=AdminUserUnlockResponse,
     summary="Clear the lockout state for a user",
 )
-async def unlock_user(
+def unlock_user(
     user_id: int = Path(..., ge=1),
     store: UserStore | None = Depends(get_user_store),
 ) -> AdminUserUnlockResponse:
@@ -179,5 +179,5 @@ async def unlock_user(
     try:
         cleared = user_store.unlock(user_id)
     except DatabaseError as exc:
-        raise database_error() from exc
+        raise database_error(exc) from exc
     return AdminUserUnlockResponse(unlocked=cleared, user_id=user_id)

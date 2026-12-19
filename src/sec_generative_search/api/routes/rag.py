@@ -1212,8 +1212,9 @@ async def stream_answer(
     capability = _probe_capability(provider_name, model)
 
     plan = _plan_from_schema(body.plan)
-    llm = _build_llm_for_request(request, provider_name)
-    # Pre-stream setup runs synchronously (no ``await``), so the only way
+    # In a thread: the resolver may read the stored key from PostgreSQL.
+    llm = await asyncio.to_thread(_build_llm_for_request, request, provider_name)
+    # The rest of the setup runs synchronously (no ``await``), so the only way
     # out before the producer thread starts is a raise — chiefly the
     # routing-hint 400.  On the success path the client MUST stay open (the
     # producer thread owns it and closes it when the stream ends, see

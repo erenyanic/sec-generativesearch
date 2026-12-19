@@ -54,6 +54,7 @@ from sec_generative_search.api.websocket import _stream_loop
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
+from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import LOGGER_NAME
 
 # ---------------------------------------------------------------------------
@@ -378,6 +379,24 @@ class TestSessionOwnership:
             assert frame["error"] == "not_found"
             ws.receive_json()
         assert exc.value.code == 4404
+
+    @pytest.mark.decision("D074")
+    def test_an_outage_is_not_a_missing_task(
+        self, ws_app_factory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        app, manager = ws_app_factory()
+
+        def unreachable(_task_id: str) -> None:
+            raise DatabaseUnavailableError("Failed to retrieve task history", "SQLSTATE none")
+
+        monkeypatch.setattr(manager, "get_task", unreachable)
+        client = TestClient(app, base_url="https://testserver")
+        with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "b" * 32) as ws:
+            frame = ws.receive_json()
+            assert (frame["type"], frame["error"]) == ("error", "database_unavailable")
+            assert "SQLSTATE" not in str(frame)
+            ws.receive_json()
+        assert exc.value.code == 4503
 
     def test_foreign_session_task_surfaces_4404(self, ws_app_factory) -> None:
         """A task owned by another session must look identical to a missing task."""
