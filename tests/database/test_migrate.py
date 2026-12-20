@@ -294,6 +294,95 @@ class TestApplying:
             ).fetchone() == (True,)
 
 
+class TestInvalidIndexes:
+    """A failed ``CREATE INDEX CONCURRENTLY`` leaves an index that is never used, and
+    whose name makes ``IF NOT EXISTS`` skip the build on the next run."""
+
+    @pytest.fixture
+    def failed(self, fresh_database: PostgresDatabase, files: Path) -> str:
+        """A unique index whose build failed on duplicate rows, since removed."""
+        version = len(load_migrations(files)) + 1
+        (files / f"{version:04d}_table.sql").write_text(
+            "CREATE TABLE t (i int, j int);\nINSERT INTO t VALUES (1, 1), (1, 1);\n"
+            "CREATE INDEX t_j ON t (j);\n",
+            "utf-8",
+        )
+        index = f"{version + 1:04d}_index.sql"
+        (files / index).write_text(
+            f"{NO_TRANSACTION_MARK}\n"
+            "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS t_i ON t (i);\n",
+            "utf-8",
+        )
+        with pytest.raises(DatabaseError, match="SQLSTATE 23505"):
+            _run(fresh_database, files)
+        assert self._valid(fresh_database) == {"t_i": False, "t_j": True}
+        with fresh_database.connect(fresh_database.owner) as conn:
+            conn.execute("DELETE FROM t")
+        return index
+
+    @staticmethod
+    def _valid(database: PostgresDatabase) -> dict[str, bool]:
+        with database.connect(database.owner) as conn:
+            return dict(
+                conn.execute(
+                    "SELECT indexrelid::regclass::text, indisvalid FROM pg_index "
+                    "WHERE indrelid = 't'::regclass"
+                ).fetchall()
+            )
+
+    def test_the_next_run_drops_it_and_builds_it_again(
+        self, fresh_database: PostgresDatabase, files: Path, failed: str
+    ) -> None:
+        assert _run(fresh_database, files).applied == (failed,)
+        assert self._valid(fresh_database) == {"t_i": True, "t_j": True}
+
+    def test_a_file_that_leaves_one_is_not_recorded(
+        self,
+        fresh_database: PostgresDatabase,
+        files: Path,
+        failed: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(migrate, "_drop_invalid_indexes", lambda _conn: None)
+        with pytest.raises(DatabaseError, match="left an invalid index"):
+            _run(fresh_database, files)
+        assert failed not in {name for _, name, _ in _recorded(fresh_database)}
+
+    def test_a_build_still_running_elsewhere_is_left_alone(
+        self,
+        fresh_database: PostgresDatabase,
+        files: Path,
+        failed: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(migrate, "MAINTENANCE_LIMITS", postgres.TimeLimits(statement=0, lock=1))
+        with fresh_database.connect(fresh_database.owner) as builder:
+            # The lock CREATE INDEX CONCURRENTLY holds on its table for the whole build.
+            builder.execute("LOCK TABLE t IN SHARE UPDATE EXCLUSIVE MODE")
+            with pytest.raises(DatabaseError, match="SQLSTATE 55P03"):
+                _run(fresh_database, files)
+        assert self._valid(fresh_database)["t_i"] is False
+        assert failed not in {name for _, name, _ in _recorded(fresh_database)}
+
+    def test_a_partitioned_index_waiting_for_its_parts_is_not_a_failed_build(
+        self, fresh_database: PostgresDatabase, files: Path
+    ) -> None:
+        version = len(load_migrations(files)) + 1
+        (files / f"{version:04d}_parted.sql").write_text(
+            "CREATE TABLE p (i int) PARTITION BY RANGE (i);\n"
+            "CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (9);\n"
+            "CREATE INDEX p_i ON ONLY p (i);\n",
+            "utf-8",
+        )
+        index = f"{version + 1:04d}_part.sql"
+        (files / index).write_text(
+            f"{NO_TRANSACTION_MARK}\nCREATE INDEX CONCURRENTLY IF NOT EXISTS p1_i ON p1 (i);\n",
+            "utf-8",
+        )
+        assert index in _run(fresh_database, files).applied
+        assert _exists(fresh_database, "p_i")
+
+
 # Files that end their own transaction, by the case WI-1.4's build note names.
 _OWN_TXN: dict[str, str] = {
     "a trailing commit": "CREATE TABLE a (i int);\nCOMMIT;\n",

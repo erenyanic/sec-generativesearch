@@ -96,7 +96,9 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
         if (cancelled) {
           return;
         }
-        if (exc instanceof ApiError && exc.status === 503) {
+        // The code, not the status: an outage is a 503 too (D74), and
+        // must not open the app as if there were no accounts.
+        if (exc instanceof ApiError && exc.code === "user_tier_disabled") {
           setProbe("user_tier_disabled");
           return;
         }

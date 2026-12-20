@@ -14,7 +14,9 @@ role, never by the app.  One run:
    gone, and a database newer than this release;
 5. runs each pending file in one transaction together with its record
    (version, name, SHA-256), or, for a file marked "no transaction", on its
-   own and records it after it succeeds.  A file that ends or starts a
+   own and records it after it succeeds.  Before such a file the runner drops
+   the invalid indexes a failed ``CREATE INDEX CONCURRENTLY`` left behind, and
+   it never records one that leaves any.  A file that ends or starts a
    transaction itself is refused before it runs (a text scan), and again
    after it, when the server's transaction ID changed; a failure then says
    whether part of the file may be committed.
@@ -210,7 +212,13 @@ def _apply(conn: Connection[TupleRow], migration: Migration) -> None:
     logger.info("Applying migration %s", migration.name)
     if not migration.transactional:
         try:
+            _drop_invalid_indexes(conn)
             conn.execute(migration.body)
+            if _invalid_indexes(conn):
+                raise DatabaseError(
+                    "A migration file left an invalid index and was not recorded.",
+                    details=f"{migration.name}: run the migrate job again to rebuild it.",
+                )
             _record(conn, migration)
         except psycopg.Error as exc:
             raise _failed(migration, exc, partly_committed=False) from None
@@ -242,6 +250,37 @@ def _apply(conn: Connection[TupleRow], migration: Migration) -> None:
     except psycopg.Error as exc:
         partly = started is not None and _committed(conn, started)
         raise _failed(migration, exc, partly_committed=partly) from None
+
+
+def _invalid_indexes(conn: Connection[TupleRow]) -> list[str]:
+    """The indexes in ``public`` whose build did not finish.
+
+    A partitioned table's own index (``relkind`` ``I``) is left out: it is invalid
+    by design until every partition has its part.
+    """
+    rows = conn.execute(
+        """
+        SELECT c.relname
+        FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'i' AND NOT i.indisvalid
+        ORDER BY c.relname
+        """
+    ).fetchall()
+    return [str(row[0]) for row in rows]
+
+
+def _drop_invalid_indexes(conn: Connection[TupleRow]) -> None:
+    """Remove what a failed ``CREATE INDEX CONCURRENTLY`` left, so the file can run again.
+
+    PostgreSQL never reads such an index, but ``IF NOT EXISTS`` finds its name and
+    skips the build.  The file itself cannot drop it (it holds one statement), and
+    an earlier file is already recorded.  A build still running in another session
+    holds a lock on the table: the drop then ends at the lock limit and the file is
+    not run.
+    """
+    for name in _invalid_indexes(conn):
+        conn.execute(sql.SQL("DROP INDEX public.{}").format(sql.Identifier(name)))
+        logger.info("Dropped the invalid index %s, left by a build that failed", name)
 
 
 def _transaction_id(conn: Connection[TupleRow], function: str) -> str | None:

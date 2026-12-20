@@ -454,10 +454,11 @@ class TestConnectionLimits:
                 assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) == 1
                 assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE) == 60
                 # Sent data that is never acknowledged: keepalives do not cover it.
-                assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT) == 90_000
+                assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT) == 10_000
             assert pool.timeout == postgres.POOL_WAIT_SECONDS == 2.0
-            # psycopg's 300 s lets the pauses between attempts grow to minutes.
-            assert pool.reconnect_timeout <= 10
+            # psycopg's 300 s lets the pauses between attempts grow to minutes, 10 s to
+            # three seconds.
+            assert pool.reconnect_timeout <= 2
 
     def test_requests_are_the_default_and_commands_get_the_maintenance_limits(
         self, migrated_database: PostgresDatabase
@@ -652,7 +653,7 @@ def test_the_connection_parameters_carry_the_limits_and_no_secret(tmp_path: Path
     settings = DatabaseSettings(host="db", password_file=str(tmp_path / "password"))
     kwargs = postgres.connection_kwargs(settings, application_name="t")
     assert (kwargs["keepalives"], kwargs["keepalives_idle"]) == (1, 60)
-    assert kwargs["tcp_user_timeout"] == 90_000
+    assert kwargs["tcp_user_timeout"] == 10_000
     options = postgres.session_options(postgres.REQUEST_LIMITS).split(" -c ")
     assert {"-c statement_timeout=5s", "lock_timeout=2s"} <= set(options)
     assert "idle_in_transaction_session_timeout=60s" in options

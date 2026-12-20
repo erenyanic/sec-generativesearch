@@ -81,24 +81,24 @@ POOL_WAIT_SECONDS = 2.0
 _OPEN_TIMEOUT_SECONDS = 10.0
 # How long one attempt to connect may take, and how long the pool repeats it with
 # growing pauses.  After that the next caller starts afresh, so the pauses never
-# outgrow a few seconds (psycopg's 300 s left the pool down for minutes after the
-# server was back).
+# outgrow about a second (psycopg's 300 s left the pool down for minutes after the
+# server was back, 10 s for up to three seconds).
 _CONNECT_TIMEOUT_SECONDS = 5
 _LOOKUP_SECONDS = 2.0
-_RECONNECT_SECONDS = 10.0
+_RECONNECT_SECONDS = 2.0
 # How long the test of a pooled connection may take: a frozen server or a cut
 # network answers nothing at all.
 _CHECK_SECONDS = 1.0
 
 # A dead peer is noticed after 60 s of silence and three probes 10 s apart.  The
-# last line does the same for data that is sent and never acknowledged, which
-# keepalives do not cover.
+# last line gives up after 10 s on data that is sent and never acknowledged, which
+# keepalives do not cover: the request would hold its thread meanwhile.
 _CLIENT_KEEPALIVES = {
     "keepalives": 1,
     "keepalives_idle": 60,
     "keepalives_interval": 10,
     "keepalives_count": 3,
-    "tcp_user_timeout": 90_000,
+    "tcp_user_timeout": 10_000,
 }
 _SERVER_KEEPALIVES = {
     "tcp_keepalives_idle": "60s",

@@ -8,7 +8,8 @@ the version this release expects.
 A file whose first line is :data:`NO_TRANSACTION_MARK` runs outside a
 transaction, for a statement PostgreSQL refuses inside one (``CREATE INDEX
 CONCURRENTLY``).  Such a file holds exactly one statement, and running it again
-must be safe, because it is recorded only after it succeeds.
+must be safe (``IF NOT EXISTS``), because it is recorded only after it succeeds.
+The runner first drops any invalid index an earlier, failed build left behind.
 
 An applied file is never edited, not even before a release: the runner refuses
 a file whose checksum changed.  Migrations are forward only.

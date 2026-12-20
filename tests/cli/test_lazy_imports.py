@@ -26,7 +26,11 @@ def _heavy_modules_loaded(code: str) -> list[str]:
         f"{code}\n"
         f"print(json.dumps(sorted(m for m in {_HEAVY!r} if m in sys.modules)))\n"
     )
-    env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
+    # No EDGAR identity from a developer's ``.env``: it makes the CLI import ``edgar``.
+    # The settings load that file wherever the command runs, and this process may have
+    # loaded it already.
+    env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR" and not k.startswith("EDGAR_")}
+    env["PYTHON_DOTENV_DISABLED"] = "1"
     result = subprocess.run(  # noqa: S603 — fixed argv (this interpreter), no shell
         [sys.executable, "-c", probe],
         capture_output=True,

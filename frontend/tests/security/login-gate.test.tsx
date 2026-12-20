@@ -80,6 +80,28 @@ describe("LoginGate — probe", () => {
     expect(screen.queryByText("dashboard-content")).not.toBeInTheDocument();
   });
 
+  it("[D74] keeps the sign-in form when the database is unavailable (503)", async () => {
+    vi.spyOn(apiModule, "loginParamsRequest").mockRejectedValue(
+      new apiModule.ApiError(
+        503,
+        "database_unavailable",
+        "The database is not available at the moment.",
+      ),
+    );
+    render(
+      <LoginGate>
+        <div>blocked</div>
+      </LoginGate>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "The database is not available at the moment.",
+      );
+    });
+    expect(screen.getByLabelText("User sign-in")).toBeInTheDocument();
+    expect(screen.queryByText("blocked")).not.toBeInTheDocument();
+  });
+
   it("surfaces a backend error message on a non-503 probe failure", async () => {
     vi.spyOn(apiModule, "loginParamsRequest").mockRejectedValue(
       new apiModule.ApiError(502, "backend_unreachable", "backend not reachable"),

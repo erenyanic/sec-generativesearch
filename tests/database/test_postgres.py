@@ -28,6 +28,7 @@ from sec_generative_search.core.exceptions import (
     ConfigurationError,
     DatabaseError,
 )
+from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.database import postgres
 from tests.conftest import PostgresDatabase
 
@@ -302,13 +303,21 @@ class TestOpenPool:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         monkeypatch.setattr(postgres, "_OPEN_TIMEOUT_SECONDS", 1.0)
+        # The package logger does not propagate, so caplog would miss our own records.
+        monkeypatch.setattr(logging.getLogger(LOGGER_NAME), "propagate", True)
         wrong = "a-wrong-password-nobody-may-see"  # pragma: allowlist secret
         (tmp_path / "wrong").write_text(wrong, encoding="utf-8")
         settings = postgres_database.settings().model_copy(
             update={"password_file": str(tmp_path / "wrong")}
         )
-        with caplog.at_level(logging.DEBUG), pytest.raises(DatabaseError) as refusal:
-            postgres.open_pool(settings, application_name="t", max_size=1)
+        with caplog.at_level(logging.DEBUG), caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+            postgres.open_pool(
+                postgres_database.settings(), application_name="right", max_size=1
+            ).close()
+            assert "PostgreSQL pool open: right" in caplog.text, "our own records are seen"
+            with pytest.raises(DatabaseError) as refusal:
+                postgres.open_pool(settings, application_name="t", max_size=1)
+        assert postgres_database.password not in caplog.text
         assert "password authentication failed" in caplog.text, "the operator sees the cause"
         assert wrong not in caplog.text
         assert wrong not in f"{refusal.value!r} {refusal.value}"
