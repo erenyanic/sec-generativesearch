@@ -295,6 +295,7 @@ class TestOpenPool:
             finally:
                 conn.execute(f"REVOKE {grant} FROM {postgres_database.app}")
 
+    @pytest.mark.usefixtures("migrated_database")
     def test_a_wrong_password_refuses_and_is_not_shown(
         self,
         postgres_database: PostgresDatabase,
