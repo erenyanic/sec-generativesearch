@@ -16,8 +16,8 @@ import httpx
 import pytest
 from httpx import ASGITransport
 
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
+from tests.conftest import MemorySessions
 
 pytestmark = [pytest.mark.load, pytest.mark.asyncio]
 
@@ -55,7 +55,7 @@ def _build_app(retrieval: _BlockingRetrieval):
 
     app = create_app()
     app.state.retrieval_service = retrieval
-    app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=300)
+    app.state.session_store = MemorySessions()
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
     app.state.encrypted_credential_store = None
     return app

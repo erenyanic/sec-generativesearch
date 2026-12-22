@@ -69,8 +69,7 @@ __all__ = [
     "SearchHit",
     "SearchRequest",
     "SearchResponse",
-    "SessionLogoutResponse",
-    "SessionResponse",
+    "SignOutEverywhereResponse",
     "StatusResponse",
     "TaskListResponse",
     "TaskProgressSchema",
@@ -118,42 +117,12 @@ class StatusResponse(_BaseModel):
     persist_provider_credentials: bool
 
 
-class SessionResponse(_BaseModel):
-    """Result of a successful ``POST /api/session``.
-
-    The ``session_id`` itself is NEVER returned in the body — it lives
-    exclusively in the ``Set-Cookie`` header so it cannot be read from
-    JavaScript (the cookie is HTTP-only).  This response carries the
-    operator-visible metadata only.
-    """
-
-    issued: bool
-    cookie_name: str = Field(
-        description="Name of the HTTP-only cookie that holds the session_id.",
-    )
-    expires_in_seconds: int = Field(
-        description="Sliding TTL of the session as configured on the server.",
-    )
-
-
-class SessionLogoutResponse(_BaseModel):
-    """Result of a successful ``POST /api/session/logout``."""
-
-    cleared_credentials: int = Field(
-        description="Number of provider credentials dropped from the session store.",
-    )
-    cleared_edgar_identity: bool = Field(
-        default=False,
-        description=("Whether a per-session EDGAR identity was cleared as part of logout."),
-    )
-
-
 class EdgarIdentityRequest(_BaseModel):
     """Body for ``POST /api/session/edgar``.
 
     Both fields are validated server-side before storage; the response
     NEVER echoes the values back.  The route requires an active
-    server-minted ``session_id`` cookie — without one there is no scope
+    live session — without one there is no scope
     in which to register the identity.
     """
 
@@ -1378,7 +1347,7 @@ class TaskStatusResponse(_BaseModel):
 
     Carries everything a polling client needs to render the live progress
     surface.  The fields mirror :class:`TaskInfo` minus the ownership
-    (`session_id`) and the worker-internal fields (`cancel_event`,
+    (`owner_id`) and the worker-internal fields (`cancel_event`,
     `_stored_accessions`, `_duration_timer`, `_message_queue`); the
     session id is intentionally not echoed back because exposing it would
     let a same-origin script read the cookie indirectly through the
@@ -1624,6 +1593,12 @@ class PasswordChangeResponse(_BaseModel):
     """Response envelope for a successful password change."""
 
     rotated: bool
+
+
+class SignOutEverywhereResponse(_BaseModel):
+    """Result of ``DELETE /api/auth/sessions``."""
+
+    ended: int = Field(description="How many sessions ended, this browser's included.")
 
 
 class VaultUpdateRequest(_BaseModel):

@@ -419,7 +419,7 @@ class TestTaskLifecycle:
         task_id = manager.create_task(
             tickers=["AAPL"],
             form_types=["10-K"],
-            session_id="sess-A",
+            owner_id=1,
         )
         info = _wait_for_state(manager, task_id, target=TaskState.COMPLETED)
 
@@ -1076,22 +1076,22 @@ class TestSessionOwnership:
             a = manager.create_task(
                 tickers=["AAPL"],
                 form_types=["10-K"],
-                session_id="sess-A",
+                owner_id=1,
             )
             b = manager.create_task(
                 tickers=["MSFT"],
                 form_types=["10-K"],
-                session_id="sess-B",
+                owner_id=2,
             )
             c = manager.create_task(
                 tickers=["NVDA"],
                 form_types=["10-K"],
-                session_id=None,
+                owner_id=None,
             )
 
-            for_a = {t.task_id for t in manager.list_tasks_for_session("sess-A")}
-            for_b = {t.task_id for t in manager.list_tasks_for_session("sess-B")}
-            for_none = {t.task_id for t in manager.list_tasks_for_session(None)}
+            for_a = {t.task_id for t in manager.list_tasks_for_owner(1)}
+            for_b = {t.task_id for t in manager.list_tasks_for_owner(2)}
+            for_none = {t.task_id for t in manager.list_tasks_for_owner(None)}
 
             assert for_a == {a}
             assert for_b == {b}
@@ -1185,7 +1185,7 @@ class TestEdgarIdentityResolver:
         task_id = manager.create_task(
             tickers=["AAPL"],
             form_types=["10-K"],
-            session_id="sess",
+            owner_id=1,
             edgar_identity_resolver=_resolver,
         )
         info = _wait_for_state(manager, task_id, target=TaskState.COMPLETED)
@@ -2285,7 +2285,7 @@ class TestEmbedderIdleUnloadHook:
         # No task created — ``list_tasks`` exercises the lazy seam alone.
         manager.list_tasks()
         manager.get_task("nonexistent")
-        manager.list_tasks_for_session(None)
+        manager.list_tasks_for_owner(None)
 
         # All three reads run the eviction sweep, which now fires the
         # unload hook on each pass.

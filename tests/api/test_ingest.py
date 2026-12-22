@@ -44,12 +44,12 @@ from sec_generative_search.api.tasks import (
     TaskState,
 )
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import (
     EdgarIdentity,
     InMemorySessionEdgarIdentityStore,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
+from tests.conftest import MemorySessions, sign_in
 
 # ---------------------------------------------------------------------------
 # Stub TaskManager
@@ -92,7 +92,7 @@ class _StubTaskManager:
             year=kwargs.get("year"),
             start_date=kwargs.get("start_date"),
             end_date=kwargs.get("end_date"),
-            session_id=kwargs.get("session_id"),
+            owner_id=kwargs.get("owner_id"),
         )
         info.state = TaskState.PENDING
         self.tasks[task_id] = info
@@ -101,8 +101,8 @@ class _StubTaskManager:
     def get_task(self, task_id: str) -> TaskInfo | None:
         return self.tasks.get(task_id)
 
-    def list_tasks_for_session(self, session_id: str | None) -> list[TaskInfo]:
-        return [t for t in self.tasks.values() if t.session_id == session_id]
+    def list_tasks_for_owner(self, owner_id: int | None) -> list[TaskInfo]:
+        return [t for t in self.tasks.values() if t.owner_id == owner_id]
 
     def cancel_task(self, task_id: str) -> bool:
         self.cancel_calls.append(task_id)
@@ -113,7 +113,7 @@ def _plant_completed_task(
     manager: _StubTaskManager,
     *,
     task_id: str | None = None,
-    session_id: str | None = None,
+    owner_id: int | None = None,
     state: TaskState = TaskState.COMPLETED,
 ) -> str:
     """Insert a pre-built task so list / get / cancel paths can read it."""
@@ -122,7 +122,7 @@ def _plant_completed_task(
         task_id=tid,
         tickers=["AAPL"],
         form_types=["10-K"],
-        session_id=session_id,
+        owner_id=owner_id,
     )
     info.state = state
     info.progress = TaskProgress(
@@ -184,21 +184,12 @@ def ingest_app_factory(monkeypatch: pytest.MonkeyPatch):
         app = create_app()
         manager = _StubTaskManager()
         app.state.task_manager = manager
-        app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=300)
+        app.state.session_store = MemorySessions()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, manager
 
     return factory
-
-
-def _mint_session(client: TestClient) -> str:
-    """Mint a server-side session cookie and return its value."""
-    response = client.post("/api/session")
-    assert response.status_code in (200, 201)
-    cookie = client.cookies.get("sec_rag_session")
-    assert cookie is not None
-    return cookie
 
 
 # ---------------------------------------------------------------------------
@@ -371,7 +362,7 @@ class TestEdgarIdentityGate:
         app, manager = ingest_app_factory(env={"API_EDGAR_SESSION_REQUIRED": "true"})
         client = TestClient(app, base_url="https://testserver")
 
-        session_id = _mint_session(client)
+        owner_id = sign_in(client).user_id
         # Register a per-session identity through the canonical route.
         reg = client.post(
             "/api/session/edgar",
@@ -386,8 +377,8 @@ class TestEdgarIdentityGate:
         assert response.status_code == 202
         captured = manager.create_calls[0]["_resolved_identity"]
         assert captured.email == "bob@example.com"
-        # The route captured the *current* session_id for ownership.
-        assert manager.create_calls[0]["session_id"] == session_id
+        # The task belongs to the account (D3).
+        assert manager.create_calls[0]["owner_id"] == owner_id
 
 
 # ---------------------------------------------------------------------------
@@ -401,9 +392,9 @@ class TestOwnership:
         app, manager = ingest_app_factory()
         client = TestClient(app, base_url="https://testserver")
 
-        session_id = _mint_session(client)
-        own_id = _plant_completed_task(manager, session_id=session_id)
-        _plant_completed_task(manager, session_id="other-session")
+        owner_id = sign_in(client).user_id
+        own_id = _plant_completed_task(manager, owner_id=owner_id)
+        _plant_completed_task(manager, owner_id=99)
 
         response = client.get("/api/ingest/tasks")
         assert response.status_code == 200
@@ -416,8 +407,8 @@ class TestOwnership:
         app, manager = ingest_app_factory()
         client = TestClient(app, base_url="https://testserver")
 
-        _mint_session(client)
-        foreign_id = _plant_completed_task(manager, session_id="other-session")
+        sign_in(client)
+        foreign_id = _plant_completed_task(manager, owner_id=99)
 
         response = client.get(f"/api/ingest/tasks/{foreign_id}")
         # Foreign tasks surface as 404 (not 403) so the route does not
@@ -429,10 +420,10 @@ class TestOwnership:
         app, manager = ingest_app_factory()
         client = TestClient(app, base_url="https://testserver")
 
-        _mint_session(client)
+        sign_in(client)
         foreign_id = _plant_completed_task(
             manager,
-            session_id="other-session",
+            owner_id=99,
             state=TaskState.RUNNING,
         )
 
@@ -446,13 +437,49 @@ class TestOwnership:
         app, manager = ingest_app_factory()
         client = TestClient(app, base_url="https://testserver")
 
-        session_id = _mint_session(client)
-        own_id = _plant_completed_task(manager, session_id=session_id)
+        owner_id = sign_in(client).user_id
+        own_id = _plant_completed_task(manager, owner_id=owner_id)
         manager.cancel_succeeds = False
 
         response = client.delete(f"/api/ingest/tasks/{own_id}")
         assert response.status_code == 409
         assert response.json()["error"] == "conflict"
+
+    @pytest.mark.decision("D3")
+    def test_a_task_follows_the_account_not_the_browser(self, ingest_app_factory) -> None:
+        app, manager = ingest_app_factory()
+        laptop = TestClient(app, base_url="https://testserver")
+        phone = TestClient(app, base_url="https://testserver")
+        stranger = TestClient(app, base_url="https://testserver")
+        sign_in(laptop, user_id=1)
+        sign_in(phone, user_id=1)
+        sign_in(stranger, user_id=2)
+        task_id = _plant_completed_task(manager, owner_id=1)
+        assert phone.get(f"/api/ingest/tasks/{task_id}").status_code == 200
+        assert stranger.get(f"/api/ingest/tasks/{task_id}").status_code == 404
+        assert stranger.get("/api/ingest/tasks").json()["tasks"] == []
+
+    @pytest.mark.decision("D2", "D3")
+    def test_an_ended_session_does_not_fall_back_to_the_shared_tasks(
+        self, ingest_app_factory
+    ) -> None:
+        """Without a cookie a caller sees the tasks of the shared keys (until WI-2.9).
+        A signed-out person must not land there, nor leave a task there."""
+        app, manager = ingest_app_factory()
+        client = TestClient(app, base_url="https://testserver")
+        shared = _plant_completed_task(manager, owner_id=None)
+        assert client.get(f"/api/ingest/tasks/{shared}").status_code == 200
+        sign_in(client)
+        app.state.session_store.end_all(1)
+        body = {"tickers": ["AAPL"], "form_types": ["10-K"]}
+        for response in (
+            client.get("/api/ingest/tasks"),
+            client.get(f"/api/ingest/tasks/{shared}"),
+            client.delete(f"/api/ingest/tasks/{shared}"),
+            client.post("/api/ingest/add", json=body),
+        ):
+            assert (response.status_code, response.json()["error"]) == (401, "session_required")
+        assert manager.create_calls == [] and manager.cancel_calls == []
 
     def test_malformed_task_id_path_returns_422(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory()
@@ -513,10 +540,10 @@ class TestAuditLogDiscipline:
     ) -> None:
         app, manager = ingest_app_factory()
         client = TestClient(app, base_url="https://testserver")
-        session_id = _mint_session(client)
+        owner_id = sign_in(client).user_id
         own_id = _plant_completed_task(
             manager,
-            session_id=session_id,
+            owner_id=owner_id,
             state=TaskState.RUNNING,
         )
 

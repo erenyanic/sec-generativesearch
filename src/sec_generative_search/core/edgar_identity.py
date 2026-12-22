@@ -19,16 +19,16 @@ Two concerns live here:
    model rule (Pydantic stays in settings + API schemas).
 
 2. **The in-memory per-session store** — sliding-TTL, lazy eviction,
-   threading-locked, opaque ``session_id`` key.  Mirrors
-   :class:`InMemorySessionCredentialStore` so the operational surface
-   (lifecycle, eviction, audit-log shape) stays familiar.  No background
-   thread by deliberate analogy to the credential store: a leaked timer
-   thread holding live identities is strictly worse than lazy eviction.
+   threading-locked, keyed by the session's hash (``Session.key``), never
+   by the ID in the cookie.  A bridge: the identity goes onto the job row at
+   step 4 (D18, D128) and never into the ``sessions`` table.  No background
+   thread: a leaked timer thread holding live identities is strictly worse
+   than lazy eviction.
 
 Audit-log discipline:
 
     - Every store touch emits a structured ``SECURITY_AUDIT:`` line
-      carrying only the ``session_id`` tail.  The name and email are
+      carrying only the session's reference.  The name and email are
       never logged, hashed, or echoed; the redaction is *suppression*,
       not masking — see :data:`api.access_log.SUPPRESSED_HEADER_NAMES`
       for the corresponding HTTP-layer rule.
@@ -48,7 +48,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import mask_secret
+from sec_generative_search.core.security import session_reference
 
 __all__ = [
     "EDGAR_EMAIL_MAX_LEN",
@@ -169,19 +169,19 @@ class _IdentityEntry:
 
     identity: EdgarIdentity
     last_touched: float
+    user_id: int | None
 
 
 class InMemorySessionEdgarIdentityStore:
-    """Process-local EDGAR identity store, keyed by an opaque ``session_id``.
-
-    Mirrors :class:`InMemorySessionCredentialStore` deliberately:
+    """Process-local EDGAR identity store, keyed by the session's hash.
 
         - Sliding TTL, lazy eviction (no background thread): per-key on
           access plus an amortised global sweep (:meth:`_maybe_sweep_locked`)
           so abandoned sessions' PII identities do not linger past TTL.
         - Single :class:`threading.Lock` serialises every operation.
-        - Opaque ``session_id`` strings — caller owns minting.
-        - Audit log emits only the masked session-id tail; the identity
+        - The sliding TTL is this store's own: a session without a time
+          limit (D130) does not keep a name and an address in memory for ever.
+        - Audit log emits only the session's reference; the identity
           itself is never logged.
 
     The store deliberately holds *one* identity per session: an EDGAR
@@ -219,7 +219,6 @@ class InMemorySessionEdgarIdentityStore:
     def _maybe_sweep_locked(self) -> None:
         """Amortised full sweep of expired identities.  Caller MUST hold the lock.
 
-        Mirrors :meth:`InMemorySessionCredentialStore._maybe_sweep_locked`.
         Per-key eviction (:meth:`_evict_if_expired`) only collects a
         session that is *accessed again*; an abandoned session would
         otherwise keep its (PII-bearing) EDGAR name + email resident in
@@ -269,10 +268,11 @@ class InMemorySessionEdgarIdentityStore:
             entry.last_touched = self._clock()
             return entry.identity
 
-    def set(self, key_id: str, identity: EdgarIdentity) -> None:
+    def set(self, key_id: str, identity: EdgarIdentity, *, user_id: int | None = None) -> None:
         """Store ``identity`` for ``key_id``, replacing any prior value.
 
-        Audit-log carries only the masked session-id tail.  The name and
+        *user_id* is the account behind the session, for :meth:`delete_for_user`.
+        Audit-log carries only the session's reference.  The name and
         email are NEVER logged.
         """
         with self._lock:
@@ -280,11 +280,28 @@ class InMemorySessionEdgarIdentityStore:
             self._entries[key_id] = _IdentityEntry(
                 identity=identity,
                 last_touched=self._clock(),
+                user_id=user_id,
             )
         audit_log(
             "edgar_identity_set",
-            detail=(f"store=in_memory_session session_id_tail={mask_secret(key_id)}"),
+            detail=(f"store=in_memory_session session={session_reference(key_id)}"),
         )
+
+    def delete_for_user(self, user_id: int) -> int:
+        """Remove the identity of every session of one account.  Returns how many.
+
+        For the seams that end all of an account's sessions at once.
+        """
+        with self._lock:
+            keys = [key for key, entry in self._entries.items() if entry.user_id == user_id]
+            for key in keys:
+                del self._entries[key]
+        if keys:
+            audit_log(
+                "edgar_identity_delete",
+                detail=f"store=in_memory_session user_id={user_id} removed={len(keys)}",
+            )
+        return len(keys)
 
     def delete(self, key_id: str) -> bool:
         """Remove the stored identity.  Returns ``True`` iff one was removed."""
@@ -295,6 +312,6 @@ class InMemorySessionEdgarIdentityStore:
         if removed:
             audit_log(
                 "edgar_identity_delete",
-                detail=(f"store=in_memory_session session_id_tail={mask_secret(key_id)}"),
+                detail=(f"store=in_memory_session session={session_reference(key_id)}"),
             )
         return removed

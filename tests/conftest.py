@@ -19,10 +19,13 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg import sql
 
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import DatabaseSettings
 from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey
+from sec_generative_search.core.security import session_key
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     AccountRole,
@@ -32,6 +35,7 @@ from sec_generative_search.database.column_keys import open_key_ring
 from sec_generative_search.database.migrate import run_migrations
 from sec_generative_search.database.postgres import PostgresPool, open_pool
 from sec_generative_search.database.schema import shipped_migrations
+from sec_generative_search.database.sessions import Session
 from sec_generative_search.database.users import EnrolmentLink, UserStore
 
 
@@ -233,6 +237,7 @@ _V1_TABLES = (
     "users",
     "password_credentials",
     "pending_accounts",
+    "sessions",
     "column_data_keys",
 )
 
@@ -257,6 +262,43 @@ def empty_tables(migrated_database: PostgresDatabase) -> PostgresDatabase:
             )
         )
     return migrated_database
+
+
+class MemorySessions:
+    """``SessionStore`` without PostgreSQL, for tests of what a route does with a session.
+
+    The real store is tested in ``tests/database/test_sessions.py``.
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[str, Session] = {}
+
+    def create(self, user_id: int, *, replaces: str | None = None) -> str:
+        self.end(replaces)
+        raw = secrets.token_urlsafe(32)
+        key = session_key(raw)
+        self._rows[key] = Session(key=key, user_id=user_id, username=f"user{user_id}")
+        return raw
+
+    def resolve(self, raw: str | None) -> Session | None:
+        return self._rows.get(session_key(raw or ""))
+
+    def end(self, raw: str | None) -> bool:
+        return self._rows.pop(session_key(raw or ""), None) is not None
+
+    def end_all(self, user_id: int) -> int:
+        keys = [key for key, row in self._rows.items() if row.user_id == user_id]
+        for key in keys:
+            del self._rows[key]
+        return len(keys)
+
+
+def sign_in(client: TestClient, user_id: int = 1) -> Session:
+    """Give *client* the cookie of a new session in its app's :class:`MemorySessions`."""
+    store = client.app.state.session_store  # type: ignore[attr-defined]
+    raw = store.create(user_id)
+    client.cookies.set(SESSION_COOKIE_NAME, raw)
+    return store.resolve(raw)
 
 
 def enrol_account(

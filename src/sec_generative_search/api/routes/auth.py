@@ -12,9 +12,8 @@ Surface:
   signed one-time token against its pending record and create the
   account, or set a recovered account's password again.
 - ``POST /api/auth/password`` — atomic password change.
-- ``DELETE /api/auth/session`` — sign-out alias that revokes the
-  active session in lockstep with the legacy ``POST /api/session/logout``
-  contract.
+- ``DELETE /api/auth/session`` — sign out of this browser.
+- ``DELETE /api/auth/sessions`` — sign out everywhere.
 - ``POST /api/auth/vault`` — re-upload an updated ciphertext blob.
 
 Wire contract:
@@ -35,7 +34,6 @@ Wire contract:
 from __future__ import annotations
 
 import base64
-from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -43,12 +41,13 @@ from fastapi import APIRouter, Depends, Request, Response
 from sec_generative_search.api.dependencies import (
     clear_session_cookie,
     client_ip,
-    extract_session_id,
     get_edgar_identity_store,
     get_login_username_window,
     get_session_store,
     get_user_store,
-    mint_session_id,
+    read_session_cookie,
+    require_session,
+    require_session_store,
     require_user_store,
     set_session_cookie,
 )
@@ -61,11 +60,11 @@ from sec_generative_search.api.schemas import (
     LoginResponse,
     PasswordChangeRequest,
     PasswordChangeResponse,
+    SignOutEverywhereResponse,
     VaultUpdateRequest,
     VaultUpdateResponse,
 )
 from sec_generative_search.config.settings import get_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
     AccountExistsError,
@@ -75,12 +74,13 @@ from sec_generative_search.core.exceptions import (
     EnrolmentTokenError,
 )
 from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import mask_secret
+from sec_generative_search.core.security import mask_secret, session_key
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     decoy_salt,
     verify_enrolment_token,
 )
+from sec_generative_search.database.sessions import Session, SessionStore
 from sec_generative_search.database.users import LoginPayload, UserStore
 
 __all__ = ["router"]
@@ -290,37 +290,19 @@ def _create_session(
     request: Request,
     response: Response,
     user_id: int,
-    session_store: InMemorySessionCredentialStore,
+    sessions: SessionStore,
     edgar_store: InMemorySessionEdgarIdentityStore,
 ) -> None:
     """Step 2: a fresh session for an account whose identity is already proven.
 
-    Rotates any prior session: clears stored credentials (and with them any
-    user binding) AND the EDGAR identity under the old ``session_id``. The
-    two stores are keyed identically and MUST be cleared in lockstep,
-    otherwise a rotated cookie leaves the prior session's ``(name, email)``
-    PII resident until its independent TTL sweep. The delete keys off
-    ``prior``, never the freshly minted id.
+    Whatever session the browser came with ends, and its EDGAR identity goes
+    with it, so nothing carries over to the person signing in now.
     """
-    prior = extract_session_id(request)
+    prior = read_session_cookie(request)
+    raw_id = sessions.create(user_id, replaces=prior)
     if prior is not None:
-        session_store.clear(prior)
-        edgar_store.delete(prior)
-
-    session_id = mint_session_id()
-    set_session_cookie(response, session_id, max_age=get_settings().api.session_ttl_seconds)
-
-    # Bind ``session_id → user_id`` so authenticated follow-up routes
-    # (password change, vault update) can resolve the user without a
-    # second auth round-trip.  The binding rides the session's store
-    # entry: it shares the cookie's TTL and sweep, and every seam that
-    # clears the session (both routers' rotation + logout) drops it.
-    session_store.bind_user(session_id, user_id)
-
-    audit_log(
-        "login_success_wire",
-        detail=(f"user_id={user_id} session_id_tail={mask_secret(session_id)}"),
-    )
+        edgar_store.delete(session_key(prior))
+    set_session_cookie(response, raw_id)
 
 
 @router.post(
@@ -334,7 +316,7 @@ def login(
     response: Response,
     body: LoginRequest,
     store: UserStore | None = Depends(get_user_store),
-    session_store: InMemorySessionCredentialStore = Depends(get_session_store),
+    sessions: SessionStore = Depends(require_session_store),
     edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
     username_window: Any = Depends(get_login_username_window),
 ) -> LoginResponse:
@@ -351,7 +333,7 @@ def login(
     _enforce_per_username_gate(request, username_window, body.username)
 
     payload = _prove_identity_by_password(request, user_store, body)
-    _create_session(request, response, payload.user_id, session_store, edgar_store)
+    _create_session(request, response, payload.user_id, sessions, edgar_store)
 
     return LoginResponse(
         user_id=payload.user_id,
@@ -377,6 +359,7 @@ def complete_enrolment(
     request: Request,
     body: EnrolmentCompleteRequest,
     store: UserStore | None = Depends(get_user_store),
+    edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
 ) -> EnrolmentCompleteResponse:
     """Verify the enrolment token and create the user row.
 
@@ -444,6 +427,8 @@ def complete_enrolment(
     except DatabaseError as exc:
         raise database_error(exc) from exc
 
+    # A recovered account's sessions have just ended; their identities go too.
+    edgar_store.delete_for_user(user_id)
     return EnrolmentCompleteResponse(
         enrolled=True,
         user_id=user_id,
@@ -456,45 +441,6 @@ def complete_enrolment(
 # ---------------------------------------------------------------------------
 
 
-def _resolve_active_user(
-    request: Request,
-    user_store: UserStore,
-    session_store: InMemorySessionCredentialStore,
-) -> tuple[int, str]:
-    """Return ``(user_id, username)`` for the active session.
-
-    The route leans on the same ``session_id`` cookie as the existing
-    session-lifecycle routes; the cookie → user_id binding lives on the
-    session's entry in the in-memory session store (``bind_user`` at
-    login).  An unbound, expired or swept session is a hard 401.
-    """
-    session_id = extract_session_id(request)
-    if session_id is None:
-        raise http_error(
-            status_code=401,
-            error="session_required",
-            message="No active session.",
-        )
-    user_id = session_store.user_for(session_id)
-    if user_id is None:
-        raise http_error(
-            status_code=401,
-            error="session_required",
-            message="No active session.",
-        )
-    record = user_store.get_by_id(user_id)
-    if record is None:
-        # The row was deleted out from under us.  Drop the stale
-        # binding and force re-login.
-        session_store.unbind_user(session_id)
-        raise http_error(
-            status_code=401,
-            error="session_required",
-            message="No active session.",
-        )
-    return user_id, record.username
-
-
 @router.post(
     "/auth/password",
     response_model=PasswordChangeResponse,
@@ -503,15 +449,20 @@ def _resolve_active_user(
 )
 def change_password(
     request: Request,
+    response: Response,
     body: PasswordChangeRequest,
+    session: Session = Depends(require_session),
     store: UserStore | None = Depends(get_user_store),
-    session_store: InMemorySessionCredentialStore = Depends(get_session_store),
+    sessions: SessionStore = Depends(require_session_store),
+    edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
 ) -> PasswordChangeResponse:
-    """Validate ``auth_proof_old``, then atomically rotate salt + hash + vault."""
+    """Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.
+
+    Every session of the account ends with the change (D2); this browser gets a
+    new one, so the person who changed the password stays signed in.
+    """
     user_store = require_user_store(store)
     _require_pepper()
-
-    user_id, username = _resolve_active_user(request, user_store, session_store)
 
     proof_old = _b64url_decode_fixed(body.auth_proof_old, _AUTH_PROOF_BYTES, field="auth_proof_old")
     proof_new = _b64url_decode_fixed(body.auth_proof_new, _AUTH_PROOF_BYTES, field="auth_proof_new")
@@ -526,7 +477,7 @@ def change_password(
     # as the login surface so a password-change brute force is gated
     # identically.
     try:
-        user_store.verify_login(username, proof_old)
+        user_store.verify_login(session.username, proof_old)
     except AuthError as exc:
         raise http_error(
             status_code=401,
@@ -536,7 +487,7 @@ def change_password(
 
     try:
         rotated = user_store.update_password(
-            user_id,
+            session.user_id,
             salt_m=salt_m,
             auth_proof=proof_new,
             ciphertext_vault=ciphertext,
@@ -547,6 +498,9 @@ def change_password(
     except DatabaseError as exc:
         raise database_error(exc) from exc
 
+    if rotated:
+        edgar_store.delete_for_user(session.user_id)
+        _create_session(request, response, session.user_id, sessions, edgar_store)
     return PasswordChangeResponse(rotated=rotated)
 
 
@@ -560,36 +514,44 @@ def change_password(
     tags=["auth"],
     summary="Revoke the active session (sign-out)",
 )
-async def sign_out(
+def sign_out(
     request: Request,
     response: Response,
-    session_store: InMemorySessionCredentialStore = Depends(get_session_store),
+    sessions: SessionStore | None = Depends(get_session_store),
     edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
 ) -> dict[str, bool]:
-    """Sign-out: revoke the session in lockstep with the cookie.
+    """End this browser's session and expire its cookie.
 
-    Aliases ``POST /api/session/logout`` behaviour but lives under the
-    user-tier ``auth/`` prefix so the SPA can call a single endpoint.
-    Idempotent — a request with no cookie still emits an expired cookie
-    and returns ``{cleared: false}``.
-
-    Credentials and EDGAR identity are dropped in lockstep, as on the
-    legacy seam.  The response body deliberately stays ``{cleared:
-    bool}``: ``session.py``'s logout carries a second
-    ``cleared_edgar_identity`` field, but widening this one would be a
-    schema change on a route the SPA already consumes, and the flag
-    would carry no information the caller can act on.
+    Idempotent: without a session it still expires the cookie and answers
+    ``{cleared: false}``.  In an outage it answers ``503`` and leaves the
+    cookie, because the session is still open.
     """
-    session_id = extract_session_id(request)
+    raw_id = read_session_cookie(request)
     cleared = False
-    if session_id is not None:
-        # ``cleared`` reports the user binding; read it before ``clear``
-        # drops the whole entry.
-        cleared = session_store.unbind_user(session_id)
-        session_store.clear(session_id)
-        edgar_store.delete(session_id)
+    if raw_id is not None and sessions is not None:
+        cleared = sessions.end(raw_id)
+        edgar_store.delete(session_key(raw_id))
     clear_session_cookie(response)
     return {"cleared": cleared}
+
+
+@router.delete(
+    "/auth/sessions",
+    response_model=SignOutEverywhereResponse,
+    tags=["auth"],
+    summary="Sign out everywhere",
+)
+def sign_out_everywhere(
+    response: Response,
+    session: Session = Depends(require_session),
+    sessions: SessionStore = Depends(require_session_store),
+    edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
+) -> SignOutEverywhereResponse:
+    """End every session of the signed-in account, this one included."""
+    ended = sessions.end_all(session.user_id)
+    edgar_store.delete_for_user(session.user_id)
+    clear_session_cookie(response)
+    return SignOutEverywhereResponse(ended=ended)
 
 
 # ---------------------------------------------------------------------------
@@ -606,8 +568,8 @@ async def sign_out(
 def update_vault(
     request: Request,
     body: VaultUpdateRequest,
+    session: Session = Depends(require_session),
     store: UserStore | None = Depends(get_user_store),
-    session_store: InMemorySessionCredentialStore = Depends(get_session_store),
 ) -> VaultUpdateResponse:
     """Replace the ciphertext + IV under the active session's user_id.
 
@@ -618,7 +580,6 @@ def update_vault(
     breaks confidentiality and integrity).
     """
     user_store = require_user_store(store)
-    user_id, _ = _resolve_active_user(request, user_store, session_store)
 
     iv = _b64url_decode_fixed(body.vault_iv, _VAULT_IV_BYTES, field="vault_iv")
     ciphertext = _b64url_decode_variable(
@@ -627,7 +588,7 @@ def update_vault(
 
     try:
         updated = user_store.update_vault(
-            user_id,
+            session.user_id,
             ciphertext_vault=ciphertext,
             vault_iv=iv,
         )
@@ -635,11 +596,3 @@ def update_vault(
         raise database_error(exc) from exc
 
     return VaultUpdateResponse(updated=updated)
-
-
-# ``datetime`` import is intentionally retained at module top for future
-# audit-log helpers; silence ruff's "unused" lint locally if it ever
-# fires.  (Used implicitly via core.logging.audit_log timestamp
-# discipline; no runtime import-loop.)
-_ = datetime
-_ = UTC  # type: ignore[assignment, misc]

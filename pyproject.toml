@@ -206,6 +206,7 @@ module = [
     "sec_generative_search.database.migrate",
     "sec_generative_search.database.postgres",
     "sec_generative_search.database.schema",
+    "sec_generative_search.database.sessions",
     "sec_generative_search.database.users",
 ]
 disallow_untyped_defs = true

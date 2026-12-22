@@ -721,10 +721,9 @@ class ApiSettings(BaseSettings):
     # Per-session EDGAR credentials requirement.
     edgar_session_required: bool = cat.API_EDGAR_SESSION_REQUIRED.default
 
-    # Sliding TTL for the server-minted ``session_id`` cookie.  Mirrors
-    # the in-memory credential-store default; lowering this reduces the
-    # window in which a stolen cookie can resolve user-supplied keys.
-    session_ttl_seconds: int = cat.API_SESSION_TTL_SECONDS.default  # one hour
+    # How long a sign-in lasts without use, and at most (D130). 0 is no limit.
+    session_idle_seconds: int = cat.API_SESSION_IDLE_SECONDS.default
+    session_absolute_seconds: int = cat.API_SESSION_ABSOLUTE_SECONDS.default
 
     # Demo mode — FIFO eviction, nightly reset banner, "clear all" disabled.
     demo_mode: bool = cat.API_DEMO_MODE.default

@@ -34,8 +34,9 @@ interface AppShellProps {
 export function AppShell({ children }: AppShellProps): JSX.Element {
   const pathname = usePathname();
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutFailed, setSignOutFailed] = useState(false);
 
-  const handleSignOut = useCallback(async () => {
+  const handleSignOut = useCallback(async (everywhere: boolean) => {
     if (signingOut) {
       return;
     }
@@ -45,10 +46,13 @@ export function AppShell({ children }: AppShellProps): JSX.Element {
     // DELETE /api/auth/session. `signOutUser` wipes local state before
     // it awaits the network, so a slow / failed call cannot leave the
     // cleartext keys reachable from a stale render.
-    try {
-      await signOutUser();
-    } catch {
-      // Best-effort — the in-memory state is already wiped.
+    if (!(await signOutUser(everywhere))) {
+      // The session has no time limit by default, so it is still open. Say
+      // so and let the person try again, instead of showing a sign-in form
+      // that looks like a sign-out.
+      setSignOutFailed(true);
+      setSigningOut(false);
+      return;
     }
     // Tear down the operator (admin) session in lockstep. Best-effort:
     // the HttpOnly cookies expire on their own if this fails.
@@ -111,17 +115,38 @@ export function AppShell({ children }: AppShellProps): JSX.Element {
               })}
             </ul>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              void handleSignOut();
-            }}
-            disabled={signingOut}
-            className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-          >
-            {signingOut ? "Signing out…" : "Sign out"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void handleSignOut(true);
+              }}
+              disabled={signingOut}
+              className="rounded px-3 py-1 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            >
+              Sign out everywhere
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void handleSignOut(false);
+              }}
+              disabled={signingOut}
+              className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            >
+              {signingOut ? "Signing out…" : "Sign out"}
+            </button>
+          </div>
         </nav>
+        {signOutFailed ? (
+          <p
+            role="alert"
+            className="border-t border-red-200 bg-red-50 px-6 py-2 text-sm text-red-700"
+          >
+            The server did not confirm the sign-out, so you may still be signed
+            in on this browser. Try again.
+          </p>
+        ) : null}
       </header>
       <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
     </div>

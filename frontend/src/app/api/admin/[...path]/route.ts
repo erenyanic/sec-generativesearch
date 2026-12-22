@@ -17,9 +17,7 @@ export const runtime = "nodejs";
 // routes must be added here explicitly — accidental over-exposure of a
 // destructive surface is the failure mode this list defends against.
 //
-// Session-tier routes (`session`, `session/edgar`, `session/logout`) are
-// reached through the same proxy because session minting and EDGAR
-// registration still need the server-held `X-API-Key`.
+// `session/edgar` registers the signed-in session's EDGAR identity.
 //
 // The allow-list includes `auth/` (user-tier login, enrolment, password
 // change, vault re-upload, sign-out) and `admin/users/` (admin mints /
@@ -33,8 +31,7 @@ const ALLOWED_PATH_PREFIXES = [
   "status/",
   "status",
   "resources/",
-  "session/",
-  "session",
+  "session/edgar",
   "providers/",
   "providers",
   "rag/",
@@ -170,15 +167,15 @@ async function handle(
   forwardedHeaders.set("X-API-Key", keys.apiKey);
   forwardedHeaders.set("X-Admin-Key", keys.adminKey);
 
-  // Forward the BACKEND `session_id` cookie only — every other cookie in
-  // the browser jar (including our own `admin_session`) is irrelevant to
-  // the backend and would muddy the request.
-  const backendSessionCookie = request.cookies.get("session_id");
-  if (backendSessionCookie !== undefined) {
-    forwardedHeaders.set(
-      "Cookie",
-      `session_id=${backendSessionCookie.value}`,
-    );
+  // Every cookie but the proxy's own. The backend names its session cookie and
+  // nothing here repeats that name: a copy that drifted once meant no request
+  // from the UI carried a session (G-1.2).
+  const backendCookies = request.cookies
+    .getAll()
+    .filter((cookie) => cookie.name !== ADMIN_SESSION_COOKIE)
+    .map((cookie) => `${cookie.name}=${cookie.value}`);
+  if (backendCookies.length > 0) {
+    forwardedHeaders.set("Cookie", backendCookies.join("; "));
   }
 
   // Read body for non-GET methods. `request.body` is a `ReadableStream`;
@@ -210,7 +207,7 @@ async function handle(
     const lower = key.toLowerCase();
     if (lower === "set-cookie") {
       // Set-Cookie is handled below via getSetCookie() so multi-cookie
-      // responses (e.g. session_id mint) reach the browser intact.
+      // responses (e.g. a sign-in) reach the browser intact.
       return;
     }
     if (!STRIPPED_RESPONSE_HEADERS.has(lower)) {

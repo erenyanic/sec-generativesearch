@@ -495,7 +495,13 @@ API_ADMIN_KEY: Final = _terminal("API_ADMIN_KEY", "api", Kind.OPTIONAL_STR, None
 API_AUTH_PEPPER: Final = _terminal("API_AUTH_PEPPER", "api", Kind.OPTIONAL_STR, None, secret=True)
 API_AUTH_PEPPER_FILE: Final = _terminal("API_AUTH_PEPPER_FILE", "api", Kind.OPTIONAL_STR, None)
 API_EDGAR_SESSION_REQUIRED: Final = _terminal("API_EDGAR_SESSION_REQUIRED", "api", Kind.BOOL, False)
-API_SESSION_TTL_SECONDS: Final = _terminal("API_SESSION_TTL_SECONDS", "api", Kind.INT, 60 * 60)
+# 0 is no limit, the default (D130). Admins change them in the browser from step 3.
+API_SESSION_IDLE_SECONDS: Final = _terminal(
+    "API_SESSION_IDLE_SECONDS", "api", Kind.INT, 0, bounds=Bounds(minimum=0)
+)
+API_SESSION_ABSOLUTE_SECONDS: Final = _terminal(
+    "API_SESSION_ABSOLUTE_SECONDS", "api", Kind.INT, 0, bounds=Bounds(minimum=0)
+)
 API_DEMO_MODE: Final = _terminal("API_DEMO_MODE", "api", Kind.BOOL, False)
 API_DEMO_EVICTION_BUFFER: Final = _terminal("API_DEMO_EVICTION_BUFFER", "api", Kind.INT, 500)
 # ``secrets.token_urlsafe(24)`` is 32 characters (192 bits).

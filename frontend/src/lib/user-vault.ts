@@ -32,10 +32,12 @@
 // map die; the user must log in again to decrypt the vault.
 
 import {
+  ApiError,
   changePasswordRequest,
   enrolUserRequest,
   loginParamsRequest,
   loginRequest,
+  signOutEverywhereRequest,
   signOutRequest,
   updateVaultRequest,
 } from "@/lib/api";
@@ -616,22 +618,22 @@ export async function changePassword(
 // ---------------------------------------------------------------------------
 
 /**
- * Drop the in-memory KEK + cleartext map and revoke the server session.
- * Best-effort on the network call — the cookie expires regardless, and
- * the in-memory state is wiped before the request fires so a slow / 502
- * response cannot leave secrets reachable from a stale render.
+ * Drop the in-memory KEK + cleartext map and end the server session, or every
+ * session of the account with `everywhere`. The in-memory state is wiped before
+ * the request fires, so a slow or failed response cannot leave secrets
+ * reachable from a stale render.
+ *
+ * Resolves to whether the server confirmed it. A session has no time limit by
+ * default (D130), so after a failure it is still open: the caller must say so.
  */
-export async function signOutUser(): Promise<void> {
-  // Wipe first so a failure on the wire cannot leave a half-signed-out
-  // state where the cookie is gone but the cleartext map is still live.
-  liveKek = null;
-  liveMap = null;
-  liveSession = null;
-  notify();
+export async function signOutUser(everywhere = false): Promise<boolean> {
+  resetLocalState();
   try {
-    await signOutRequest();
-  } catch {
-    // Best-effort — cookie expires server-side anyway.
+    await (everywhere ? signOutEverywhereRequest() : signOutRequest());
+    return true;
+  } catch (exc) {
+    // The session had already ended: what the person asked for.
+    return exc instanceof ApiError && exc.code === "session_required";
   }
 }
 

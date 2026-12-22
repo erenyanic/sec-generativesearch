@@ -90,20 +90,12 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     # tells the orchestrator the API is alive.  The body cap still
     # applies and rejects spurious large declared payloads.
     ("/api/health", None, RoutePolicy(rate_category=None, max_body_bytes=1 * _KIB)),
-    # Session lifecycle.  ``/api/session/edgar`` carries a name+email
-    # body (rejected at the schema layer for control characters); the
-    # mint and logout routes carry no body at all.  Both share the
-    # ``session`` rate bucket so a probe cannot rotate cookies in a
-    # tight loop.
+    # The session's EDGAR identity: a name and an address (rejected at the
+    # schema layer for control characters).
     (
         "/api/session/edgar",
         None,
         RoutePolicy(rate_category="session", max_body_bytes=4 * _KIB),
-    ),
-    (
-        "/api/session",
-        None,
-        RoutePolicy(rate_category="session", max_body_bytes=1 * _KIB),
     ),
     # User-tier authentication. ``login`` + ``login-params`` are the
     # brute-force surface — kept under a tight per-IP bucket (default
@@ -129,6 +121,11 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     ),
     (
         "/api/auth/session",
+        "DELETE",
+        RoutePolicy(rate_category="session", max_body_bytes=1 * _KIB),
+    ),
+    (
+        "/api/auth/sessions",
         "DELETE",
         RoutePolicy(rate_category="session", max_body_bytes=1 * _KIB),
     ),

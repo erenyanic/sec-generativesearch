@@ -14,12 +14,10 @@ from fastapi import FastAPI, Request
 
 from sec_generative_search.api.dependencies import (
     ADMIN_USER_ID,
-    SESSION_COOKIE_NAME,
     is_admin_request,
     parse_provider_key_headers,
     request_scoped_resolver,
 )
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 
 
 def _request(*, headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None):
@@ -115,13 +113,11 @@ class TestRequestScopedResolverChain:
         self,
         request: Request,
         *,
-        session_store=None,
         encrypted_store=None,
         admin_key: str | None = None,
     ) -> None:
         """Wire a tiny stand-in app onto the request for the resolver."""
         app = FastAPI()
-        app.state.session_store = session_store
         app.state.encrypted_credential_store = encrypted_store
         # The resolver reads ``request.app.state``; Starlette's Request
         # discovers ``app`` via ``scope['app']``.
@@ -143,44 +139,13 @@ class TestRequestScopedResolverChain:
         # Unknown provider with no env var → None.
         assert resolver("nonexistent-provider") is None
 
-    def test_session_store_shadows_admin_env(self, monkeypatch) -> None:
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-admin-env")  # pragma: allowlist secret
-        store = InMemorySessionCredentialStore(ttl_seconds=300)
-        sid = "A" * 43  # valid shape per ``extract_session_id``
-        store.set(sid, "openai", "sk-session-key-from-store")  # pragma: allowlist secret
-
-        request = _request(cookies={SESSION_COOKIE_NAME: sid})
-        self._attach_state(request, session_store=store)
-
-        resolver = request_scoped_resolver(request)
-        # Session tier wins over admin-env tier.
-        assert resolver("openai") == "sk-session-key-from-store"  # pragma: allowlist secret
-
-    def test_forged_cookie_falls_through(self, monkeypatch) -> None:
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-admin")  # pragma: allowlist secret
-        store = InMemorySessionCredentialStore(ttl_seconds=300)
-        # A forged but syntactically invalid cookie — must NOT key the store.
-        request = _request(cookies={SESSION_COOKIE_NAME: "tooshort"})
-        self._attach_state(request, session_store=store)
-
-        resolver = request_scoped_resolver(request)
-        # Falls through to admin env.
-        assert resolver("openai") == "sk-admin"  # pragma: allowlist secret
-
     def test_header_tier_shadows_session_and_admin(self, monkeypatch) -> None:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-admin-env")  # pragma: allowlist secret
-        store = InMemorySessionCredentialStore(ttl_seconds=300)
-        sid = "B" * 43
-        store.set(sid, "openai", "sk-session")  # pragma: allowlist secret
-
-        request = _request(
-            headers={"X-Provider-Key-openai": "sk-from-header"},
-            cookies={SESSION_COOKIE_NAME: sid},
-        )
-        self._attach_state(request, session_store=store)
+        request = _request(headers={"X-Provider-Key-openai": "sk-from-header"})
+        self._attach_state(request)
 
         resolver = request_scoped_resolver(request)
-        # Header tier wins over session and admin-env.
+        # Header tier wins over admin-env.
         assert resolver("openai") == "sk-from-header"  # pragma: allowlist secret
 
     def test_header_tier_only_used_for_named_provider(self, monkeypatch) -> None:

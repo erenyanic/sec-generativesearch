@@ -30,8 +30,8 @@ class TestResolvePolicyHappyPaths:
         ("path", "method", "expected_category"),
         [
             ("/api/health", "GET", None),
-            ("/api/session", "POST", "session"),
-            ("/api/session/logout", "POST", "session"),
+            ("/api/auth/session", "DELETE", "session"),
+            ("/api/auth/sessions", "DELETE", "session"),
             ("/api/session/edgar", "POST", "session"),
             ("/api/session/edgar", "DELETE", "session"),
             ("/api/providers/validate", "POST", "validate"),

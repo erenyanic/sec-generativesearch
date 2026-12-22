@@ -296,6 +296,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | Citation integrity                                                            | Every citation must resolve to a retrieved chunk; unknown indices are dropped, never invented.       |
 | Per-request CSP nonce + Trusted Types; `localStorage`/`sessionStorage` banned | XSS-to-key-exfiltration in the browser tier.                                                         |
 | Per-session EDGAR identity                                                    | Prevents shared-identity rate-limit collapse in multi-tenant deployments.                            |
+| Server-side sessions, stored as hashes; cross-site origin check                | A copy of the session table signs nobody in; another site cannot act with a signed-in browser.       |
 | Content-free correlation IDs and metric labels                                | Ticker, query, and `session_id` never reach a log aggregator or metrics axis.                        |
 
 **Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. Column encryption protects the stored provider keys in a stolen database or backup, not on a compromised host, where the master-key file sits and the key is in memory; the other tables rely on the server's disk encryption, an install requirement. A malicious browser extension can read the in-memory vault. HTTPS and host security are prerequisites, not features.
@@ -356,7 +357,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3174 tests, of which 1433 are security-regression locks (`@pytest.mark.security`), and 397 more that need PostgreSQL, 284 of them security locks. **Frontend:** 329 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3144 tests, of which 1427 are security-regression locks (`@pytest.mark.security`), and 411 more that need PostgreSQL, 298 of them security locks. **Frontend:** 332 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

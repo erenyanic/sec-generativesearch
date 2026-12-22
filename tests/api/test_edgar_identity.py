@@ -32,7 +32,6 @@ from sec_generative_search.api.access_log import (
 from sec_generative_search.api.dependencies import (
     EDGAR_EMAIL_HEADER,
     EDGAR_NAME_HEADER,
-    SESSION_COOKIE_NAME,
     extract_edgar_headers,
     get_edgar_identity,
 )
@@ -41,6 +40,7 @@ from sec_generative_search.core.edgar_identity import (
     InMemorySessionEdgarIdentityStore,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
+from tests.conftest import sign_in
 
 # A module-level Depends() handle so test routes can use it as a default
 # argument without tripping ruff's B008 (function call in default).
@@ -129,7 +129,7 @@ class TestRegisterEdgarIdentityRoute:
         assert response.json()["error"] == "session_required"
 
     def test_registers_with_active_session(self, api_client: TestClient, api_app: FastAPI) -> None:
-        api_client.post("/api/session")
+        session = sign_in(api_client)
         response = api_client.post(
             "/api/session/edgar",
             json={"name": "Eren Yanic", "email": "user@example.com"},
@@ -139,8 +139,7 @@ class TestRegisterEdgarIdentityRoute:
         assert body == {"registered": True}
 
         # Identity is actually persisted under the session_id.
-        sid = api_client.cookies.get(SESSION_COOKIE_NAME)
-        assert sid is not None
+        sid = session.key
         stored = api_app.state.edgar_identity_store.get(sid)
         assert stored == EdgarIdentity(
             name="Eren Yanic",
@@ -148,7 +147,7 @@ class TestRegisterEdgarIdentityRoute:
         )
 
     def test_response_does_not_echo_identity(self, api_client: TestClient) -> None:
-        api_client.post("/api/session")
+        sign_in(api_client)
         sentinel_name = "REFLECTION_NAME_SENTINEL"
         sentinel_email = "reflection@example.com"
         response = api_client.post(
@@ -160,7 +159,7 @@ class TestRegisterEdgarIdentityRoute:
         assert sentinel_email not in body
 
     def test_invalid_email_rejected(self, api_client: TestClient) -> None:
-        api_client.post("/api/session")
+        sign_in(api_client)
         response = api_client.post(
             "/api/session/edgar",
             json={"name": "Eren", "email": "not-an-email"},
@@ -172,7 +171,7 @@ class TestRegisterEdgarIdentityRoute:
         assert "not-an-email" not in response.text
 
     def test_newline_in_name_rejected(self, api_client: TestClient) -> None:
-        api_client.post("/api/session")
+        sign_in(api_client)
         response = api_client.post(
             "/api/session/edgar",
             json={"name": "Eren\nInjected: header", "email": "u@example.com"},
@@ -180,7 +179,7 @@ class TestRegisterEdgarIdentityRoute:
         assert response.status_code in {400, 422}
 
     def test_register_replaces_prior_value(self, api_client: TestClient, api_app: FastAPI) -> None:
-        api_client.post("/api/session")
+        session = sign_in(api_client)
         api_client.post(
             "/api/session/edgar",
             json={"name": "First", "email": "first@example.com"},
@@ -189,8 +188,7 @@ class TestRegisterEdgarIdentityRoute:
             "/api/session/edgar",
             json={"name": "Second", "email": "second@example.com"},
         )
-        sid = api_client.cookies.get(SESSION_COOKIE_NAME)
-        assert sid is not None
+        sid = session.key
         stored = api_app.state.edgar_identity_store.get(sid)
         assert stored is not None
         assert stored.name == "Second"
@@ -204,13 +202,12 @@ class TestClearEdgarIdentityRoute:
         assert response.json() == {"cleared": False}
 
     def test_clear_removes_stored_identity(self, api_client: TestClient, api_app: FastAPI) -> None:
-        api_client.post("/api/session")
+        session = sign_in(api_client)
         api_client.post(
             "/api/session/edgar",
             json={"name": "Eren", "email": "u@example.com"},
         )
-        sid = api_client.cookies.get(SESSION_COOKIE_NAME)
-        assert sid is not None
+        sid = session.key
         assert api_app.state.edgar_identity_store.get(sid) is not None
 
         response = api_client.delete("/api/session/edgar")
@@ -227,38 +224,17 @@ class TestClearEdgarIdentityRoute:
 @pytest.mark.security
 class TestSessionLifecycleClearsEdgarIdentity:
     def test_logout_clears_edgar_identity(self, api_client: TestClient, api_app: FastAPI) -> None:
-        api_client.post("/api/session")
+        session = sign_in(api_client)
         api_client.post(
             "/api/session/edgar",
             json={"name": "Eren", "email": "u@example.com"},
         )
-        sid = api_client.cookies.get(SESSION_COOKIE_NAME)
-        assert sid is not None
+        sid = session.key
         assert api_app.state.edgar_identity_store.get(sid) is not None
 
-        response = api_client.post("/api/session/logout")
+        response = api_client.delete("/api/auth/session")
         assert response.status_code == 200
-        body = response.json()
-        assert body["cleared_edgar_identity"] is True
         assert api_app.state.edgar_identity_store.get(sid) is None
-
-    def test_rotation_clears_prior_edgar_identity(
-        self, api_client: TestClient, api_app: FastAPI
-    ) -> None:
-        api_client.post("/api/session")
-        prior_sid = api_client.cookies.get(SESSION_COOKIE_NAME)
-        assert prior_sid is not None
-        api_client.post(
-            "/api/session/edgar",
-            json={"name": "Eren", "email": "u@example.com"},
-        )
-
-        api_client.post("/api/session")
-        new_sid = api_client.cookies.get(SESSION_COOKIE_NAME)
-        assert new_sid != prior_sid
-        # Prior identity gone; new session starts clean.
-        assert api_app.state.edgar_identity_store.get(prior_sid) is None
-        assert api_app.state.edgar_identity_store.get(new_sid) is None
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +260,7 @@ def _resolve(client: TestClient, app: FastAPI) -> EdgarIdentity:
 class TestEdgarIdentityResolverChain:
     def test_header_tier_wins(self, api_client: TestClient, api_app: FastAPI) -> None:
         # Even with a session-stored identity, the header takes priority.
-        api_client.post("/api/session")
+        sign_in(api_client)
         api_client.post(
             "/api/session/edgar",
             json={"name": "Session", "email": "session@example.com"},
@@ -304,7 +280,7 @@ class TestEdgarIdentityResolverChain:
             assert identity.json()["name"] == "Header"
 
     def test_session_tier_when_no_header(self, api_client: TestClient, api_app: FastAPI) -> None:
-        api_client.post("/api/session")
+        sign_in(api_client)
         api_client.post(
             "/api/session/edgar",
             json={"name": "Session", "email": "session@example.com"},
@@ -386,12 +362,12 @@ class TestEdgarIdentityNeverLogged:
         package_logger.propagate = True
         try:
             with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
-                api_client.post("/api/session")
+                sign_in(api_client)
                 api_client.post(
                     "/api/session/edgar",
                     json={"name": sentinel_name, "email": sentinel_email},
                 )
-                api_client.post("/api/session/logout")
+                api_client.delete("/api/auth/session")
         finally:
             package_logger.propagate = prior_propagate
 

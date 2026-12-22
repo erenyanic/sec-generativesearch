@@ -25,8 +25,7 @@ Auth ordering on the upgrade (when ``API_KEY`` is set):
     silence rounds to a 4001 close.
 
 After the API-key gate, **session ownership is enforced** against the
-server-minted ``session_id`` cookie via the same shape check used by
-HTTP routes (:func:`is_valid_session_id_shape`).  A foreign-session task
+account behind the session cookie, like the HTTP routes.  Another account's task
 surfaces with the same 4404 ``not_found`` envelope as a genuinely
 missing one, so the route never confirms a task's existence to a
 non-owner — the same information-leak discipline the ingest HTTP routes
@@ -92,15 +91,15 @@ import re
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from sec_generative_search.api.dependencies import (
-    SESSION_COOKIE_NAME,
     client_ip,
-    is_valid_session_id_shape,
+    read_session_cookie,
 )
 from sec_generative_search.api.tasks import TaskInfo, TaskManager, TaskState, new_message_queue
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret, secure_compare
+from sec_generative_search.database.sessions import SessionStore
 
 __all__ = ["router"]
 
@@ -179,11 +178,9 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
         # ``_authenticate_websocket`` has already sent the close frame.
         return
 
-    session_id = _extract_ws_session_id(websocket)
-    manager: TaskManager = websocket.app.state.task_manager
     try:
-        # In a thread: a finished task is read from PostgreSQL.
-        info = await asyncio.to_thread(manager.get_task, task_id)
+        # In a thread: the session and a finished task are read from PostgreSQL.
+        info = await asyncio.to_thread(_find_task, websocket, task_id)
     except DatabaseUnavailableError:
         await _send_safe(
             websocket,
@@ -196,7 +193,7 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
         await websocket.close(code=_CLOSE_DATABASE_UNAVAILABLE, reason="Database unavailable")
         return
 
-    if info is None or info.session_id != session_id:
+    if info is None:
         # Same shape as ``GET /api/ingest/tasks/{id}`` for a foreign or
         # missing task — never confirm a task's existence to a non-owner.
         await _send_safe(
@@ -271,22 +268,27 @@ def _is_origin_allowed(origin: str | None, allowed: list[str]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Session-id extraction
+# Who is connecting
 # ---------------------------------------------------------------------------
 
 
-def _extract_ws_session_id(websocket: WebSocket) -> str | None:
-    """Return the validated ``session_id`` cookie value, or ``None``.
+def _find_task(websocket: WebSocket, task_id: str) -> TaskInfo | None:
+    """The task, if the signed-in account started it.  Queries PostgreSQL.
 
-    Mirrors :func:`api.dependencies.extract_session_id` but reads from
-    :attr:`WebSocket.cookies` instead of the HTTP ``Request``.  The
-    shape check is the single seam — both call sites share it so the
-    accepted alphabet / length stay in lockstep.
+    The rule is :func:`api.dependencies.get_task_owner`'s: a cookie whose
+    session has ended finds nothing.
     """
-    raw = websocket.cookies.get(SESSION_COOKIE_NAME)
-    if not is_valid_session_id_shape(raw):
-        return None
-    return raw
+    raw_id = read_session_cookie(websocket)
+    owner_id: int | None = None
+    if raw_id is not None:
+        store: SessionStore | None = getattr(websocket.app.state, "session_store", None)
+        session = None if store is None else store.resolve(raw_id)
+        if session is None:
+            return None
+        owner_id = session.user_id
+    manager: TaskManager = websocket.app.state.task_manager
+    info = manager.get_task(task_id)
+    return info if info is not None and info.owner_id == owner_id else None
 
 
 # ---------------------------------------------------------------------------

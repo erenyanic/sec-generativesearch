@@ -32,6 +32,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 
 from sec_generative_search.api.dependencies import (
     admin_route_dependencies,
+    get_edgar_identity_store,
     get_user_store,
     require_user_store,
 )
@@ -44,6 +45,7 @@ from sec_generative_search.api.schemas import (
     AdminUserRoleResponse,
     AdminUserUnlockResponse,
 )
+from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
     AccountExistsError,
     ConfigurationError,
@@ -155,6 +157,7 @@ def change_role(
 def delete_user(
     user_id: int = Path(..., ge=1),
     store: UserStore | None = Depends(get_user_store),
+    edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
 ) -> AdminUserDeleteResponse:
     """Hard-delete the user row.
 
@@ -176,6 +179,8 @@ def delete_user(
             error="user_not_found",
             message=f"User {user_id} does not exist.",
         )
+    # The database removed the sessions with the account; their identities go too.
+    edgar_store.delete_for_user(user_id)
     return AdminUserDeleteResponse(deleted=True, user_id=user_id)
 
 

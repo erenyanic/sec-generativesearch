@@ -54,16 +54,13 @@ from datetime import date
 from typing import Any
 
 import pytest
-from fastapi import Request
 from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.api.dependencies import (
     SESSION_COOKIE_NAME,
-    request_scoped_resolver,
 )
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import (
     EdgarIdentity,
     InMemorySessionEdgarIdentityStore,
@@ -82,6 +79,7 @@ from sec_generative_search.providers.registry import (
 )
 from sec_generative_search.rag.orchestrator import StreamEvent
 from sec_generative_search.rag.query_understanding import QueryPlan
+from tests.conftest import MemorySessions, sign_in
 
 # ---------------------------------------------------------------------------
 # Test-only credential / identity payloads
@@ -258,8 +256,8 @@ class TestValidateRoutePerIpRateLimit:
             API_RATE_LIMIT_VALIDATE="5",
             API_RATE_LIMIT_VALIDATE_PER_SESSION="3",
         )
-        # Mint a session so the per-session bucket has a key.
-        client.post("/api/session")
+        # Sign in so the per-session bucket has a key.
+        sign_in(client)
 
         success_count = 0
         for _ in range(10):
@@ -284,7 +282,7 @@ class TestValidateRoutePerIpRateLimit:
 class TestCrossRouteAuditNoLeak:
     """Audit-log lines never carry credential-shaped header values.
 
-    Hits one read-tier route (``/api/session``) and one destructive
+    Hits one read-tier route (``/api/auth/session``) and one destructive
     admin-tier route (``DELETE /api/filings/{accession}``) so the
     invariant is verified across at least two surfaces. The route-level
     audit lines (``session_minted``, ``api_key_denied``, ``admin_denied``)
@@ -307,11 +305,12 @@ class TestCrossRouteAuditNoLeak:
         package_logger.propagate = True
         try:
             with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
-                # Mint a session (authenticated). Carries every secret
+                # Sign out (a session route). Carries every secret
                 # header shape so a leaky audit-log line would surface
                 # at least one of them.
-                client.post(
-                    "/api/session",
+                sign_in(client)
+                client.delete(
+                    "/api/auth/session",
                     headers={
                         "X-API-Key": _API_KEY,
                         "X-Admin-Key": _ADMIN_KEY,
@@ -395,7 +394,7 @@ def rag_stream_app(monkeypatch: pytest.MonkeyPatch):
 
     app = create_app()
     app.state.retrieval_service = object()
-    app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=300)
+    app.state.session_store = MemorySessions()
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
     app.state.encrypted_credential_store = None
     return app
@@ -423,11 +422,8 @@ class TestSseNoLeakOfEdgarIdentity:
 
         # Mint a session and register an EDGAR identity on it so the
         # identity store is non-empty for the lifetime of the request.
-        client.post("/api/session")
-        sid = client.cookies.get(SESSION_COOKIE_NAME)
-        assert sid is not None
         rag_stream_app.state.edgar_identity_store.set(
-            sid,
+            sign_in(client).key,
             EdgarIdentity(name=_EDGAR_NAME, email=_EDGAR_EMAIL),
         )
 
@@ -477,118 +473,45 @@ class TestSseNoLeakOfEdgarIdentity:
 
 @pytest.mark.security
 class TestSessionIdHeaderPathRejection:
-    """A ``session_id`` planted via header / query string / Authorization
-    does not authenticate against the per-session credential store.
+    """A live session ID sent any way but the cookie signs nobody in.
 
-    The store is the only thing that gives a ``session_id`` value
-    meaning at the resolver-chain layer — a cookie that is not also
-    backed by a store entry resolves to no credentials. This test
-    inverts the check: we install a credential under a known
-    ``session_id``, then send that same id through every non-cookie
-    surface and prove the resolver does not pick it up.
+    An ID in a URL or a header would end up in logs and in referrers.  Each test
+    plants a real session and shows that the ID works as a cookie and only so.
     """
 
-    def test_x_session_id_header_is_not_honoured(
-        self,
-        api_client,
-        api_app,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        # Plant a credential under a valid-shape session_id directly in
-        # the store (bypass the mint route entirely so no cookie is set).
-        planted_sid = "Q" * 43
-        api_app.state.session_store.set(
-            planted_sid,
-            "openai",
-            "sk-planted-credential-MUST-NOT-RESOLVE",  # pragma: allowlist secret
-        )
-        # Admin-env fallback so the resolver always returns *something*
-        # when the chain falls through. Distinct from the planted value
-        # so we can tell which tier won.
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-admin-env-correct-value")
-        reload_settings()
+    @staticmethod
+    def _plant(api_app) -> str:
+        raw = api_app.state.session_store.create(1)
+        with_cookie = TestClient(api_app, base_url="https://testserver")
+        with_cookie.cookies.set(SESSION_COOKIE_NAME, raw)
+        assert with_cookie.delete("/api/session/edgar").status_code == 200
+        body = {"name": "Ada", "email": "ada@example.com"}
+        assert with_cookie.post("/api/session/edgar", json=body).status_code == 201
+        return raw
 
-        # Attempt to bind the session via a non-cookie surface. The
-        # resolver chain reads ``extract_session_id`` which only consults
-        # cookies, so each of these must fall through to admin-env.
-        for header_name in ("X-Session-Id", "X-Session", "Session-Id"):
-            scope = {
-                "type": "http",
-                "method": "GET",
-                "path": "/",
-                "raw_path": b"/",
-                "query_string": f"session_id={planted_sid}".encode(),
-                "headers": [
-                    (header_name.lower().encode(), planted_sid.encode()),
-                ],
-            }
-            request = Request(scope)
-            request.scope["app"] = api_app
-            resolver = request_scoped_resolver(request)
-            resolved = resolver("openai")
-            # The planted credential MUST NOT resolve — only admin-env.
-            assert resolved == "sk-admin-env-correct-value"
+    @staticmethod
+    def _refused(api_client, raw: str, **kwargs) -> bool:
+        path = kwargs.pop("path", "/api/session/edgar")
+        body = {"name": "Ada", "email": "ada@example.com"}
+        response = api_client.post(path, json=body, **kwargs)
+        return (response.status_code, response.json()["error"]) == (401, "session_required")
 
-    def test_authorization_header_cannot_carry_session_id(
-        self,
-        api_client,
-        api_app,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        # ``Authorization`` is a known credential surface for some APIs;
-        # we deliberately do NOT treat it as a session-id transport.
-        planted_sid = "R" * 43
-        api_app.state.session_store.set(
-            planted_sid,
-            "openai",
-            "sk-MUST-NOT-LEAK-via-authorization",  # pragma: allowlist secret
-        )
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-admin-env-correct-value")
-        reload_settings()
+    def test_x_session_id_header_is_not_honoured(self, api_client, api_app) -> None:
+        raw = self._plant(api_app)
+        for name in ("X-Session-Id", "X-Session", "Session-Id", SESSION_COOKIE_NAME):
+            assert self._refused(api_client, raw, headers={name: raw}), name
 
-        scope = {
-            "type": "http",
-            "method": "GET",
-            "path": "/",
-            "raw_path": b"/",
-            "query_string": b"",
-            "headers": [
-                (b"authorization", f"Bearer {planted_sid}".encode()),
-            ],
-        }
-        request = Request(scope)
-        request.scope["app"] = api_app
-        resolver = request_scoped_resolver(request)
-        assert resolver("openai") == "sk-admin-env-correct-value"
+    def test_authorization_header_cannot_carry_session_id(self, api_client, api_app) -> None:
+        raw = self._plant(api_app)
+        assert self._refused(api_client, raw, headers={"Authorization": f"Bearer {raw}"})
 
-    def test_query_string_session_id_is_not_honoured_by_route(
-        self,
-        api_client,
-        api_app,
-    ) -> None:
-        # Same idea via the real route surface: a logout call that
-        # carries ``?session_id=...`` in the URL has no cookie, so the
-        # resolver chain treats it as anonymous. The route is the right
-        # surface to test against because the URL goes through Starlette
-        # parsing and the route still must not pick it up.
-        planted_sid = "S" * 43
-        api_app.state.session_store.set(
-            planted_sid,
-            "openai",
-            "sk-MUST-NOT-LEAK-via-query",  # pragma: allowlist secret
-        )
-
-        # No cookie set on the client; the planted session_id is only
-        # in the query string.
-        response = api_client.post(f"/api/session/logout?session_id={planted_sid}")
-        assert response.status_code == 200
-        # The route reports zero clears because no cookie was supplied
-        # — confirming the URL parameter was never treated as a
-        # ``session_id`` source.
-        assert response.json()["cleared_credentials"] == 0
-        # And the planted credential is still present in the store —
-        # the logout call did NOT find it.
-        assert api_app.state.session_store.get(planted_sid, "openai") is not None
+    def test_query_string_session_id_is_not_honoured_by_route(self, api_client, api_app) -> None:
+        raw = self._plant(api_app)
+        for name in ("session_id", SESSION_COOKIE_NAME):
+            assert self._refused(api_client, raw, path=f"/api/session/edgar?{name}={raw}")
+            response = api_client.delete(f"/api/auth/session?{name}={raw}")
+            assert response.json() == {"cleared": False}
+        assert api_app.state.session_store.resolve(raw) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -731,7 +654,7 @@ class TestResearchIdentifierLogRedaction:
         app.state.registry = _LogProbeRegistry(record=record)
         app.state.filing_store = _LogProbeStore()
         app.state.task_manager = _LogProbeTaskManager()
-        app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=300)
+        app.state.session_store = MemorySessions()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
 

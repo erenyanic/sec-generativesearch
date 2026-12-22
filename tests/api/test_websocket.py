@@ -52,10 +52,10 @@ from sec_generative_search.api.tasks import (
 )
 from sec_generative_search.api.websocket import _stream_loop
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import LOGGER_NAME
+from tests.conftest import MemorySessions, sign_in
 
 # ---------------------------------------------------------------------------
 # Stub TaskManager (route-surface only)
@@ -89,7 +89,7 @@ _ALLOWED_ORIGIN = "https://example.test"
 def _build_task(
     *,
     task_id: str = "a" * 32,
-    session_id: str | None = None,
+    owner_id: int | None = None,
     state: TaskState = TaskState.RUNNING,
     queue: asyncio.Queue | None = None,
 ) -> TaskInfo:
@@ -97,7 +97,7 @@ def _build_task(
         task_id=task_id,
         tickers=["AAPL"],
         form_types=["10-K"],
-        session_id=session_id,
+        owner_id=owner_id,
     )
     info.state = state
     info.progress = TaskProgress(
@@ -155,21 +155,12 @@ def ws_app_factory(monkeypatch: pytest.MonkeyPatch):
         app = create_app()
         manager = _StubTaskManager()
         app.state.task_manager = manager
-        app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=300)
+        app.state.session_store = MemorySessions()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, manager
 
     return factory
-
-
-def _mint_session(client: TestClient) -> str:
-    """Mint a server-side session cookie and return its value."""
-    response = client.post("/api/session")
-    assert response.status_code in (200, 201)
-    cookie = client.cookies.get("sec_rag_session")
-    assert cookie is not None
-    return cookie
 
 
 def _connect(client: TestClient, task_id: str, *, origin: str = _ALLOWED_ORIGIN, headers=None):
@@ -372,7 +363,7 @@ class TestSessionOwnership:
         app, _ = ws_app_factory()
         client = TestClient(app, base_url="https://testserver")
         # Pre-populate a session cookie so the cookie check is exercised.
-        _mint_session(client)
+        sign_in(client)
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "b" * 32) as ws:
             frame = ws.receive_json()
             assert frame["type"] == "error"
@@ -404,10 +395,10 @@ class TestSessionOwnership:
         # Plant a task owned by a different session id.
         manager.tasks["a" * 32] = _build_task(
             task_id="a" * 32,
-            session_id="someone-else-" + "x" * 32,
+            owner_id=99,
         )
         client = TestClient(app, base_url="https://testserver")
-        _mint_session(client)  # caller has their own session cookie
+        sign_in(client)  # caller has their own session cookie
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
             frame = ws.receive_json()
             assert frame["error"] == "not_found"
@@ -419,7 +410,7 @@ class TestSessionOwnership:
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task(
             task_id="a" * 32,
-            session_id="owner-session-" + "z" * 32,
+            owner_id=99,
         )
         client = TestClient(app, base_url="https://testserver")
         # No session mint.
@@ -435,7 +426,7 @@ class TestSessionOwnership:
         # Real session_id on the task.
         manager.tasks["a" * 32] = _build_task(
             task_id="a" * 32,
-            session_id="legit-" + "y" * 32,
+            owner_id=99,
         )
         client = TestClient(app, base_url="https://testserver")
         client.cookies.set(

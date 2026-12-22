@@ -23,7 +23,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.user_auth import (
     AccountRole,
@@ -31,6 +30,7 @@ from sec_generative_search.core.user_auth import (
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
+from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from tests.conftest import PostgresDatabase, enrol_account
 
@@ -70,7 +70,7 @@ def admin_app(admin_env: None, app_pool: PostgresPool, empty_tables: PostgresDat
     registry = MetadataRegistry(app_pool)
     user_store = UserStore(registry)
     app.state.registry = registry
-    app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=3600)
+    app.state.session_store = SessionStore(registry)
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     app.state.user_store = user_store

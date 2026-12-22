@@ -15,13 +15,16 @@ Components in this module:
       bodies before they reach a handler, defends against chunked
       transfer encoding mid-stream.
     - :class:`RateLimitMiddleware` — pure ASGI; per-IP sliding-window
-      limiter with a separate per-``session_id`` window enforced on top
+      limiter with a separate per-session window enforced on top
       of the per-IP window for the provider-validation route (both must
       allow; exhausting either returns 429).  It also carries the
       one-shot **insecure-transport warning** (folded in from a former
       standalone ``BaseHTTPMiddleware`` layer — a whole middleware for a
       single log line was over-structure): it logs once when
       authenticated traffic arrives over plain HTTP.
+
+    - :class:`OriginCheckMiddleware` — pure ASGI; refuses a request that
+      changes data when another site's page sent it.
 
 CORS is supplied by Starlette's :class:`CORSMiddleware` directly; we do
 not wrap it.
@@ -66,6 +69,7 @@ from sec_generative_search.core.correlation import (
     validate_request_id,
 )
 from sec_generative_search.core.logging import get_logger
+from sec_generative_search.core.security import session_key, session_reference
 
 # Imported lazily inside the dispatch path so the middleware module
 # stays cheap at import time. The dependency is one-way.
@@ -92,6 +96,7 @@ __all__ = [
     "REQUEST_ID_HEADER",
     "ContentSizeLimitMiddleware",
     "CorrelationIdMiddleware",
+    "OriginCheckMiddleware",
     "RateLimitMiddleware",
     "SecurityHeadersMiddleware",
 ]
@@ -525,21 +530,80 @@ def _client_ip_from_scope(scope: Scope) -> str:
     return "unknown"
 
 
-def _session_id_from_scope(scope: Scope) -> str | None:
-    """Extract the raw ``session_id`` cookie value from the ASGI ``scope``.
-
-    Reads the first ``cookie`` header and parses it with Starlette's own
-    :func:`cookie_parser` — byte-for-byte the semantics
-    ``request.cookies`` used before this middleware went pure-ASGI. The
-    value is *not* shape-validated here (the rate limiter keys on
-    whatever the client sent, exactly as before); a missing/empty cookie
-    yields ``None`` so the caller falls back to the per-IP window alone.
-    """
+def _header(scope: Scope, wanted: bytes) -> str | None:
+    """The first *wanted* header (lower-case) of the request, or ``None``."""
     for name, value in scope.get("headers", []):
-        if name == b"cookie":
-            sid = cookie_parser(value.decode("latin-1")).get(_session_cookie_name())
-            return sid or None
+        if name == wanted:
+            return value.decode("latin-1")
     return None
+
+
+def _session_key_from_scope(scope: Scope) -> str | None:
+    """The hash of the session cookie, or ``None``.  Never the cookie itself.
+
+    Not checked against the database: the limiter only needs to tell one
+    browser from another.
+    """
+    raw = cookie_parser(_header(scope, b"cookie") or "").get(_session_cookie_name())
+    return session_key(raw) if raw else None
+
+
+# Requests with these methods change nothing (RFC 9110, section 9.2.1).
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
+
+
+class OriginCheckMiddleware:
+    """Refuse a request that changes data when another site's page sent it (D2).
+
+    A second lock behind the cookie's ``SameSite=Strict``: that one lets a
+    sibling subdomain through, this one does not.
+
+    The browser says where a request comes from, and a page cannot forge it:
+    ``Sec-Fetch-Site`` where the browser sends it, otherwise ``Origin``
+    compared with ``Host``.  ``Sec-Fetch-Site`` comes first because it stays
+    true behind the Next.js proxy, which changes ``Host``.  A request with
+    neither header is not from a browser, so nobody's cookie was attached
+    behind their back.  ``API_CORS_ORIGINS`` names the origins allowed besides
+    our own; the server's own WebSocket route checks it itself.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method", "") in _SAFE_METHODS
+            or self._is_ours(scope)
+        ):
+            await self.app(scope, receive, send)
+            return
+        # The origin is another site's address, not a secret, but it is caller
+        # input: it stays out of the line.
+        logger.warning(
+            "Cross-site request refused: %s %s", scope.get("method", ""), scope.get("path", "")
+        )
+        await JSONResponse(
+            status_code=403,
+            content=envelope(
+                error="cross_site_request",
+                message="This request did not come from the application's own pages.",
+            ),
+        )(scope, receive, send)
+
+    @staticmethod
+    def _is_ours(scope: Scope) -> bool:
+        origin = _header(scope, b"origin")
+        if origin is not None and origin in get_settings().api.cors_origins:
+            return True
+        site = _header(scope, b"sec-fetch-site")
+        if site is not None:
+            # "none": the person started it, not a page.
+            return site in {"same-origin", "none"}
+        if origin is None:
+            return True
+        _, separator, host = origin.partition("://")
+        return bool(separator) and host.lower() == (_header(scope, b"host") or "").lower()
 
 
 class RateLimitMiddleware:
@@ -548,11 +612,11 @@ class RateLimitMiddleware:
     Buckets are keyed by the peer host (``scope["client"]``).  A ``0``
     limit disables that category.
 
-    The validate category additionally enforces a per-``session_id``
+    The validate category additionally enforces a per-session
     sliding window on top of the per-IP bucket: both must allow the
     request. A shared NAT cannot consume the per-IP bucket on behalf of
     one tenant, and a single session cannot brute-force key validation
-    across many origins. Requests without a ``session_id`` cookie skip
+    across many origins. Requests without a session cookie skip
     the per-session check and rely on the per-IP bucket alone.
 
     This layer also carries the **one-shot insecure-transport warning**
@@ -644,15 +708,15 @@ class RateLimitMiddleware:
         # validate route only. We do not log on success; rejection uses
         # the same structured 429 envelope as every other rate-limit response.
         if category == "validate" and self._validate_session_bucket is not None:
-            sid = _session_id_from_scope(scope)
-            if sid:
+            sid = _session_key_from_scope(scope)
+            if sid is not None:
                 allowed_s, retry_s = self._validate_session_bucket.is_allowed(sid)
                 if not allowed_s:
                     await self._reject(
                         "validate",
                         method,
                         path,
-                        f"session={sid[:6]}...",
+                        f"session={session_reference(sid)}",
                         self._validate_session_bucket.limit,
                         retry_s,
                     )(scope, receive, send)

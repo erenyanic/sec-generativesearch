@@ -499,8 +499,27 @@ describe("signOutUser", () => {
     vi.spyOn(apiModule, "signOutRequest").mockRejectedValue(
       new apiModule.ApiError(502, "backend_unreachable", "x"),
     );
-    await expect(signOutUser()).resolves.toBeUndefined();
+    // Wiped here, and honest that the server's session is still open.
+    await expect(signOutUser()).resolves.toBe(false);
     expect(isUnlocked()).toBe(false);
+  });
+});
+
+describe("signOutUser, the server's answer", () => {
+  it("[D2] ends every session with everywhere, one without", async () => {
+    const one = vi.spyOn(apiModule, "signOutRequest").mockResolvedValue({ cleared: true });
+    const all = vi.spyOn(apiModule, "signOutEverywhereRequest").mockResolvedValue({ ended: 3 });
+    await expect(signOutUser(true)).resolves.toBe(true);
+    expect([one.mock.calls.length, all.mock.calls.length]).toEqual([0, 1]);
+    await expect(signOutUser()).resolves.toBe(true);
+    expect([one.mock.calls.length, all.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("[D2] counts a session that had already ended as signed out", async () => {
+    vi.spyOn(apiModule, "signOutEverywhereRequest").mockRejectedValue(
+      new apiModule.ApiError(401, "session_required", "x"),
+    );
+    await expect(signOutUser(true)).resolves.toBe(true);
   });
 });
 

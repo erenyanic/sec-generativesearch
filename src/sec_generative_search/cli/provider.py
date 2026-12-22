@@ -581,8 +581,7 @@ def _read_api_key_from_stdin(provider: str) -> str:
     invocations (``echo sk-... | sec-rag provider set openai``) the
     same call falls back to plain stdin so automation still works.
     Empty input is rejected — an empty string would silently shadow a
-    working downstream resolver (see
-    :meth:`InMemorySessionCredentialStore.set`).
+    working downstream resolver.
     """
     api_key = typer.prompt(
         f"API key for {provider!r}",

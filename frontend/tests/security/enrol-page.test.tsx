@@ -137,7 +137,11 @@ describe("EnrolPage — client-side validation", () => {
   });
 });
 
-describe("EnrolPage — submission", () => {
+// The browser derives the keys first (600,000 rounds), which can take seconds on a
+// busy machine.
+const SLOW = { timeout: 10_000 };
+
+describe("EnrolPage — submission", { timeout: 20_000 }, () => {
   it("derives client-side + posts; the password never crosses the wire", async () => {
     const enrolSpy = vi
       .spyOn(apiModule, "enrolUserRequest")
@@ -153,7 +157,7 @@ describe("EnrolPage — submission", () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText("Enrolment complete")).toBeInTheDocument();
-    });
+    }, SLOW);
     expect(enrolSpy).toHaveBeenCalledTimes(1);
     const sent = enrolSpy.mock.calls[0]?.[0];
     expect(sent?.token).toBe("valid-token");
@@ -184,7 +188,7 @@ describe("EnrolPage — submission", () => {
     fireEvent.click(screen.getByRole("button", { name: /complete enrolment/i }));
     // The password-loss warning is itself role="alert", so we wait for
     // the specific error text rather than any alert node.
-    const errorAlert = await screen.findByText(/already enrolled/i);
+    const errorAlert = await screen.findByText(/already enrolled/i, undefined, SLOW);
     expect(errorAlert.textContent).not.toContain("valid-token");
   });
 
@@ -204,6 +208,6 @@ describe("EnrolPage — submission", () => {
       target: { value: "correct-horse-battery" },
     });
     fireEvent.click(screen.getByRole("button", { name: /complete enrolment/i }));
-    expect(await screen.findByText(/invalid or expired/i)).toBeInTheDocument();
+    expect(await screen.findByText(/invalid or expired/i, undefined, SLOW)).toBeInTheDocument();
   });
 });

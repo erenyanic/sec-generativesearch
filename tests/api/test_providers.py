@@ -21,6 +21,7 @@ from sec_generative_search.core.exceptions import (
     ProviderTimeoutError,
 )
 from sec_generative_search.providers.registry import ProviderRegistry, ProviderSurface
+from tests.conftest import sign_in
 
 
 class _StubProvider:
@@ -214,8 +215,8 @@ class TestValidateRouteRateLimit:
             API_RATE_LIMIT_VALIDATE="100",
             API_RATE_LIMIT_VALIDATE_PER_SESSION="3",
         )
-        # Mint a session so the per-session bucket has a key.
-        client.post("/api/session")
+        # Sign in so the per-session bucket has a key.
+        sign_in(client)
 
         # Burn through the per-session budget on the validate route.
         statuses: list[int] = []

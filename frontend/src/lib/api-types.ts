@@ -215,6 +215,9 @@ export interface paths {
         /**
          * Atomic password change
          * @description Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.
+         *
+         *     Every session of the account ends with the change (D2); this browser gets a
+         *     new one, so the person who changed the password stays signed in.
          */
         post: operations["change_password_api_auth_password_post"];
         delete?: never;
@@ -235,21 +238,33 @@ export interface paths {
         post?: never;
         /**
          * Revoke the active session (sign-out)
-         * @description Sign-out: revoke the session in lockstep with the cookie.
+         * @description End this browser's session and expire its cookie.
          *
-         *     Aliases ``POST /api/session/logout`` behaviour but lives under the
-         *     user-tier ``auth/`` prefix so the SPA can call a single endpoint.
-         *     Idempotent — a request with no cookie still emits an expired cookie
-         *     and returns ``{cleared: false}``.
-         *
-         *     Credentials and EDGAR identity are dropped in lockstep, as on the
-         *     legacy seam.  The response body deliberately stays ``{cleared:
-         *     bool}``: ``session.py``'s logout carries a second
-         *     ``cleared_edgar_identity`` field, but widening this one would be a
-         *     schema change on a route the SPA already consumes, and the flag
-         *     would carry no information the caller can act on.
+         *     Idempotent: without a session it still expires the cookie and answers
+         *     ``{cleared: false}``.  In an outage it answers ``503`` and leaves the
+         *     cookie, because the session is still open.
          */
         delete: operations["sign_out_api_auth_session_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Sign out everywhere
+         * @description End every session of the signed-in account, this one included.
+         */
+        delete: operations["sign_out_everywhere_api_auth_sessions_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -484,11 +499,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List ingestion tasks owned by the current session
-         * @description List the current session's ingestion tasks.
-         *
-         *     Cross-session enumeration is intentionally not exposed. Callers with
-         *     no session cookie see tasks whose ``session_id`` is ``None``.
+         * List the ingestion tasks the signed-in account started
+         * @description List the tasks the signed-in account started, from any browser.
          */
         get: operations["list_tasks_api_ingest_tasks_get"];
         put?: never;
@@ -897,35 +909,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/session": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Mint a server-side session_id
-         * @description Issue a fresh ``session_id`` cookie.
-         *
-         *     Idempotent rotation semantics: when the request already carries a
-         *     ``session_id`` cookie, the prior session's stored credentials *and*
-         *     EDGAR identity are cleared from their in-memory stores before the
-         *     new id is minted.  An authenticating client sends the call once and
-         *     the rotation happens transparently.
-         *
-         *     The newly minted ``session_id`` is returned exclusively via the
-         *     ``Set-Cookie`` header — the JSON body never carries it.
-         */
-        post: operations["mint_session_api_session_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/session/edgar": {
         parameters: {
             query?: never;
@@ -937,7 +920,7 @@ export interface paths {
         put?: never;
         /**
          * Register an EDGAR identity for the active session
-         * @description Bind ``(name, email)`` to the current ``session_id``.
+         * @description Bind ``(name, email)`` to the current session.
          *
          *     The body is validated by Pydantic at the schema boundary and again
          *     by :class:`EdgarIdentity.from_strings` for shape (control chars,
@@ -945,42 +928,16 @@ export interface paths {
          *     400 envelope and never echo the supplied value back.
          *
          *     Audit-log: emits a single ``edgar_identity_set`` line carrying only
-         *     the masked session-id tail.  Name and email are NEVER logged.
+         *     the session's reference.  Name and email are NEVER logged.
          */
         post: operations["register_edgar_identity_api_session_edgar_post"];
         /**
          * Clear the active session's EDGAR identity
-         * @description Drop the EDGAR identity for the current ``session_id``.
+         * @description Drop the current session's EDGAR identity; the sign-in stays.
          *
-         *     Idempotent — a request with no cookie or no stored identity returns
-         *     ``cleared=False`` without raising.  This route does NOT expire the
-         *     session cookie; ``POST /api/session/logout`` is the single seam that
-         *     invalidates the whole session.
+         *     Idempotent: without a session or an identity it answers ``cleared=False``.
          */
         delete: operations["clear_edgar_identity_api_session_edgar_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/session/logout": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Invalidate the current session_id
-         * @description Clear the session's credentials, EDGAR identity, and expire the cookie.
-         *
-         *     Idempotent — a request with no cookie returns ``cleared=0`` and the
-         *     expired-cookie ``Set-Cookie`` is still emitted defensively.
-         */
-        post: operations["logout_session_api_session_logout_post"];
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1299,7 +1256,7 @@ export interface components {
          *
          *     Both fields are validated server-side before storage; the response
          *     NEVER echoes the values back.  The route requires an active
-         *     server-minted ``session_id`` cookie — without one there is no scope
+         *     live session — without one there is no scope
          *     in which to register the identity.
          */
         EdgarIdentityRequest: {
@@ -2358,44 +2315,15 @@ export interface components {
             total: number;
         };
         /**
-         * SessionLogoutResponse
-         * @description Result of a successful ``POST /api/session/logout``.
+         * SignOutEverywhereResponse
+         * @description Result of ``DELETE /api/auth/sessions``.
          */
-        SessionLogoutResponse: {
+        SignOutEverywhereResponse: {
             /**
-             * Cleared Credentials
-             * @description Number of provider credentials dropped from the session store.
+             * Ended
+             * @description How many sessions ended, this browser's included.
              */
-            cleared_credentials: number;
-            /**
-             * Cleared Edgar Identity
-             * @description Whether a per-session EDGAR identity was cleared as part of logout.
-             * @default false
-             */
-            cleared_edgar_identity: boolean;
-        };
-        /**
-         * SessionResponse
-         * @description Result of a successful ``POST /api/session``.
-         *
-         *     The ``session_id`` itself is NEVER returned in the body — it lives
-         *     exclusively in the ``Set-Cookie`` header so it cannot be read from
-         *     JavaScript (the cookie is HTTP-only).  This response carries the
-         *     operator-visible metadata only.
-         */
-        SessionResponse: {
-            /**
-             * Cookie Name
-             * @description Name of the HTTP-only cookie that holds the session_id.
-             */
-            cookie_name: string;
-            /**
-             * Expires In Seconds
-             * @description Sliding TTL of the session as configured on the server.
-             */
-            expires_in_seconds: number;
-            /** Issued */
-            issued: boolean;
+            ended: number;
         };
         /**
          * StatusResponse
@@ -2487,7 +2415,7 @@ export interface components {
          *
          *     Carries everything a polling client needs to render the live progress
          *     surface.  The fields mirror :class:`TaskInfo` minus the ownership
-         *     (`session_id`) and the worker-internal fields (`cancel_event`,
+         *     (`owner_id`) and the worker-internal fields (`cancel_event`,
          *     `_stored_accessions`, `_duration_timer`, `_message_queue`); the
          *     session id is intentionally not echoed back because exposing it would
          *     let a same-origin script read the cookie indirectly through the
@@ -2623,8 +2551,7 @@ export type RagQueryResponse = components['schemas']['RagQueryResponse'];
 export type SearchHit = components['schemas']['SearchHit'];
 export type SearchRequest = components['schemas']['SearchRequest'];
 export type SearchResponse = components['schemas']['SearchResponse'];
-export type SessionLogoutResponse = components['schemas']['SessionLogoutResponse'];
-export type SessionResponse = components['schemas']['SessionResponse'];
+export type SignOutEverywhereResponse = components['schemas']['SignOutEverywhereResponse'];
 export type StatusResponse = components['schemas']['StatusResponse'];
 export type TaskListResponse = components['schemas']['TaskListResponse'];
 export type TaskProgressSchema = components['schemas']['TaskProgressSchema'];
@@ -2933,6 +2860,26 @@ export interface operations {
                     "application/json": {
                         [key: string]: boolean;
                     };
+                };
+            };
+        };
+    };
+    sign_out_everywhere_api_auth_sessions_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignOutEverywhereResponse"];
                 };
             };
         };
@@ -3644,26 +3591,6 @@ export interface operations {
             };
         };
     };
-    mint_session_api_session_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionResponse"];
-                };
-            };
-        };
-    };
     register_edgar_identity_api_session_edgar_post: {
         parameters: {
             query?: never;
@@ -3713,26 +3640,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EdgarIdentityClearResponse"];
-                };
-            };
-        };
-    };
-    logout_session_api_session_logout_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionLogoutResponse"];
                 };
             };
         };

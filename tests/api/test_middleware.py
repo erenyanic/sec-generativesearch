@@ -13,6 +13,7 @@ from sec_generative_search.api.middleware import (
     DEFAULT_MAX_CONTENT_LENGTH,
     ContentSizeLimitMiddleware,
 )
+from tests.conftest import sign_in
 
 
 @pytest.mark.security
@@ -43,8 +44,9 @@ class TestSecurityHeaders:
 class TestContentSizeLimit:
     def test_oversize_content_length_rejected(self, api_client: TestClient) -> None:
         oversize = DEFAULT_MAX_CONTENT_LENGTH + 1
-        response = api_client.post(
-            "/api/session",
+        response = api_client.request(
+            "DELETE",
+            "/api/auth/session",
             content=b"x" * oversize,
             headers={"content-length": str(oversize)},
         )
@@ -53,16 +55,17 @@ class TestContentSizeLimit:
         assert body["error"] == "payload_too_large"
 
     def test_valid_size_passes(self, api_client: TestClient) -> None:
-        response = api_client.post("/api/session")
-        assert response.status_code == 201
+        response = api_client.delete("/api/auth/session")
+        assert response.status_code == 200
 
     def test_per_route_cap_tighter_than_global_default(self, api_client: TestClient) -> None:
-        # Per-route policy on /api/session is 1 KiB — well below the
+        # Per-route policy on /api/auth/session is 1 KiB — well below the
         # 1 MiB global cap. A 2 KiB declared body MUST 413 even
         # though it would have passed the legacy global ceiling.
         oversize = 2 * 1024
-        response = api_client.post(
-            "/api/session",
+        response = api_client.request(
+            "DELETE",
+            "/api/auth/session",
             content=b"x" * oversize,
             headers={"content-length": str(oversize)},
         )
@@ -74,13 +77,14 @@ class TestContentSizeLimit:
         # the global default — operators tracing a 413 need to know
         # which cap fired.
         oversize = 2 * 1024
-        response = api_client.post(
-            "/api/session",
+        response = api_client.request(
+            "DELETE",
+            "/api/auth/session",
             content=b"x" * oversize,
             headers={"content-length": str(oversize)},
         )
         body = response.json()
-        # The 1 KiB per-route bound on /api/session.
+        # The 1 KiB per-route bound on /api/auth/session.
         assert "1,024 bytes" in body["message"]
 
     def test_health_route_rejects_huge_declared_body(self, api_client: TestClient) -> None:
@@ -250,10 +254,8 @@ class TestErrorEnvelope:
         assert "detail" not in body
 
     def test_validation_error_returns_envelope(self, api_client: TestClient) -> None:
-        # POST /api/session does not require a body, so trigger a
-        # validation path indirectly: GET on a POST-only route returns
-        # 405 with the envelope.
-        response = api_client.get("/api/session")
+        # GET on a DELETE-only route returns 405 with the envelope.
+        response = api_client.get("/api/auth/session")
         assert response.status_code == 405
         body = response.json()
         assert "error" in body and "message" in body
@@ -284,11 +286,11 @@ class TestRateLimitOnSessionRoute:
     def test_session_route_is_rate_limited(self, api_client_factory) -> None:
         # Make the bucket small so we can hit it deterministically.
         client = api_client_factory(API_RATE_LIMIT_GENERAL="120")
-        # Mint many times — the dedicated session bucket has a lower cap
+        # Call it many times — the dedicated session bucket has a lower cap
         # than ``general`` (default 20).  Exceed it deliberately.
         last = None
         for _ in range(40):
-            last = client.post("/api/session")
+            last = client.delete("/api/auth/session")
             if last.status_code == 429:
                 break
         assert last is not None
@@ -307,7 +309,7 @@ class TestMiddlewareOrdering:
         client = api_client_factory()
         last = None
         for _ in range(40):
-            last = client.post("/api/session")
+            last = client.delete("/api/auth/session")
             if last.status_code == 429:
                 break
         assert last is not None and last.status_code == 429
@@ -322,7 +324,7 @@ class TestMiddlewareOrdering:
         client = api_client_factory()
         last = None
         for _ in range(40):
-            last = client.post("/api/session")
+            last = client.delete("/api/auth/session")
             if last.status_code == 429:
                 break
         assert last is not None and last.status_code == 429
@@ -344,6 +346,7 @@ class TestPureAsgiMiddlewareStack:
             mw.SecurityHeadersMiddleware,
             mw.ContentSizeLimitMiddleware,
             mw.RateLimitMiddleware,
+            mw.OriginCheckMiddleware,
         ):
             assert not issubclass(cls, BaseHTTPMiddleware), cls.__name__
             # A pure-ASGI middleware exposes the wrapped app and the
@@ -357,6 +360,67 @@ class TestPureAsgiMiddlewareStack:
 
         assert not hasattr(mw, "InsecureTransportWarningMiddleware")
         assert "InsecureTransportWarningMiddleware" not in mw.__all__
+
+
+@pytest.mark.security
+@pytest.mark.decision("D2")
+class TestOriginCheck:
+    """Another site's page cannot change data with a signed-in person's cookie."""
+
+    _BLOCKED = (
+        {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+        # A sibling subdomain, which SameSite=Strict lets through.
+        {"Sec-Fetch-Site": "same-site", "Origin": "https://other.testserver"},
+        {"Sec-Fetch-Site": "cross-site"},
+        # An older browser sends no Sec-Fetch-Site.
+        {"Origin": "https://evil.example"},
+        {"Origin": "https://testserver.evil.example"},
+        {"Origin": "https://testserver:8443"},
+        {"Origin": "null"},
+        {"Origin": "testserver"},
+        # Both headers: the browser's own verdict counts.
+        {"Sec-Fetch-Site": "cross-site", "Origin": "https://testserver"},
+    )
+    _ALLOWED = (
+        {},  # not a browser
+        {"Sec-Fetch-Site": "same-origin", "Origin": "https://testserver"},
+        # Behind the Next.js proxy, which changes Host.
+        {"Sec-Fetch-Site": "same-origin", "Origin": "https://sec.example.com"},
+        {"Sec-Fetch-Site": "none"},
+        {"Origin": "https://testserver"},
+    )
+
+    @pytest.mark.parametrize("headers", _BLOCKED)
+    def test_a_foreign_change_is_refused_before_the_route(self, api_client, headers) -> None:
+        session = sign_in(api_client)
+        for method, path in (
+            ("DELETE", "/api/auth/session"),
+            ("DELETE", "/api/auth/sessions"),
+            ("POST", "/api/auth/login"),
+            ("POST", "/api/session/edgar"),
+            ("DELETE", "/api/filings/?confirm=true"),
+        ):
+            response = api_client.request(method, path, headers=headers)
+            assert (response.status_code, response.json()["error"]) == (403, "cross_site_request")
+            # Refusals carry the same headers as any answer.
+            assert response.headers["x-frame-options"] == "DENY"
+            assert response.headers["x-request-id"]
+        assert session.key in api_client.app.state.session_store._rows
+
+    @pytest.mark.parametrize("headers", _ALLOWED)
+    def test_our_own_pages_and_scripts_pass(self, api_client, headers) -> None:
+        sign_in(api_client)
+        response = api_client.delete("/api/auth/session", headers=headers)
+        assert (response.status_code, response.json()) == (200, {"cleared": True})
+
+    def test_reading_is_not_checked(self, api_client) -> None:
+        headers = {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+        assert api_client.get("/api/health", headers=headers).status_code == 200
+
+    def test_a_configured_origin_is_allowed(self, api_client_factory) -> None:
+        client = api_client_factory(API_CORS_ORIGINS='["https://app.example"]')
+        headers = {"Sec-Fetch-Site": "cross-site", "Origin": "https://app.example"}
+        assert client.delete("/api/auth/session", headers=headers).status_code == 200
 
 
 class TestSinglePolicyResolution:

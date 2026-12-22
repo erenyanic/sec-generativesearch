@@ -38,7 +38,6 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
     ConfigurationError,
@@ -51,6 +50,7 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.rag.modes import AnswerMode
 from sec_generative_search.rag.query_understanding import QueryPlan
+from tests.conftest import MemorySessions
 
 # ---------------------------------------------------------------------------
 # Stubs for build_llm_provider + understand_query
@@ -181,7 +181,7 @@ def rag_app_factory(monkeypatch: pytest.MonkeyPatch):
         )
 
         app = create_app()
-        app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=300)
+        app.state.session_store = MemorySessions()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, build_stub, understand_stub

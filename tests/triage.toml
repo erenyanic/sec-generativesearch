@@ -94,6 +94,11 @@ step = "2, 6a"
 decisions = ["D031", "D084"]
 reason = "API client; direct routes at WI-2.9, key headers at WI-6a.2."
 
+[files."frontend/tests/security/app-shell.test.tsx"]
+class = "keep"
+decisions = ["D002", "D130"]
+reason = "Signing out from the navigation bar (WI-2.2)."
+
 [files."frontend/tests/security/aria-discipline.test.tsx"]
 class = "keep"
 decisions = []
@@ -389,12 +394,6 @@ step = "2"
 decisions = ["D001", "D003", "D028"]
 reason = "Today's rule A locks; every one rewritten around roles at WI-2.3 (D28)."
 
-[files."tests/api/test_session.py"]
-class = "rewrite"
-step = "2"
-decisions = ["D002"]
-reason = "In-memory session routes; rebuilt on server-side sessions at WI-2.2."
-
 [files."tests/api/test_task_manager.py"]
 class = "retire"
 step = "4"
@@ -640,6 +639,11 @@ class = "rewrite"
 step = "5"
 decisions = ["D056", "D069"]
 reason = "FilingStore over SQLite and ChromaDB (rule W); rebuilt on PostgreSQL and pgvector at step 5."
+
+[files."tests/database/test_sessions.py"]
+class = "keep"
+decisions = ["D002", "D009", "D130"]
+reason = "The server-side session store (WI-2.2)."
 
 [files."tests/database/test_users.py"]
 class = "rewrite"

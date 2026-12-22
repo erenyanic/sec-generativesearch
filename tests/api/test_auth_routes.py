@@ -28,7 +28,9 @@ throwaway server) plus the per-username sliding window onto
 from __future__ import annotations
 
 import base64
+import logging
 import os
+import re
 import secrets
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
@@ -39,11 +41,12 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import (
     EdgarIdentity,
     InMemorySessionEdgarIdentityStore,
 )
+from sec_generative_search.core.logging import LOGGER_NAME
+from sec_generative_search.core.security import mask_secret, session_key, session_reference
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     AccountRole,
@@ -51,6 +54,7 @@ from sec_generative_search.core.user_auth import (
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
+from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from tests.conftest import PostgresDatabase, enrol_account
 
@@ -100,7 +104,7 @@ def auth_app(auth_env: None, app_pool: PostgresPool, empty_tables: PostgresDatab
     username_window = _SlidingWindow(3)
 
     app.state.registry = registry
-    app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=3600)
+    app.state.session_store = SessionStore(registry)
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     app.state.user_store = user_store
@@ -474,14 +478,13 @@ class TestSignOut:
         jar = SimpleCookie()
         jar.load(login.headers["set-cookie"])
         session_id = jar[SESSION_COOKIE_NAME].value
-        store: InMemorySessionCredentialStore = auth_app.state.session_store
+        store: SessionStore = auth_app.state.session_store
         # The binding must be resident first (non-vacuity).
-        assert store.user_for(session_id) is not None
+        assert store.resolve(session_id) is not None
         r = auth_client.delete("/api/auth/session")
         assert r.status_code == 200
         assert r.json()["cleared"] is True
-        assert store.user_for(session_id) is None
-        assert session_id not in store._sessions
+        assert store.resolve(session_id) is None
 
     def test_signout_without_session_is_idempotent(self, auth_client: TestClient) -> None:
         r = auth_client.delete("/api/auth/session")
@@ -526,31 +529,15 @@ def _vault_update_as(auth_client: TestClient, session_id: str) -> int:
 class TestSessionUserBindingLockstep:
     """Every seam that revokes or rotates a ``session_id`` drops its user binding.
 
-    ``POST /api/auth/vault`` authorises on the binding alone (no proof), so a
-    binding that outlives its session lets a replayed cookie overwrite that
-    user's vault.  Before F18 the binding lived in a process-lifetime dict
-    that only ``auth.py`` maintained — the legacy ``session.py`` rotation
-    and logout seams never dropped it.
+    ``POST /api/auth/vault`` authorises on the session alone (no proof), so a
+    session that outlives its end lets a replayed cookie overwrite that
+    user's vault.
     """
 
     def test_bound_session_can_update_the_vault(self, auth_app, auth_client: TestClient) -> None:
         # Non-vacuity control for the replays below.
         session_id = _login_as_alice(auth_app, auth_client)
         assert _vault_update_as(auth_client, session_id) == 200
-
-    def test_legacy_logout_unbinds_the_user(self, auth_app, auth_client: TestClient) -> None:
-        session_id = _login_as_alice(auth_app, auth_client)
-        assert auth_client.post("/api/session/logout").status_code == 200
-        assert _vault_update_as(auth_client, session_id) == 401
-
-    def test_legacy_rotation_unbinds_the_prior_session(
-        self, auth_app, auth_client: TestClient
-    ) -> None:
-        session_id = _login_as_alice(auth_app, auth_client)
-        rotated = auth_client.post("/api/session")
-        assert rotated.status_code == 201
-        assert _minted_session_id(rotated) != session_id
-        assert _vault_update_as(auth_client, session_id) == 401
 
     def test_sign_out_unbinds_the_user(self, auth_app, auth_client: TestClient) -> None:
         session_id = _login_as_alice(auth_app, auth_client)
@@ -569,31 +556,13 @@ class TestSessionUserBindingLockstep:
         assert again.status_code == 200
         assert _vault_update_as(auth_client, session_id) == 401
 
-    def test_expired_binding_is_a_401_not_a_500(self, auth_app, auth_client: TestClient) -> None:
-        now = [1000.0]
-        auth_app.state.session_store = InMemorySessionCredentialStore(
-            ttl_seconds=60, clock=lambda: now[0]
-        )
-        session_id = _login_as_alice(auth_app, auth_client)
-        now[0] += 61.0
-        assert _vault_update_as(auth_client, session_id) == 401
-
-    def test_deleting_the_last_session_key_keeps_the_user_signed_in(
-        self, auth_app, auth_client: TestClient
-    ) -> None:
-        session_id = _login_as_alice(auth_app, auth_client)
-        store: InMemorySessionCredentialStore = auth_app.state.session_store
-        store.set(session_id, "openai", "sk-test-not-a-real-key-000")  # pragma: allowlist secret
-        assert store.delete(session_id, "openai") is True
-        assert _vault_update_as(auth_client, session_id) == 200
-
     def test_deleted_user_binding_is_dropped(self, auth_app, auth_client: TestClient) -> None:
         session_id = _login_as_alice(auth_app, auth_client)
         user_store: UserStore = auth_app.state.user_store
-        user_id = auth_app.state.session_store.user_for(session_id)
-        assert user_store.delete_user(user_id) is True
+        session = auth_app.state.session_store.resolve(session_id)
+        assert user_store.delete_user(session.user_id) is True
         assert _vault_update_as(auth_client, session_id) == 401
-        assert auth_app.state.session_store.user_for(session_id) is None
+        assert auth_app.state.session_store.resolve(session_id) is None
 
 
 # ---------------------------------------------------------------------------
@@ -642,17 +611,8 @@ class TestEdgarIdentityLockstep:
 
     Documented invariant (D2, D18): *session
     rotation and logout MUST clear EDGAR identity in lockstep with
-    credentials*.  ``api/routes/session.py`` honoured this on both its
-    seams; the parallel user-tier router in ``api/routes/auth.py`` did
-    not, leaving a ``(name, email)`` Tier-3 PII pair resident in the
-    in-memory store until its independent TTL sweep evicted it.
-
-    Every test below seeds the store under a **real**
-    ``secrets.token_urlsafe(32)`` value: ``extract_session_id`` shape-
-    checks the cookie and returns ``None`` for anything else, so a
-    made-up id would make the route a no-op and the assertion vacuous.
-    Each test therefore also asserts the identity *is* present before
-    the call.
+    credentials*: a ``(name, email)`` pair must not outlive its session.
+    Each test also asserts the identity *is* present before the call.
     """
 
     @staticmethod
@@ -670,7 +630,9 @@ class TestEdgarIdentityLockstep:
     @staticmethod
     def _seed_identity(auth_app, session_id: str) -> None:
         store: InMemorySessionEdgarIdentityStore = auth_app.state.edgar_identity_store
-        store.set(session_id, EdgarIdentity(name="Ada Lovelace", email="ada@example.com"))
+        store.set(
+            session_key(session_id), EdgarIdentity(name="Ada Lovelace", email="ada@example.com")
+        )
 
     def test_login_clears_prior_session_edgar_identity(
         self, auth_app, auth_client: TestClient
@@ -682,14 +644,14 @@ class TestEdgarIdentityLockstep:
 
         store = auth_app.state.edgar_identity_store
         # Non-vacuity guard: the identity must really be resident first.
-        assert store.get(prior) is not None
+        assert store.get(session_key(prior)) is not None
 
         response = auth_client.post(
             "/api/auth/login",
             json={"username": "alice", "auth_proof": _b64(b"p" * 32)},
         )
         assert response.status_code == 200
-        assert store.get(prior) is None
+        assert store.get(session_key(prior)) is None
 
     def test_login_does_not_carry_identity_onto_the_new_session(
         self, auth_app, auth_client: TestClient
@@ -707,7 +669,7 @@ class TestEdgarIdentityLockstep:
         assert response.status_code == 200
         minted = self._minted_session_id(response)
         assert minted != prior
-        assert auth_app.state.edgar_identity_store.get(minted) is None
+        assert auth_app.state.edgar_identity_store.get(session_key(minted)) is None
 
     def test_signout_clears_session_edgar_identity(self, auth_app, auth_client: TestClient) -> None:
         _enrol_user(auth_app, auth_proof=b"p" * 32)
@@ -719,20 +681,14 @@ class TestEdgarIdentityLockstep:
         self._seed_identity(auth_app, session_id)
 
         store = auth_app.state.edgar_identity_store
-        assert store.get(session_id) is not None
+        assert store.get(session_key(session_id)) is not None
 
         response = auth_client.delete("/api/auth/session")
         assert response.status_code == 200
-        assert store.get(session_id) is None
+        assert store.get(session_key(session_id)) is None
 
     def test_signout_response_shape_is_unchanged(self, auth_app, auth_client: TestClient) -> None:
-        """Rule **L**: the sign-out body stays ``{cleared: bool}``.
-
-        ``session.py::logout_session`` deliberately carries a second
-        ``cleared_edgar_identity`` field; ``auth.py::sign_out`` does
-        not.  Mirroring it here would be a schema widening, so the
-        asymmetry is pinned rather than left to drift.
-        """
+        """Rule **L**: the sign-out body stays ``{cleared: bool}``."""
         _enrol_user(auth_app, auth_proof=b"p" * 32)
         login = auth_client.post(
             "/api/auth/login",
@@ -745,61 +701,163 @@ class TestEdgarIdentityLockstep:
 
 
 # ---------------------------------------------------------------------------
-# F33 — one set of session-cookie attributes across both routers
+# Server-side sessions (D2, D130, D132; WI-2.2)
 # ---------------------------------------------------------------------------
 
 
-def _cookie_attributes(set_cookie: str) -> dict[str, str]:
-    """``Set-Cookie`` attributes minus the ``name=value`` pair, normalised."""
-    parts = [p.strip() for p in set_cookie.split(";")]
-    attrs: dict[str, str] = {}
-    for part in parts[1:]:
-        key, _, value = part.partition("=")
-        attrs[key.strip().lower()] = value.strip().lower()
-    attrs.pop("expires", None)  # a wall-clock date, not an attribute choice
-    return attrs
+def _password_body(old: bytes, new: bytes) -> dict[str, object]:
+    return {
+        "auth_proof_old": _b64(old),
+        "auth_proof_new": _b64(new),
+        "salt_m": _b64(b"t" * SALT_BYTES),
+        "ciphertext_vault": _b64(b"rewrapped"),
+        "vault_iv": _b64(b"k" * 12),
+        "kdf_algo": "pbkdf2-sha256",
+        "pbkdf2_iterations": 600_000,
+    }
+
+
+def _sign_in_again(auth_app, proof: bytes = b"p" * 32) -> TestClient:
+    """Another browser of alice's."""
+    client = TestClient(auth_app, base_url="https://testserver")
+    body = {"username": "alice", "auth_proof": _b64(proof)}
+    assert client.post("/api/auth/login", json=body).status_code == 200
+    return client
+
+
+def _signed_in(client: TestClient) -> bool:
+    body = {"ciphertext_vault": _b64(b"ct"), "vault_iv": _b64(b"i" * 12)}
+    status = client.post("/api/auth/vault", json=body).status_code
+    assert status in {200, 401}
+    return status == 200
 
 
 @pytest.mark.security
-class TestSessionCookieAttributesMatchAcrossRouters:
-    """``session.py`` (API-key sessions) and ``auth.py`` (user login) both mint
-    and clear the same cookie.  They used to carry separate copies of the
-    cookie helpers "so they could not diverge" — two copies are how they
-    would.  The helpers are shared now; this pins the observable result."""
-
-    def test_minted_cookies_carry_identical_attributes(
+@pytest.mark.decision("D2", "D130", "D132")
+class TestServerSideSessions:
+    def test_the_cookie_has_every_attribute_and_no_short_life(
         self, auth_app, auth_client: TestClient
     ) -> None:
-        via_session = auth_client.post("/api/session")
         _enrol_user(auth_app, auth_proof=b"p" * 32)
-        via_login = auth_client.post(
-            "/api/auth/login",
-            json={"username": "alice", "auth_proof": _b64(b"p" * 32)},
-        )
-        assert via_session.status_code == 201 and via_login.status_code == 200
+        body = {"username": "alice", "auth_proof": _b64(b"p" * 32)}
+        response = auth_client.post("/api/auth/login", json=body)
+        (header,) = response.headers.get_list("set-cookie")
+        value, *attributes = [part.strip() for part in header.split(";")]
+        assert re.fullmatch(rf"{SESSION_COOKIE_NAME}=[A-Za-z0-9_-]{{43}}", value)
+        assert {a.lower() for a in attributes} == {
+            "httponly",
+            "secure",
+            "samesite=strict",
+            "path=/",
+            f"max-age={400 * 24 * 3600}",
+        }
+        assert value.partition("=")[2] not in response.text
+        cleared = auth_client.delete("/api/auth/session").headers["set-cookie"].lower()
+        for attribute in ("max-age=0", "httponly", "secure", "samesite=strict", "path=/"):
+            assert attribute in cleared
 
-        session_attrs = _cookie_attributes(via_session.headers["set-cookie"])
-        login_attrs = _cookie_attributes(via_login.headers["set-cookie"])
-        assert session_attrs == login_attrs
-        assert {"httponly", "secure", "path", "samesite", "max-age"} <= set(session_attrs)
-        assert session_attrs["samesite"] == "strict"
-        assert session_attrs["path"] == "/"
+    def test_a_restart_signs_nobody_out(self, auth_app, auth_client: TestClient) -> None:
+        _login_as_alice(auth_app, auth_client)
+        auth_app.state.session_store = SessionStore(auth_app.state.registry)
+        assert _signed_in(auth_client)
 
-    def test_cleared_cookies_carry_identical_attributes(
+    def test_a_made_up_cookie_is_nobody(self, auth_app, auth_client: TestClient) -> None:
+        _enrol_user(auth_app)
+        for forged in ("A" * 43, "x", "\x7f" * 43, "a" * 5000):
+            assert _vault_update_as(auth_client, forged) == 401, forged[:8]
+
+    def test_sign_out_ends_this_browser_only(self, auth_app, auth_client: TestClient) -> None:
+        _login_as_alice(auth_app, auth_client)
+        phone = _sign_in_again(auth_app)
+        assert auth_client.delete("/api/auth/session").json() == {"cleared": True}
+        assert _signed_in(phone) and not _signed_in(auth_client)
+
+    def test_sign_out_everywhere_ends_every_browser_of_this_account_only(
         self, auth_app, auth_client: TestClient
     ) -> None:
-        auth_client.post("/api/session")
-        via_logout = auth_client.post("/api/session/logout")
-        _login_as_alice(auth_app, auth_client)
-        via_sign_out = auth_client.delete("/api/auth/session")
-        assert via_logout.status_code == 200 and via_sign_out.status_code == 200
+        session_id = _login_as_alice(auth_app, auth_client)
+        phone = _sign_in_again(auth_app)
+        bob = TestClient(auth_app, base_url="https://testserver")
+        _enrol_user(auth_app, username="bob", auth_proof=b"b" * 32)
+        body = {"username": "bob", "auth_proof": _b64(b"b" * 32)}
+        assert bob.post("/api/auth/login", json=body).status_code == 200
+        identities = auth_app.state.edgar_identity_store
+        for client in (auth_client, phone, bob):
+            ada = {"name": "Ada", "email": "ada@example.com"}
+            assert client.post("/api/session/edgar", json=ada).status_code == 201
 
-        logout_attrs = _cookie_attributes(via_logout.headers["set-cookie"])
-        sign_out_attrs = _cookie_attributes(via_sign_out.headers["set-cookie"])
-        assert logout_attrs == sign_out_attrs
-        assert logout_attrs["max-age"] == "0"
-        # A clearing cookie must match the set cookie's attributes, or a
-        # browser may keep the original.
-        assert {"httponly", "secure"} <= set(logout_attrs)
-        assert logout_attrs["samesite"] == "strict"
-        assert logout_attrs["path"] == "/"
+        response = phone.delete("/api/auth/sessions")
+        assert (response.status_code, response.json()) == (200, {"ended": 2})
+        assert "max-age=0" in response.headers["set-cookie"].lower()
+        assert not _signed_in(phone) and not _signed_in(auth_client) and _signed_in(bob)
+        assert identities.get(session_key(session_id)) is None
+        assert len(identities._entries) == 1
+        assert phone.delete("/api/auth/sessions").status_code == 401
+
+    def test_a_password_change_ends_every_other_session(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        old_id = _login_as_alice(auth_app, auth_client)
+        thief = _sign_in_again(auth_app)
+        body = _password_body(b"p" * 32, b"n" * 32)
+        response = auth_client.post("/api/auth/password", json=body)
+        assert (response.status_code, response.json()) == (200, {"rotated": True})
+        assert not _signed_in(thief)
+        # The browser that changed it stays signed in, under a new ID.
+        assert _signed_in(auth_client)
+        assert _minted_session_id(response) != old_id
+        assert _vault_update_as(auth_client, old_id) == 401
+
+    def test_a_refused_password_change_ends_nothing(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        _login_as_alice(auth_app, auth_client)
+        phone = _sign_in_again(auth_app)
+        body = _password_body(b"wrong" * 6 + b"xx", b"n" * 32)
+        assert auth_client.post("/api/auth/password", json=body).status_code == 401
+        assert _signed_in(phone) and _signed_in(auth_client)
+
+    def test_recovering_the_account_ends_every_session(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        _login_as_alice(auth_app, auth_client)
+        link = auth_app.state.user_store.recover("alice")
+        # Not before the link is used: issuing one is not proof of anything.
+        assert _signed_in(auth_client)
+        body = {
+            "token": link.token,
+            "salt_m": _b64(b"s" * SALT_BYTES),
+            "auth_proof": _b64(b"n" * 32),
+            "ciphertext_vault": _b64(b"empty"),
+            "vault_iv": _b64(b"i" * 12),
+            "kdf_algo": "pbkdf2-sha256",
+            "pbkdf2_iterations": 600_000,
+        }
+        assert auth_client.post("/api/auth/enrol", json=body).status_code == 201
+        assert not _signed_in(auth_client)
+
+    def test_no_session_id_reaches_a_log_line(
+        self, auth_app, auth_client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Neither raw nor masked: not even its last four characters (G-1.8 c)."""
+        package_logger = logging.getLogger(LOGGER_NAME)
+        prior, package_logger.propagate = package_logger.propagate, True
+        try:
+            with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+                session_id = _login_as_alice(auth_app, auth_client)
+                ada = {"name": "Ada", "email": "ada@example.com"}
+                auth_client.post("/api/session/edgar", json=ada)
+                auth_client.delete("/api/session/edgar")
+                for _ in range(8):
+                    key = {"provider": "openai", "api_key": ""}
+                    auth_client.post("/api/providers/validate", json=key)
+                auth_client.delete("/api/auth/session")
+        finally:
+            package_logger.propagate = prior
+        logged = "\n".join(record.getMessage() for record in caplog.records)
+        key = session_key(session_id)
+        reference = session_reference(key)
+        for line in ("session_create", "session_end", "edgar_identity_set", "Rate limit exceeded"):
+            assert any(line in x and reference in x for x in logged.splitlines()), line
+        assert session_id[:6] not in logged and key[:8] not in logged
+        assert mask_secret(session_id) not in logged

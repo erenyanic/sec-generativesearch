@@ -43,6 +43,7 @@ from sec_generative_search.api.errors import install_error_handlers
 from sec_generative_search.api.middleware import (
     ContentSizeLimitMiddleware,
     CorrelationIdMiddleware,
+    OriginCheckMiddleware,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
@@ -64,7 +65,6 @@ from sec_generative_search.api.routes.users import router as users_router
 from sec_generative_search.api.tasks import TaskManager, run_retention_eviction_safe
 from sec_generative_search.api.websocket import router as websocket_router
 from sec_generative_search.config.settings import get_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import ConfigurationError, DatabaseUnavailableError
 from sec_generative_search.core.logging import get_logger
@@ -78,6 +78,7 @@ from sec_generative_search.database.postgres import (
     close_process_pool,
     process_pool,
 )
+from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from sec_generative_search.pipeline.fetch import FilingFetcher
 from sec_generative_search.pipeline.orchestrator import PipelineOrchestrator
@@ -153,7 +154,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     4. ``MetadataRegistry`` — on the pool.
     5. ``FilingStore`` — coordinator over ChromaDB and the registry.
     6. ``RetrievalService`` — pre-built single-query primitive.
-    7. ``InMemorySessionCredentialStore`` — in-memory session store.
+    7. ``SessionStore`` — server-side sessions, on the pool.
     8. ``EncryptedCredentialStore`` — optional, gated by settings.
     9. ``UserStore`` — the user tier, on the pool.
     """
@@ -200,20 +201,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 6. Retrieval — pre-built; provider-neutral by design.
     retrieval_service = RetrievalService(embedder=embedder, chroma_client=chroma)
 
-    # 7. In-memory session credential store.  TTL mirrors the cookie's
-    # ``Max-Age`` so a credential — or the user-tier ``session_id →
-    # user_id`` binding it also carries — cannot outlive the cookie that
-    # points at it (lazy eviction; no background thread).
-    session_store = InMemorySessionCredentialStore(
-        ttl_seconds=settings.api.session_ttl_seconds,
-    )
+    # 7. Server-side sessions, on the pool (D2).
+    session_store = SessionStore(registry)
 
-    # 7b. In-memory per-session EDGAR identity store. Same TTL as the
-    # credential store so the (name, email) tuple cannot outlive the
-    # cookie that points at it.
-    edgar_identity_store = InMemorySessionEdgarIdentityStore(
-        ttl_seconds=settings.api.session_ttl_seconds,
-    )
+    # 7b. The EDGAR identity of each session, in memory until step 4 (D128).
+    edgar_identity_store = InMemorySessionEdgarIdentityStore()
 
     # 8. Optional stored-credential store, column-encrypted under the key
     # ring opened above.
@@ -392,7 +384,10 @@ def create_app() -> FastAPI:
     #   5. ContentSizeLimitMiddleware — cheap reject on the body stream;
     #                                  shares the rate limiter's cached
     #                                  per-route policy resolution.
+    #   6. OriginCheckMiddleware     — refuses another site's request that
+    #                                  changes data, before the route.
     # ------------------------------------------------------------------
+    app.add_middleware(OriginCheckMiddleware)
     app.add_middleware(ContentSizeLimitMiddleware)
     app.add_middleware(
         RateLimitMiddleware,

@@ -24,8 +24,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sec_generative_search.config.settings import reload_settings
-from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
+from tests.conftest import MemorySessions
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +58,7 @@ def _build_test_app(*, env: dict[str, str] | None = None):
     app = create_app()
     # Stub the singletons the route surface reads. Heavier wiring is
     # added per-test via the ``stub_state`` fixture when needed.
-    app.state.session_store = InMemorySessionCredentialStore(ttl_seconds=3600)
+    app.state.session_store = MemorySessions()
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     return app

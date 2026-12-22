@@ -25,11 +25,11 @@ load-bearing differences.
    to assert no key-shaped name on :class:`TaskInfo`.
 
 3. **Session-scoped ownership**
-   :class:`TaskInfo` carries the server-minted ``session_id`` from the
+   :class:`TaskInfo` carries the account that started it (``owner_id``) from the
    cookie at create time so the route layer can isolate ``GET /api/ingest/tasks`` /
    ``GET /api/ingest/tasks/{id}`` / ``DELETE /api/ingest/tasks/{id}``
    per tenant.  The manager itself does *not* gate on session — it
-   exposes :meth:`list_tasks_for_session` as a convenience and lets the
+   exposes :meth:`list_tasks_for_owner` as a convenience and lets the
    route choose whether to surface a foreign task as ``404`` or hide it
    entirely.
 
@@ -327,7 +327,7 @@ class TaskInfo:
     :attr:`TaskManager._task_resolvers` and is cleared in the worker's
     ``finally`` block.
 
-    ``session_id`` carries the server-minted ownership key so routes can
+    ``owner_id`` is the account that started the task (D3), so routes can
     filter tasks per tenant. The ``_message_queue`` field carries
     WebSocket messages from the worker thread to the async consumer.
     """
@@ -341,10 +341,10 @@ class TaskInfo:
     start_date: str | None = None
     end_date: str | None = None
 
-    # Server-minted session_id from the cookie. ``None`` when no session
+    # The signed-in account. ``None`` when no session
     # is available — the route layer collapses ownership checks in that
     # case.
-    session_id: str | None = None
+    owner_id: int | None = None
 
     state: TaskState = TaskState.PENDING
     progress: TaskProgress = field(default_factory=TaskProgress)
@@ -437,7 +437,7 @@ class TaskManager:
 
         - :meth:`create_task` — enqueue a new ingest; spawns a daemon
           worker thread immediately. Returns the task id.
-        - :meth:`get_task` / :meth:`list_tasks` / :meth:`list_tasks_for_session`
+        - :meth:`get_task` / :meth:`list_tasks` / :meth:`list_tasks_for_owner`
           — read-side queries; cheap, lazy-evict stale terminal tasks
           on entry.
         - :meth:`cancel_task` — sets the task's ``cancel_event``; the
@@ -517,15 +517,14 @@ class TaskManager:
         year: int | None = None,
         start_date: str | None = None,
         end_date: str | None = None,
-        session_id: str | None = None,
+        owner_id: int | None = None,
         edgar_identity_resolver: EdgarIdentityResolver | None = None,
     ) -> str:
         """Enqueue a new ingestion task and start its worker thread.
 
-        ``session_id`` carries the server-minted cookie value when one
-        is available; the route layer uses it later for per-tenant
-        ownership filtering. Passing ``None`` is the documented
-        Scenario-A behaviour (no API_KEY, single tenant).
+        ``owner_id`` is the signed-in account; the route layer uses it
+        later to decide whose task this is. ``None`` is a caller without
+        an account: the shared operator keys, until WI-2.9.
 
         ``edgar_identity_resolver`` is called by the worker before each
         EDGAR-bound operation. The callable is held off
@@ -555,7 +554,7 @@ class TaskManager:
             year=year,
             start_date=start_date,
             end_date=end_date,
-            session_id=session_id,
+            owner_id=owner_id,
         )
 
         # One critical section for the maintenance gate, the capacity check
@@ -629,18 +628,14 @@ class TaskManager:
         with self._lock:
             return list(self._tasks.values())
 
-    def list_tasks_for_session(self, session_id: str | None) -> list[TaskInfo]:
-        """Return tasks owned by ``session_id``.
+    def list_tasks_for_owner(self, owner_id: int | None) -> list[TaskInfo]:
+        """Return the tasks an account started.
 
-        ``session_id=None`` returns tasks created without a session
-        cookie (the Scenario-A single-tenant case). Filtering happens
-        here rather than at the route so the manager owns the
-        ownership-key shape — a future change (eg. ``user_id`` post-SSO)
-        is a one-method swap.
+        ``None`` returns those started without an account.
         """
         self._evict_stale_locked()
         with self._lock:
-            return [t for t in self._tasks.values() if t.session_id == session_id]
+            return [t for t in self._tasks.values() if t.owner_id == owner_id]
 
     def cancel_task(self, task_id: str) -> bool:
         """Request cancellation of a pending or running task.
@@ -1617,7 +1612,6 @@ class TaskManager:
         Called on every read / create. The persisted ``task_history``
         row is the long-term store; the in-memory entry is a cache for
         polling clients. The pattern mirrors
-        :class:`InMemorySessionCredentialStore` and
         :class:`InMemorySessionEdgarIdentityStore` — every short-lived
         in-memory store in this codebase evicts lazily rather than
         running a background timer.

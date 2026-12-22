@@ -12,10 +12,9 @@ Security contract:
             :func:`~sec_generative_search.core.security.secure_compare` —
             never ``==``, never a bare ``hmac.compare_digest`` (which raises
             ``TypeError`` on a non-ASCII ``str``: a 500 instead of a 401).
-        - ``session_id`` extracted from the cookie is validated against the
-            mint policy: a non-empty URL-safe base64 string of at least 32
-            characters before it is accepted as a key into the session store.
-            Browser-supplied or forged shapes round-trip as "no session".
+        - The session cookie is worth only what the ``sessions`` table says of
+            it (:func:`get_current_session`); its raw value goes to the session
+            store and back into the cookie, never into a log line.
         - ``X-Provider-Key-{provider}`` header values are parsed into a
             per-request map and consulted as the outermost tier of the
             resolver chain. The header-name suffix is shape-checked against
@@ -28,11 +27,10 @@ Security contract:
 from __future__ import annotations
 
 import re
-import secrets
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
-from fastapi import Depends, Request, Response, Security
+from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.params import Depends as DependsParam
 from fastapi.security import APIKeyHeader
 from starlette.requests import HTTPConnection
@@ -42,10 +40,8 @@ from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.credentials import (
     ApiKeyResolver,
     CredentialStore,
-    InMemorySessionCredentialStore,
     chain_resolvers,
     encrypted_user_resolver,
-    session_resolver,
 )
 from sec_generative_search.core.edgar_identity import (
     EdgarIdentity,
@@ -55,6 +51,7 @@ from sec_generative_search.core.edgar_identity import (
 )
 from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret, secure_compare
+from sec_generative_search.database.sessions import Session, SessionStore
 from sec_generative_search.providers.factory import default_api_key_resolver
 
 if TYPE_CHECKING:
@@ -74,13 +71,12 @@ __all__ = [
     "EDGAR_NAME_HEADER",
     "PROVIDER_KEY_HEADER_PREFIX",
     "SESSION_COOKIE_NAME",
-    "SESSION_ID_BYTES",
     "admin_route_dependencies",
     "clear_session_cookie",
     "client_ip",
     "extract_edgar_headers",
-    "extract_session_id",
     "get_chroma",
+    "get_current_session",
     "get_edgar_identity",
     "get_edgar_identity_store",
     "get_embedder",
@@ -89,16 +85,17 @@ __all__ = [
     "get_login_username_window",
     "get_registry",
     "get_retrieval_service",
-    "get_session_id",
     "get_session_store",
     "get_task_manager",
+    "get_task_owner",
     "get_user_store",
     "header_resolver",
     "is_admin_request",
-    "is_valid_session_id_shape",
-    "mint_session_id",
     "parse_provider_key_headers",
+    "read_session_cookie",
     "request_scoped_resolver",
+    "require_session",
+    "require_session_store",
     "require_user_store",
     "set_session_cookie",
     "verify_admin_key",
@@ -109,13 +106,13 @@ __all__ = [
 logger = get_logger(__name__)
 
 
-# Cookie name for the server-minted ``session_id``.
+# The session cookie's name.  Defined here and nowhere else: the frontend passes
+# the cookie on without knowing it.
 SESSION_COOKIE_NAME = "sec_rag_session"
 
-# ``secrets.token_urlsafe`` byte count for a server-minted ``session_id``:
-# 43 URL-safe characters, 256 bits of entropy — the shape
-# ``extract_session_id`` accepts.  This is the floor; never weaken it.
-SESSION_ID_BYTES = 32
+# Browsers keep a cookie for at most 400 days, whatever the server asks for.  This
+# is what "no time limit" (D130) can mean for one: sign in again after that.
+_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 
 
 # ---------------------------------------------------------------------------
@@ -125,25 +122,19 @@ SESSION_ID_BYTES = 32
 # ---------------------------------------------------------------------------
 
 
-def mint_session_id() -> str:
-    """Generate a fresh server-minted ``session_id``."""
-    return secrets.token_urlsafe(SESSION_ID_BYTES)
-
-
-def set_session_cookie(response: Response, session_id: str, *, max_age: int) -> None:
-    """Apply the session cookie with its unconditional security attributes.
+def set_session_cookie(response: Response, raw_id: str) -> None:
+    """Hand the browser its session ID, with unconditional security attributes.
 
     ``Secure`` and ``HttpOnly`` are unconditional.  ``SameSite=Strict``
-    is the strongest mode FastAPI/Starlette expose — same-site form
-    submissions and cross-origin XHR cannot send the cookie at all,
-    which is exactly what we want for credentialed routes.  Both
-    ``session.py`` (API-key sessions) and ``auth.py`` (user login) call
-    this — never re-fork it.
+    is the strongest mode there is: another site's page cannot make a
+    browser send the cookie.  The one place the cookie is set; never
+    re-fork it.
     """
+    absolute = get_settings().api.session_absolute_seconds
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
-        value=session_id,
-        max_age=max_age,
+        value=raw_id,
+        max_age=min(absolute or _COOKIE_MAX_AGE_SECONDS, _COOKIE_MAX_AGE_SECONDS),
         path="/",
         httponly=True,
         secure=True,
@@ -325,66 +316,6 @@ def admin_route_dependencies() -> list[DependsParam]:
 
 
 # ---------------------------------------------------------------------------
-# session_id extraction
-# ---------------------------------------------------------------------------
-
-
-# ``secrets.token_urlsafe(32)`` produces a 43-character base64-url string.
-# We accept anything within a generous bound so the helper does not
-# accidentally reject legitimate values produced by future mints with
-# different lengths, but we DO reject obviously forged shapes (empty,
-# whitespace-only, longer than any reasonable token, control characters).
-_MIN_SESSION_ID_LEN = 32
-_MAX_SESSION_ID_LEN = 256
-_VALID_SESSION_ID_CHARS = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
-
-
-def is_valid_session_id_shape(raw: str | None) -> bool:
-    """Return ``True`` when ``raw`` matches the server-mint shape.
-
-    The shape check is the only seam between a browser-supplied cookie
-    value and the credential / EDGAR / task stores; both the HTTP
-    resolver (:func:`extract_session_id`) and the WebSocket route call
-    through here so a single change to the alphabet or length bound
-    propagates everywhere.
-
-    ``None`` and any out-of-bound / non-alphabet value rounds to
-    ``False`` rather than raising — the resolver chain treats a forged
-    shape identically to "no session" so the next tier can take over.
-    """
-    if raw is None:
-        return False
-    if not (_MIN_SESSION_ID_LEN <= len(raw) <= _MAX_SESSION_ID_LEN):
-        return False
-    return all(ch in _VALID_SESSION_ID_CHARS for ch in raw)
-
-
-def extract_session_id(request: Request) -> str | None:
-    """Return the validated ``session_id`` cookie value, or ``None``.
-
-    Returns ``None`` (rather than raising) for absent or syntactically
-    invalid cookies so the resolver chain can fall through to the next
-    tier.  A *forged* cookie shape is treated identically to *no*
-    cookie — neither resolves to a credential.
-
-    The shape check is *not* a substitute for server-side minting.  It
-    only rejects values that obviously did not come out of
-    ``secrets.token_urlsafe(32)``; a sufficiently motivated attacker
-    who guesses a real token still has every other layer (TTL, audit
-    log, store contents) to bypass.
-    """
-    raw = request.cookies.get(SESSION_COOKIE_NAME)
-    if not is_valid_session_id_shape(raw):
-        return None
-    return raw
-
-
-def get_session_id(request: Request) -> str | None:
-    """``Depends()``-friendly wrapper around :func:`extract_session_id`."""
-    return extract_session_id(request)
-
-
-# ---------------------------------------------------------------------------
 # Singleton state providers
 # ---------------------------------------------------------------------------
 
@@ -409,8 +340,73 @@ def get_retrieval_service(request: Request) -> RetrievalService:
     return request.app.state.retrieval_service
 
 
-def get_session_store(request: Request) -> InMemorySessionCredentialStore:
-    return request.app.state.session_store
+def get_session_store(request: Request) -> SessionStore | None:
+    """The PostgreSQL session store, or ``None`` in an app built without one."""
+    return getattr(request.app.state, "session_store", None)
+
+
+def require_session_store(request: Request) -> SessionStore:
+    """The session store, or the same ``503`` as a missing user tier."""
+    store = get_session_store(request)
+    if store is None:
+        raise http_error(
+            status_code=503,
+            error="user_tier_disabled",
+            message="User-tier authentication is not available on this deployment.",
+        )
+    return store
+
+
+def read_session_cookie(connection: HTTPConnection) -> str | None:
+    """The raw cookie value (HTTP or WebSocket).  For the session store only."""
+    return connection.cookies.get(SESSION_COOKIE_NAME) or None
+
+
+def get_current_session(request: Request) -> Session | None:
+    """Who is signed in, or ``None``.  Queries PostgreSQL if there is a cookie.
+
+    A plain ``def``: FastAPI runs it in a thread, once per request.  An outage
+    reaches the caller as ``503``, never as ``None`` (D74).
+    """
+    raw = read_session_cookie(request)
+    store = get_session_store(request)
+    if raw is None or store is None:
+        return None
+    return store.resolve(raw)
+
+
+def _session_required() -> HTTPException:
+    return http_error(
+        status_code=401,
+        error="session_required",
+        message="No active session.",
+        hint="Sign in again.",
+    )
+
+
+def require_session(
+    session: Session | None = Depends(get_current_session),
+) -> Session:
+    """The live session, or ``401 session_required``."""
+    if session is None:
+        raise _session_required()
+    return session
+
+
+def get_task_owner(
+    request: Request, session: Session | None = Depends(get_current_session)
+) -> int | None:
+    """The account whose ingest tasks this request may see (D3).
+
+    ``None`` is a caller who sent no session cookie at all: the shared operator
+    keys, until WI-2.9.  A cookie whose session has ended is refused instead of
+    falling back to those shared tasks.
+    """
+    if session is not None:
+        return session.user_id
+    if read_session_cookie(request) is not None:
+        raise _session_required()
+    return None
 
 
 def get_encrypted_credential_store(request: Request) -> CredentialStore | None:
@@ -508,6 +504,7 @@ def extract_edgar_headers(request: Request) -> EdgarIdentity | None:
 
 def get_edgar_identity(
     request: Request,
+    session: Session | None = Depends(get_current_session),
     store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
 ) -> EdgarIdentity:
     """Resolve the EDGAR identity for the current request.
@@ -517,9 +514,8 @@ def get_edgar_identity(
     1. **Headers** (``X-Edgar-Name`` + ``X-Edgar-Email``) — short-lived,
        per-request override.  Both headers must be present together;
        a partial pair falls through to the next tier.
-    2. **Session store** keyed by the validated ``session_id`` cookie,
-       when one was previously registered via
-       ``POST /api/session/edgar``.
+    2. **Session store** keyed by the live session, when an identity was
+       registered via ``POST /api/session/edgar``.
     3. **Admin-env fallback** — :envvar:`EDGAR_IDENTITY_NAME` +
        :envvar:`EDGAR_IDENTITY_EMAIL` — only consulted when
        :envvar:`API_EDGAR_SESSION_REQUIRED` is ``false`` (Scenario A).
@@ -532,7 +528,7 @@ def get_edgar_identity(
           configured either → 503 ``edgar_identity_unavailable``.
 
     Audit-log: emits a single ``edgar_identity_resolved`` line carrying
-    the resolver tier name and the masked session-id tail when the
+    the resolver tier name and the session's reference when the
     session tier hits.  Name and email values are never logged.
     """
     settings = get_settings()
@@ -545,13 +541,12 @@ def get_edgar_identity(
         return header_identity
 
     # Tier 2 — session store.
-    session_id = extract_session_id(request)
-    if session_id is not None:
-        stored = store.get(session_id)
+    if session is not None:
+        stored = store.get(session.key)
         if stored is not None:
             audit_log(
                 "edgar_identity_resolved",
-                detail=(f"resolver=session session_id_tail={mask_secret(session_id)}"),
+                detail=f"resolver=session session={session.reference}",
             )
             return stored
 
@@ -642,9 +637,9 @@ def parse_provider_key_headers(
 def header_resolver(headers_map: Mapping[str, str]) -> ApiKeyResolver:
     """Adapt a parsed header map to the ``ApiKeyResolver`` shape.
 
-    Mirrors :func:`session_resolver` / :func:`encrypted_user_resolver`:
-    on each non-``None`` hit emit a single ``credential_resolved`` audit
-    line carrying only ``mask_secret``-tailed values, so a credential's
+    Mirrors :func:`encrypted_user_resolver`: on each non-``None`` hit emit a
+    single ``credential_resolved`` audit line carrying only
+    ``mask_secret``-tailed values, so a credential's
     actually-resolved-from-header lineage is greppable in operator logs.
 
     The map is consumed by reference; callers MUST treat it as
@@ -685,13 +680,11 @@ def request_scoped_resolver(
     2. ``extra_resolvers`` — caller-supplied front of the chain. Used
        by tests and by future surfaces that need a tier in front of the
        header layer; production routes pass nothing.
-    3. **Session store** keyed by the validated ``session_id`` cookie,
-       when present.
-    4. **Encrypted user store** keyed by ``ADMIN_USER_ID`` when both
+    3. **Encrypted user store** keyed by ``ADMIN_USER_ID`` when both
        (a) the store exists on ``app.state`` and (b) the request is
        admin-authenticated. Until multi-user auth lands the encrypted
        tier is admin-only by design.
-    5. ``default_api_key_resolver`` — process-environment fallback.
+    4. ``default_api_key_resolver`` — process-environment fallback.
 
     Returns a callable of the
     :data:`~sec_generative_search.providers.factory.ApiKeyResolver`
@@ -706,12 +699,6 @@ def request_scoped_resolver(
 
     if extra_resolvers is not None:
         chain.append(extra_resolvers)
-
-    session_id = extract_session_id(request)
-    if session_id is not None:
-        store = getattr(request.app.state, "session_store", None)
-        if store is not None:
-            chain.append(session_resolver(store, session_id))
 
     encrypted = getattr(request.app.state, "encrypted_credential_store", None)
     if encrypted is not None and is_admin_request(request):

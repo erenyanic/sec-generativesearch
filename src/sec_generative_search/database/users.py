@@ -107,6 +107,7 @@ from sec_generative_search.core.user_auth import (
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
+from sec_generative_search.database.sessions import end_sessions_of
 
 __all__ = [
     "DEFAULT_LOCKOUT_THRESHOLD",
@@ -457,6 +458,8 @@ class UserStore:
                     ).fetchone()
                     if row is None:
                         raise EnrolmentTokenError("The account no longer exists.")
+                    # Whoever knew the old password is signed out everywhere.
+                    end_sessions_of(conn, int(row[0]))
                 else:
                     row = conn.execute(
                         "INSERT INTO users (username, role, ciphertext_vault, vault_iv) "
@@ -555,7 +558,8 @@ class UserStore:
         return changed
 
     def delete_user(self, user_id: int) -> bool:
-        """Hard delete an account: its password, vault and any pending link go too.
+        """Hard delete an account: its password, vault, sessions and any
+        pending link go too.
 
         Operator-driven via ``DELETE /api/admin/users/{id}`` — the wipe
         is unambiguous and forces a fresh enrolment for that username.
@@ -757,7 +761,8 @@ class UserStore:
         Password change re-derives ``salt_M``, the KEK, and the
         ciphertext blob client-side; the server-side write must land
         all of them in one transaction so a partial update cannot lock
-        the user out.
+        the user out. Every session of the account ends in the same
+        transaction (D2); the caller opens a new one for this browser.
 
         ``kdf_algo`` is forward-only — the route layer enforces that
         the new algorithm sorts ``>=`` the current one (or is the same).
@@ -781,6 +786,7 @@ class UserStore:
                         "UPDATE users SET ciphertext_vault = %s, vault_iv = %s WHERE id = %s",
                         (ciphertext_vault, vault_iv, user_id),
                     )
+                    end_sessions_of(conn, user_id)
         except psycopg.Error as exc:
             raise database_error("Failed to update password", exc) from None
         if updated:

@@ -115,10 +115,7 @@ class EncryptedCredentialStore:
 
         if not db_settings.persist_provider_credentials:
             raise ConfigurationError(
-                "EncryptedCredentialStore requires "
-                "DB_PERSIST_PROVIDER_CREDENTIALS=true.  Either enable "
-                "the toggle or use the in-memory session store via "
-                "`InMemorySessionCredentialStore` instead."
+                "EncryptedCredentialStore requires DB_PERSIST_PROVIDER_CREDENTIALS=true."
             )
         self._pool = registry.pool
         self._ring = key_ring if key_ring is not None else process_key_ring(self._pool)

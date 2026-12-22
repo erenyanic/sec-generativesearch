@@ -7,7 +7,7 @@
 //  - client-set X-API-Key / X-Admin-Key headers are stripped, not merged
 //  - path-traversal segments are rejected
 //  - non-allow-listed backend paths are 403'd before reaching the network
-//  - backend session_id cookie is forwarded; admin_session cookie is not
+//  - every cookie is forwarded except admin_session
 
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -163,20 +163,16 @@ describe("path allow-list", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("allow-lists session-tier routes (mint, logout, edgar)", async () => {
-    const fetchMock = vi.fn(
-      async () => new Response("{}", { status: 200 }),
-    );
+  it("[D2] allow-lists session/edgar and no other session route", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
-
-    for (const path of [["session"], ["session", "logout"], ["session", "edgar"]]) {
-      const res = await callHandler("POST", path, {
-        cookies: { [ADMIN_SESSION_COOKIE]: id },
-      });
-      expect(res.status).toBe(200);
-    }
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const statusOf = async (path: string[]): Promise<number> =>
+      (await callHandler("POST", path, { cookies: { [ADMIN_SESSION_COOKIE]: id } })).status;
+    expect(await statusOf(["session", "edgar"])).toBe(200);
+    expect(await statusOf(["session"])).toBe(403);
+    expect(await statusOf(["session", "logout"])).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("allow-lists rag/ (plan + stream)", async () => {
@@ -377,22 +373,19 @@ describe("header injection", () => {
     expect(headers.get("x-forwarded-proto")).toBeNull();
   });
 
-  it("forwards backend session_id cookie but never the admin_session cookie", async () => {
-    const fetchMock = mockBackend();
-    const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
+  it("[D2] forwards every cookie but its own, so the backend alone names the session cookie", async () => {
+    // It used to forward only `session_id`, a name the backend never used, so
+    // no request from the UI carried a session (G-1.2).
+    const fetchMock = vi.fn(
+      async (_url: string, _init: RequestInit) => new Response("{}", { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const operator = createSession("api-key-value", "admin-key-value");
     await callHandler("GET", ["filings"], {
-      cookies: {
-        [ADMIN_SESSION_COOKIE]: id,
-        session_id: "backend-cookie-xyz",
-      },
+      cookies: { [ADMIN_SESSION_COOKIE]: operator, sec_rag_session: "S".repeat(43) },
     });
-    const firstCall = fetchMock.mock.calls[0];
-    expect(firstCall).toBeDefined();
-    const [, init] = firstCall as unknown as [string, RequestInit];
-    const headers = new Headers(init.headers as HeadersInit);
-    const cookie = headers.get("cookie") ?? "";
-    expect(cookie).toContain("session_id=backend-cookie-xyz");
-    expect(cookie).not.toContain(ADMIN_SESSION_COOKIE);
+    const sent = new Headers(fetchMock.mock.calls[0]![1].headers).get("cookie");
+    expect(sent).toBe(`sec_rag_session=${"S".repeat(43)}`);
   });
 
   it("preserves the trailing slash on the backend path", async () => {
@@ -443,7 +436,7 @@ describe("header injection", () => {
   });
 
   it("forwards Set-Cookie from the backend without collapsing multi-value cookies", async () => {
-    // The backend session_id cookie must reach the browser intact —
+    // The backend session cookie must reach the browser intact —
     // `Headers.forEach` collapses multi-Set-Cookie into a comma-joined
     // value, so we route through `getSetCookie()` in the proxy.
     const upstream = new Response("{}", {
@@ -452,7 +445,7 @@ describe("header injection", () => {
     });
     upstream.headers.append(
       "Set-Cookie",
-      "session_id=abc123; HttpOnly; Secure; SameSite=Strict; Path=/",
+      "sec_rag_session=abc123; HttpOnly; Secure; SameSite=Strict; Path=/",
     );
     upstream.headers.append(
       "Set-Cookie",
@@ -462,12 +455,12 @@ describe("header injection", () => {
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
     const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
-    const res = await callHandler("POST", ["session"], {
+    const res = await callHandler("POST", ["auth", "login"], {
       cookies: { [ADMIN_SESSION_COOKIE]: id },
     });
     const cookies = res.headers.getSetCookie();
     expect(cookies).toHaveLength(2);
-    expect(cookies[0]).toContain("session_id=abc123");
+    expect(cookies[0]).toContain("sec_rag_session=abc123");
     expect(cookies[0]).toContain("HttpOnly");
     expect(cookies[1]).toContain("other_flag=on");
   });

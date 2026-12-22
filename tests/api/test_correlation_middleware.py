@@ -54,8 +54,9 @@ class TestCorrelationIdMiddleware:
         # proving the correlation middleware sits outside the content-size
         # limiter in the stack.
         oversize = 2 * 1024 * 1024
-        response = api_client.post(
-            "/api/session",
+        response = api_client.request(
+            "DELETE",
+            "/api/auth/session",
             content=b"x" * oversize,
             headers={"content-length": str(oversize)},
         )

@@ -277,7 +277,7 @@ def client(
     with migrated_database.connect(migrated_database.owner) as conn:
         conn.execute(
             "TRUNCATE filings, task_history, provider_credentials, users, "
-            "password_credentials, pending_accounts"
+            "password_credentials, pending_accounts, sessions"
         )
         conn.execute("TRUNCATE column_data_keys")
     (tmp_path / "master").write_text(secrets.token_hex(32), encoding="utf-8")
@@ -344,6 +344,10 @@ _NEEDS_THE_DATABASE: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/auth/login", {**_LOGIN, "auth_proof": _b64(b"wrong" * 6 + b"xx")}),
     ("POST", "/api/auth/vault", _VAULT),
     ("POST", "/api/auth/password", _PASSWORD),
+    ("POST", "/api/session/edgar", {"name": "Ada", "email": "ada@example.com"}),
+    ("DELETE", "/api/auth/session", None),
+    ("DELETE", "/api/auth/sessions", None),
+    ("GET", "/api/ingest/tasks", None),
     ("POST", "/api/admin/users", {"username": "bob"}),
     ("DELETE", "/api/admin/users/1", None),
     ("POST", "/api/admin/users/1/unlock", None),
@@ -624,7 +628,12 @@ def test_an_outage_while_the_user_store_opens_refuses_the_start(
 _DATABASE_DEPENDENCIES = {
     "get_encrypted_credential_store",
     "get_filing_store",
+    "get_current_session",
     "get_registry",
+    "get_session_store",
+    "get_task_owner",
+    "require_session",
+    "require_session_store",
     "get_task_manager",
     "get_user_store",
 }

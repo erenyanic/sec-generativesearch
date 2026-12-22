@@ -9,6 +9,8 @@ Contents:
         - :class:`DataTier` — formal data classification model.
         - :func:`mask_secret` — partial masking for log/error output.
         - :func:`secure_compare` — constant-time secret comparison.
+        - :func:`session_key`, :func:`session_reference` — the hash that
+          stands for a session ID, and what a log line may say of it.
     - :func:`sanitize_retrieved_context` — neutralise prompt-injection
             control tokens in retrieved filing text.
 
@@ -30,6 +32,7 @@ Design notes:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import re
 from enum import Enum
@@ -40,6 +43,8 @@ __all__ = [
     "mask_secret",
     "sanitize_retrieved_context",
     "secure_compare",
+    "session_key",
+    "session_reference",
 ]
 
 
@@ -73,6 +78,28 @@ class DataTier(Enum):
     PUBLIC = "public"
     APP_GENERATED = "app_generated"
     USER_GENERATED = "user_generated"
+
+
+# ---------------------------------------------------------------------------
+# Session identity
+# ---------------------------------------------------------------------------
+
+
+def session_key(raw_id: str) -> str:
+    """SHA-256 of a session ID, in hex: what the server stores and compares.
+
+    A plain hash is enough because the ID is 256 random bits.
+    """
+    return hashlib.sha256(raw_id.encode("utf-8")).hexdigest()
+
+
+def session_reference(key: str) -> str:
+    """A short name for a session in a log line, made from its :func:`session_key`.
+
+    Hashed once more, so the line holds no part of the ID or of the stored
+    key; it only ties lines about one session together.
+    """
+    return hashlib.sha256(b"sec-gs/session-reference/v1" + key.encode("utf-8")).hexdigest()[:12]
 
 
 # ---------------------------------------------------------------------------

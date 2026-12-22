@@ -14,7 +14,7 @@ Rewritten against the current package seams:
             via the ``ingest`` category. The bespoke per-IP cooldown dict and
             ``INGEST_COOLDOWN_SECONDS`` are gone.
         - Session-scoped ownership: ``GET /api/ingest/tasks`` only returns
-            tasks owned by the current ``session_id``; lookups / cancels for
+            tasks the signed-in account started; lookups / cancels for
             tasks owned by another session surface as ``404 not_found`` rather
             than ``403`` so the route never confirms that a foreign task
             exists (information-leak prophylaxis).
@@ -54,9 +54,9 @@ from fastapi import APIRouter, Depends, Path, Request
 
 from sec_generative_search.api.dependencies import (
     client_ip,
-    extract_session_id,
     get_edgar_identity,
     get_task_manager,
+    get_task_owner,
     verify_api_key,
 )
 from sec_generative_search.api.errors import http_error
@@ -140,6 +140,7 @@ def _create_task(
     body: IngestRequest,
     manager: TaskManager,
     identity: EdgarIdentity,
+    owner_id: int | None,
 ) -> IngestTaskResponse:
     """Shared create-path for ``/add`` and ``/batch``.
 
@@ -157,8 +158,6 @@ def _create_task(
     def _identity_resolver() -> EdgarIdentity:
         return captured_identity
 
-    session_id = extract_session_id(request)
-
     try:
         task_id = manager.create_task(
             tickers=list(body.tickers),
@@ -168,7 +167,7 @@ def _create_task(
             year=body.year,
             start_date=body.start_date,
             end_date=body.end_date,
-            session_id=session_id,
+            owner_id=owner_id,
             edgar_identity_resolver=_identity_resolver,
         )
     except TaskQueueFullError as exc:
@@ -212,7 +211,7 @@ def _create_task(
 def _task_info_to_schema(info: TaskInfo) -> TaskStatusResponse:
     """Lift the worker's ``TaskInfo`` to the wire schema.
 
-    ``session_id`` is intentionally not surfaced; the wire schema mirrors
+    The owner is intentionally not surfaced; the wire schema mirrors
     the visible-progress fields only.
     """
     return TaskStatusResponse(
@@ -250,16 +249,15 @@ def _task_info_to_schema(info: TaskInfo) -> TaskStatusResponse:
 
 
 def _resolve_owned_task(
-    request: Request,
+    owner_id: int | None,
     task_id: str,
     manager: TaskManager,
 ) -> TaskInfo:
     """Return the task only when the caller owns it.
 
-    Foreign tasks (different ``session_id``) surface as ``404 not_found``
-    rather than ``403`` so the route never confirms a task's existence
-    to a non-owner. Single-tenant deployments (no session cookie at all)
-    match tasks whose ``session_id`` is also ``None``.
+    Another account's task surfaces as ``404 not_found`` rather than
+    ``403`` so the route never confirms a task's existence to a
+    non-owner.
     """
     info = manager.get_task(task_id)
     if info is None:
@@ -270,8 +268,7 @@ def _resolve_owned_task(
             hint="The task may have been evicted from memory after completion.",
         )
 
-    caller_session = extract_session_id(request)
-    if info.session_id != caller_session:
+    if info.owner_id != owner_id:
         raise http_error(
             status_code=404,
             error="not_found",
@@ -297,6 +294,7 @@ def ingest_add(
     body: IngestRequest,
     manager: TaskManager = Depends(get_task_manager),
     identity: EdgarIdentity = Depends(get_edgar_identity),
+    owner_id: int | None = Depends(get_task_owner),
 ) -> IngestTaskResponse:
     """Start a single-ticker ingestion task.
 
@@ -313,7 +311,7 @@ def ingest_add(
             details={"received": len(body.tickers)},
             hint="Use POST /api/ingest/batch for multi-ticker ingestion.",
         )
-    return _create_task(request, body, manager, identity)
+    return _create_task(request, body, manager, identity, owner_id)
 
 
 @router.post(
@@ -327,27 +325,23 @@ def ingest_batch(
     body: IngestRequest,
     manager: TaskManager = Depends(get_task_manager),
     identity: EdgarIdentity = Depends(get_edgar_identity),
+    owner_id: int | None = Depends(get_task_owner),
 ) -> IngestTaskResponse:
     """Start a multi-ticker ingestion task."""
-    return _create_task(request, body, manager, identity)
+    return _create_task(request, body, manager, identity, owner_id)
 
 
 @router.get(
     "/tasks",
     response_model=TaskListResponse,
-    summary="List ingestion tasks owned by the current session",
+    summary="List the ingestion tasks the signed-in account started",
 )
 def list_tasks(
-    request: Request,
     manager: TaskManager = Depends(get_task_manager),
+    owner_id: int | None = Depends(get_task_owner),
 ) -> TaskListResponse:
-    """List the current session's ingestion tasks.
-
-    Cross-session enumeration is intentionally not exposed. Callers with
-    no session cookie see tasks whose ``session_id`` is ``None``.
-    """
-    session_id = extract_session_id(request)
-    tasks = manager.list_tasks_for_session(session_id)
+    """List the tasks the signed-in account started, from any browser."""
+    tasks = manager.list_tasks_for_owner(owner_id)
     statuses = [_task_info_to_schema(t) for t in tasks]
     return TaskListResponse(tasks=statuses, total=len(statuses))
 
@@ -361,9 +355,10 @@ def get_task(
     request: Request,
     task_id: str = Path(pattern=_TASK_ID_PATH_PATTERN),
     manager: TaskManager = Depends(get_task_manager),
+    owner_id: int | None = Depends(get_task_owner),
 ) -> TaskStatusResponse:
     """Return the live progress + result set for a task the caller owns."""
-    info = _resolve_owned_task(request, task_id, manager)
+    info = _resolve_owned_task(owner_id, task_id, manager)
     return _task_info_to_schema(info)
 
 
@@ -376,6 +371,7 @@ def cancel_task(
     request: Request,
     task_id: str = Path(pattern=_TASK_ID_PATH_PATTERN),
     manager: TaskManager = Depends(get_task_manager),
+    owner_id: int | None = Depends(get_task_owner),
 ) -> IngestCancelResponse:
     """Cancel a pending or running task.
 
@@ -385,7 +381,7 @@ def cancel_task(
     tasks surface as ``409 conflict`` so the UI can distinguish "you
     were too late" from "it never existed".
     """
-    info = _resolve_owned_task(request, task_id, manager)
+    info = _resolve_owned_task(owner_id, task_id, manager)
     cancelled = manager.cancel_task(task_id)
     if not cancelled:
         raise http_error(

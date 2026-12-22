@@ -48,10 +48,7 @@ from starlette.routing import Route
 # point of pinning the set exactly.
 #
 #   - /api/health                 liveness probe; tiny body; rate-exempt.
-#   - /api/session*               session-cookie lifecycle.  The cookie is
-#                                 the bootstrap an anonymous browser needs
-#                                 *before* it can carry any other tier, so
-#                                 it cannot itself be API-key gated.
+#   - /api/session/edgar          needs a signed-in session, not the API key.
 #   - /api/auth/*                 user-tier auth. These carry their own
 #                                 ``auth_proof`` / enrolment-token /
 #                                 brute-force controls and are not part
@@ -59,8 +56,6 @@ from starlette.routing import Route
 _EXPECTED_OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/api/health"),
-        ("POST", "/api/session"),
-        ("POST", "/api/session/logout"),
         ("POST", "/api/session/edgar"),
         ("DELETE", "/api/session/edgar"),
         ("GET", "/api/auth/login-params"),
@@ -68,6 +63,7 @@ _EXPECTED_OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/enrol"),
         ("POST", "/api/auth/password"),
         ("DELETE", "/api/auth/session"),
+        ("DELETE", "/api/auth/sessions"),
         ("POST", "/api/auth/vault"),
     }
 )

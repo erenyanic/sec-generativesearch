@@ -461,7 +461,7 @@
       },
       "EdgarIdentityRequest": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/session/edgar``.\n\nBoth fields are validated server-side before storage; the response\nNEVER echoes the values back.  The route requires an active\nserver-minted ``session_id`` cookie — without one there is no scope\nin which to register the identity.",
+        "description": "Body for ``POST /api/session/edgar``.\n\nBoth fields are validated server-side before storage; the response\nNEVER echoes the values back.  The route requires an active\nlive session — without one there is no scope\nin which to register the identity.",
         "properties": {
           "email": {
             "description": "Acting user's email address (sent to SEC as part of the User-Agent).",
@@ -2126,54 +2126,20 @@
         "title": "SearchResponse",
         "type": "object"
       },
-      "SessionLogoutResponse": {
+      "SignOutEverywhereResponse": {
         "additionalProperties": false,
-        "description": "Result of a successful ``POST /api/session/logout``.",
+        "description": "Result of ``DELETE /api/auth/sessions``.",
         "properties": {
-          "cleared_credentials": {
-            "description": "Number of provider credentials dropped from the session store.",
-            "title": "Cleared Credentials",
+          "ended": {
+            "description": "How many sessions ended, this browser's included.",
+            "title": "Ended",
             "type": "integer"
-          },
-          "cleared_edgar_identity": {
-            "default": false,
-            "description": "Whether a per-session EDGAR identity was cleared as part of logout.",
-            "title": "Cleared Edgar Identity",
-            "type": "boolean"
           }
         },
         "required": [
-          "cleared_credentials",
-          "cleared_edgar_identity"
+          "ended"
         ],
-        "title": "SessionLogoutResponse",
-        "type": "object"
-      },
-      "SessionResponse": {
-        "additionalProperties": false,
-        "description": "Result of a successful ``POST /api/session``.\n\nThe ``session_id`` itself is NEVER returned in the body — it lives\nexclusively in the ``Set-Cookie`` header so it cannot be read from\nJavaScript (the cookie is HTTP-only).  This response carries the\noperator-visible metadata only.",
-        "properties": {
-          "cookie_name": {
-            "description": "Name of the HTTP-only cookie that holds the session_id.",
-            "title": "Cookie Name",
-            "type": "string"
-          },
-          "expires_in_seconds": {
-            "description": "Sliding TTL of the session as configured on the server.",
-            "title": "Expires In Seconds",
-            "type": "integer"
-          },
-          "issued": {
-            "title": "Issued",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "issued",
-          "cookie_name",
-          "expires_in_seconds"
-        ],
-        "title": "SessionResponse",
+        "title": "SignOutEverywhereResponse",
         "type": "object"
       },
       "StatusResponse": {
@@ -2322,7 +2288,7 @@
       },
       "TaskStatusResponse": {
         "additionalProperties": false,
-        "description": "Result of ``GET /api/ingest/tasks/{task_id}``.\n\nCarries everything a polling client needs to render the live progress\nsurface.  The fields mirror :class:`TaskInfo` minus the ownership\n(`session_id`) and the worker-internal fields (`cancel_event`,\n`_stored_accessions`, `_duration_timer`, `_message_queue`); the\nsession id is intentionally not echoed back because exposing it would\nlet a same-origin script read the cookie indirectly through the\npolling response body.",
+        "description": "Result of ``GET /api/ingest/tasks/{task_id}``.\n\nCarries everything a polling client needs to render the live progress\nsurface.  The fields mirror :class:`TaskInfo` minus the ownership\n(`owner_id`) and the worker-internal fields (`cancel_event`,\n`_stored_accessions`, `_duration_timer`, `_message_queue`); the\nsession id is intentionally not echoed back because exposing it would\nlet a same-origin script read the cookie indirectly through the\npolling response body.",
         "properties": {
           "completed_at": {
             "anyOf": [
@@ -2892,7 +2858,7 @@
     },
     "/api/auth/password": {
       "post": {
-        "description": "Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.",
+        "description": "Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.\n\nEvery session of the account ends with the change (D2); this browser gets a\nnew one, so the person who changed the password stays signed in.",
         "operationId": "change_password_api_auth_password_post",
         "requestBody": {
           "content": {
@@ -2935,7 +2901,7 @@
     },
     "/api/auth/session": {
       "delete": {
-        "description": "Sign-out: revoke the session in lockstep with the cookie.\n\nAliases ``POST /api/session/logout`` behaviour but lives under the\nuser-tier ``auth/`` prefix so the SPA can call a single endpoint.\nIdempotent — a request with no cookie still emits an expired cookie\nand returns ``{cleared: false}``.\n\nCredentials and EDGAR identity are dropped in lockstep, as on the\nlegacy seam.  The response body deliberately stays ``{cleared:\nbool}``: ``session.py``'s logout carries a second\n``cleared_edgar_identity`` field, but widening this one would be a\nschema change on a route the SPA already consumes, and the flag\nwould carry no information the caller can act on.",
+        "description": "End this browser's session and expire its cookie.\n\nIdempotent: without a session it still expires the cookie and answers\n``{cleared: false}``.  In an outage it answers ``503`` and leaves the\ncookie, because the session is still open.",
         "operationId": "sign_out_api_auth_session_delete",
         "responses": {
           "200": {
@@ -2954,6 +2920,29 @@
           }
         },
         "summary": "Revoke the active session (sign-out)",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
+    "/api/auth/sessions": {
+      "delete": {
+        "description": "End every session of the signed-in account, this one included.",
+        "operationId": "sign_out_everywhere_api_auth_sessions_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignOutEverywhereResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sign out everywhere",
         "tags": [
           "auth",
           "auth"
@@ -3511,7 +3500,7 @@
     },
     "/api/ingest/tasks": {
       "get": {
-        "description": "List the current session's ingestion tasks.\n\nCross-session enumeration is intentionally not exposed. Callers with\nno session cookie see tasks whose ``session_id`` is ``None``.",
+        "description": "List the tasks the signed-in account started, from any browser.",
         "operationId": "list_tasks_api_ingest_tasks_get",
         "responses": {
           "200": {
@@ -3530,7 +3519,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "List ingestion tasks owned by the current session",
+        "summary": "List the ingestion tasks the signed-in account started",
         "tags": [
           "ingest"
         ]
@@ -4061,32 +4050,9 @@
         ]
       }
     },
-    "/api/session": {
-      "post": {
-        "description": "Issue a fresh ``session_id`` cookie.\n\nIdempotent rotation semantics: when the request already carries a\n``session_id`` cookie, the prior session's stored credentials *and*\nEDGAR identity are cleared from their in-memory stores before the\nnew id is minted.  An authenticating client sends the call once and\nthe rotation happens transparently.\n\nThe newly minted ``session_id`` is returned exclusively via the\n``Set-Cookie`` header — the JSON body never carries it.",
-        "operationId": "mint_session_api_session_post",
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Mint a server-side session_id",
-        "tags": [
-          "session",
-          "session"
-        ]
-      }
-    },
     "/api/session/edgar": {
       "delete": {
-        "description": "Drop the EDGAR identity for the current ``session_id``.\n\nIdempotent — a request with no cookie or no stored identity returns\n``cleared=False`` without raising.  This route does NOT expire the\nsession cookie; ``POST /api/session/logout`` is the single seam that\ninvalidates the whole session.",
+        "description": "Drop the current session's EDGAR identity; the sign-in stays.\n\nIdempotent: without a session or an identity it answers ``cleared=False``.",
         "operationId": "clear_edgar_identity_api_session_edgar_delete",
         "responses": {
           "200": {
@@ -4107,7 +4073,7 @@
         ]
       },
       "post": {
-        "description": "Bind ``(name, email)`` to the current ``session_id``.\n\nThe body is validated by Pydantic at the schema boundary and again\nby :class:`EdgarIdentity.from_strings` for shape (control chars,\nsyntactically valid email).  Validation errors raise the unified\n400 envelope and never echo the supplied value back.\n\nAudit-log: emits a single ``edgar_identity_set`` line carrying only\nthe masked session-id tail.  Name and email are NEVER logged.",
+        "description": "Bind ``(name, email)`` to the current session.\n\nThe body is validated by Pydantic at the schema boundary and again\nby :class:`EdgarIdentity.from_strings` for shape (control chars,\nsyntactically valid email).  Validation errors raise the unified\n400 envelope and never echo the supplied value back.\n\nAudit-log: emits a single ``edgar_identity_set`` line carrying only\nthe session's reference.  Name and email are NEVER logged.",
         "operationId": "register_edgar_identity_api_session_edgar_post",
         "requestBody": {
           "content": {
@@ -4142,29 +4108,6 @@
           }
         },
         "summary": "Register an EDGAR identity for the active session",
-        "tags": [
-          "session",
-          "session"
-        ]
-      }
-    },
-    "/api/session/logout": {
-      "post": {
-        "description": "Clear the session's credentials, EDGAR identity, and expire the cookie.\n\nIdempotent — a request with no cookie returns ``cleared=0`` and the\nexpired-cookie ``Set-Cookie`` is still emitted defensively.",
-        "operationId": "logout_session_api_session_logout_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionLogoutResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Invalidate the current session_id",
         "tags": [
           "session",
           "session"

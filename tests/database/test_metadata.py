@@ -37,6 +37,7 @@ from sec_generative_search.database import (
 from sec_generative_search.database.credentials import EncryptedCredentialStore
 from sec_generative_search.database.metadata import _scrub_error_message
 from sec_generative_search.database.postgres import PostgresPool
+from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from tests.conftest import PostgresDatabase, enrol_account
 
@@ -624,6 +625,7 @@ _TRACED = (
     "users",
     "password_credentials",
     "pending_accounts",
+    "sessions",
     "provider_credentials",
 )
 
@@ -703,6 +705,7 @@ class TestDurability:
         users.update_vault(user_id, ciphertext_vault=b"w", vault_iv=b"j" * 12)
         users._record_failure(user_id, datetime.now(UTC))
         users.unlock(user_id)
+        SessionStore(registry).create(user_id)
         users.delete_user(user_id)
         store = EncryptedCredentialStore(registry, key_ring=key_ring)
         store.set("__admin__", "openai", "sk-durable-not-a-secret")  # pragma: allowlist secret

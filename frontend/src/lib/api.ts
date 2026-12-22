@@ -45,6 +45,7 @@ import type {
   RagPlanResponse,
   RagQueryRequest,
   RagQueryResponse,
+  SignOutEverywhereResponse,
   StatusResponse,
   TaskListResponse,
   TaskStatusResponse,
@@ -461,6 +462,13 @@ export function updateVaultRequest(
  */
 export function signOutRequest(): Promise<AuthSignOutResponse> {
   return apiFetch<AuthSignOutResponse>("auth/session", {
+    method: "DELETE",
+  });
+}
+
+/** End every session of the signed-in account, this browser's included. */
+export function signOutEverywhereRequest(): Promise<SignOutEverywhereResponse> {
+  return apiFetch<SignOutEverywhereResponse>("auth/sessions", {
     method: "DELETE",
   });
 }

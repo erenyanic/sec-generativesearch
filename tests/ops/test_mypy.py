@@ -36,6 +36,7 @@ STRICT_MODULES = {
     "sec_generative_search.database.migrate",
     "sec_generative_search.database.postgres",
     "sec_generative_search.database.schema",
+    "sec_generative_search.database.sessions",
     "sec_generative_search.database.users",
 }
 # mypy's --strict, as per-module flags (`strict` itself is global-only).
