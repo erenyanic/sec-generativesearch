@@ -14,10 +14,15 @@ Discipline:
 from __future__ import annotations
 
 import re
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
-from sec_generative_search.core.user_auth import USERNAME_PATTERN, AccountRole
+from sec_generative_search.core.user_auth import (
+    USERNAME_PATTERN,
+    AccountRole,
+    normalise_username,
+)
 
 __all__ = [
     "AdminUserCreateRequest",
@@ -49,6 +54,7 @@ __all__ = [
     "IngestRequest",
     "IngestResultSchema",
     "IngestTaskResponse",
+    "LoginParamsRequest",
     "LoginParamsResponse",
     "LoginRequest",
     "LoginResponse",
@@ -1483,9 +1489,26 @@ _KDF_ALGO_PATTERN = r"^(pbkdf2-sha256)$"
 # proofs, 12-byte IVs).
 _BASE64URL_PATTERN = r"^[A-Za-z0-9_\-]+$"
 
+#: A username in a request body, in its one spelling before anything reads it.
+_Username = Annotated[
+    str,
+    BeforeValidator(lambda value: normalise_username(value) if isinstance(value, str) else value),
+    Field(min_length=1, max_length=64, pattern=USERNAME_PATTERN),
+]
+
+
+class LoginParamsRequest(_BaseModel):
+    """Body for ``POST /api/auth/login-params``.
+
+    Any name is accepted: one that no account can have gets a decoy like an
+    unknown one, so the answer never says which names are possible.
+    """
+
+    username: str = Field(max_length=256)
+
 
 class LoginParamsResponse(_BaseModel):
-    """Response envelope for ``GET /api/auth/login-params``.
+    """Response envelope for ``POST /api/auth/login-params``.
 
     Carries the parameters a browser needs to derive ``auth_proof`` from
     a user-supplied password. The route returns the same shape — and
@@ -1514,7 +1537,7 @@ class LoginRequest(_BaseModel):
     NEVER echoed back. The password itself never crosses the wire.
     """
 
-    username: str = Field(min_length=1, max_length=64, pattern=USERNAME_PATTERN)
+    username: _Username
     auth_proof: str = Field(
         min_length=43,
         max_length=44,
@@ -1633,7 +1656,7 @@ class AdminUserCreateRequest(_BaseModel):
     user password.
     """
 
-    username: str = Field(min_length=1, max_length=64, pattern=USERNAME_PATTERN)
+    username: _Username
     role: AccountRole = AccountRole.USER
 
 

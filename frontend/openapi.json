@@ -21,7 +21,6 @@
           "username": {
             "maxLength": 64,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
             "title": "Username",
             "type": "string"
           }
@@ -923,9 +922,25 @@
         "title": "IngestTaskResponse",
         "type": "object"
       },
+      "LoginParamsRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/login-params``.\n\nAny name is accepted: one that no account can have gets a decoy like an\nunknown one, so the answer never says which names are possible.",
+        "properties": {
+          "username": {
+            "maxLength": 256,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "LoginParamsRequest",
+        "type": "object"
+      },
       "LoginParamsResponse": {
         "additionalProperties": false,
-        "description": "Response envelope for ``GET /api/auth/login-params``.\n\nCarries the parameters a browser needs to derive ``auth_proof`` from\na user-supplied password. The route returns the same shape — and\nthe same length / KDF parameters — for unknown usernames as for\nreal ones, using :func:`decoy_salt` so an attacker cannot\ndistinguish \"no such user\" from \"yes, here is the salt\".\n\nFields:\n    salt_m: 16-byte salt as base64url. Real for enrolled users,\n        deterministic decoy for unknown ones.\n    kdf_algo: Algorithm slug; client-side dispatches on this for\n        forward compatibility.\n    pbkdf2_iterations: Work-factor for the PBKDF2 stretch.",
+        "description": "Response envelope for ``POST /api/auth/login-params``.\n\nCarries the parameters a browser needs to derive ``auth_proof`` from\na user-supplied password. The route returns the same shape — and\nthe same length / KDF parameters — for unknown usernames as for\nreal ones, using :func:`decoy_salt` so an attacker cannot\ndistinguish \"no such user\" from \"yes, here is the salt\".\n\nFields:\n    salt_m: 16-byte salt as base64url. Real for enrolled users,\n        deterministic decoy for unknown ones.\n    kdf_algo: Algorithm slug; client-side dispatches on this for\n        forward compatibility.\n    pbkdf2_iterations: Work-factor for the PBKDF2 stretch.",
         "properties": {
           "kdf_algo": {
             "pattern": "^(pbkdf2-sha256)$",
@@ -969,7 +984,6 @@
           "username": {
             "maxLength": 64,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
             "title": "Username",
             "type": "string"
           }
@@ -2524,7 +2538,7 @@
     },
     "/api/admin/users": {
       "post": {
-        "description": "Mint a single-use signed enrolment token bound to the username and role.\n\nThe token is HMAC'd under the deployment pepper and expires after\n:data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`\n(30 minutes by default).  If the username already corresponds to\nan enrolled user, the route refuses with ``409 username_exists`` —\nthe admin must DELETE the existing user first. A second invitation for\nthe same username replaces the first one's link.",
+        "description": "Mint a single-use signed enrolment token bound to the username and role.\n\nThe token is HMAC'd under the deployment pepper and expires after\n:data:`~sec_generative_search.core.user_auth.INVITATION_TTL_SECONDS`\n(72 hours).  If the username already corresponds to\nan enrolled user, the route refuses with ``409 username_exists`` —\nthe admin must DELETE the existing user first. A second invitation for\nthe same username replaces the first one's link.",
         "operationId": "create_user_api_admin_users_post",
         "requestBody": {
           "content": {
@@ -2813,20 +2827,19 @@
       }
     },
     "/api/auth/login-params": {
-      "get": {
+      "post": {
         "description": "Return the parameters needed to derive ``auth_proof`` client-side.\n\nFor an enrolled user, returns the actual ``salt_M`` + the row's\nrecorded ``kdf_algo`` + ``pbkdf2_iterations``. For an unknown user,\nreturns a deterministic decoy salt computed from the username\nunder the deployment pepper, and the global default KDF params —\nsame shape, same timing, same bytes across calls.\n\n``Cache-Control: no-store`` so the response is never cached\nupstream (a cached real salt would be a privacy regression).",
-        "operationId": "login_params_api_auth_login_params_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "username",
-            "required": true,
-            "schema": {
-              "title": "Username",
-              "type": "string"
+        "operationId": "login_params_api_auth_login_params_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginParamsRequest"
+              }
             }
-          }
-        ],
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

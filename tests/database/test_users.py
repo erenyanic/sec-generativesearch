@@ -47,6 +47,8 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import configure_logging
 from sec_generative_search.core.user_auth import (
     AUTH_HASH_BYTES,
+    DEFAULT_ENROLMENT_TTL_SECONDS,
+    INVITATION_TTL_SECONDS,
     SALT_BYTES,
     AccountRole,
     derive_auth_hash,
@@ -587,9 +589,12 @@ class TestOneTimeLinks:
         assert sum(isinstance(r, int) for r in results) == 1, results
         assert sum(isinstance(r, EnrolmentTokenError) for r in results) == 3, results
 
-    def test_a_new_link_replaces_the_old_one(self, user_store: UserStore) -> None:
-        """An admin who invited somebody with the wrong role can take it back."""
-        old = user_store.invite("alice", _ADMIN)
+    @pytest.mark.parametrize("old_role", [_ADMIN, _USER])
+    def test_a_new_link_replaces_the_old_one(
+        self, user_store: UserStore, old_role: AccountRole
+    ) -> None:
+        # With the same role only the nonce tells the two links apart.
+        old = user_store.invite("alice", old_role)
         new = user_store.invite("alice", _USER)
         with pytest.raises(EnrolmentTokenError):
             use_link(user_store, old)
@@ -623,6 +628,26 @@ class TestOneTimeLinks:
         with registry.pool.connection() as conn:
             rows = conn.execute("SELECT username FROM pending_accounts").fetchall()
         assert rows == [("bob",)]
+
+    def test_an_invitation_lasts_72_hours_and_a_server_command_link_30_minutes(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        assert (INVITATION_TTL_SECONDS, DEFAULT_ENROLMENT_TTL_SECONDS) == (259_200, 1_800)
+        enrol_account(user_store)
+        for link, lifetime in (
+            (user_store.invite("bob", _ADMIN), INVITATION_TTL_SECONDS),
+            (user_store.invite_first_admin("root"), DEFAULT_ENROLMENT_TTL_SECONDS),
+            (user_store.recover("alice"), DEFAULT_ENROLMENT_TTL_SECONDS),
+        ):
+            left = link.expires_at - datetime.now(UTC).timestamp()
+            assert lifetime - 60 < left <= lifetime, link.username
+            # The signed link and its record end together.
+            with registry.pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT expires_at FROM pending_accounts WHERE username = %s",
+                    (link.username,),
+                ).fetchone()
+            assert row is not None and row[0].timestamp() == link.expires_at
 
     def test_an_enrolled_username_cannot_be_invited(self, user_store: UserStore) -> None:
         enrol_account(user_store)
@@ -772,6 +797,18 @@ class TestRecovery:
         use_link(user_store, link)
         assert _roles(user_store, user) == [_USER]
 
+    def test_deleting_the_account_takes_its_open_link_along(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        user_id = enrol_account(user_store)
+        link = user_store.recover("alice")
+        assert user_store.delete_user(user_id)
+        with registry.pool.connection() as conn:
+            assert conn.execute("SELECT count(*) FROM pending_accounts").fetchone() == (0,)
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+        assert user_store.count() == 0
+
     def test_it_makes_no_account(self, user_store: UserStore) -> None:
         with pytest.raises(AccountNotFoundError):
             user_store.recover("nobody")
@@ -804,6 +841,10 @@ class TestAccountWithoutAPassword:
         for statement in (
             "INSERT INTO users (username, role) VALUES ('x', 'superuser')",
             "INSERT INTO users (username) VALUES ('x')",
+            # A username has one spelling, whoever writes it.
+            "INSERT INTO users (username, role) VALUES ('Ada', 'user')",
+            "INSERT INTO pending_accounts (username, purpose, role, nonce, expires_at) "
+            "VALUES ('Ada', 'invitation', 'user', 'n', now())",
         ):
             with pytest.raises(psycopg.IntegrityError), registry.pool.connection() as conn:
                 conn.execute(statement)
@@ -840,6 +881,43 @@ def test_accounts_from_before_roles_keep_their_password_as_ordinary_users(
         assert store.invite_first_admin("root").role is _ADMIN
     finally:
         pool.close()
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1", "D54")
+@pytest.mark.parametrize("collision", [False, True])
+def test_mixed_case_usernames_become_lower_case_or_nothing_changes(
+    fresh_database: PostgresDatabase, tmp_path: Path, collision: bool
+) -> None:
+    files = fresh_database.migration_files(tmp_path / "all")
+    before = tmp_path / "before"
+    before.mkdir()
+    for number in range(1, 5):
+        (source,) = files.glob(f"{number:04d}_*.sql")
+        shutil.copy(source, before)
+    owner = fresh_database.settings(fresh_database.owner)
+    run_migrations(owner, directory=before)
+    names = ["Alice", "bob"] + (["alice"] if collision else [])
+    with fresh_database.connect(fresh_database.owner) as conn:
+        for name in names:
+            conn.execute("INSERT INTO users (username, role) VALUES (%s, 'user')", (name,))
+        for name in ("Carol", "dave"):
+            conn.execute(
+                "INSERT INTO pending_accounts (username, purpose, role, nonce, expires_at) "
+                "VALUES (%s, 'invitation', 'user', 'n', now() + interval '1 hour')",
+                (name,),
+            )
+    if collision:
+        with pytest.raises(DatabaseError):
+            run_migrations(owner, directory=files)
+    else:
+        run_migrations(owner, directory=files)
+    with fresh_database.connect(fresh_database.owner) as conn:
+        users = {row[0] for row in conn.execute("SELECT username FROM users")}
+        pending = {row[0] for row in conn.execute("SELECT username FROM pending_accounts")}
+    assert users == (set(names) if collision else {"alice", "bob"})
+    # A link signs the name as written, so one for "Carol" could never be used.
+    assert pending == ({"Carol", "dave"} if collision else {"dave"})
 
 
 @pytest.mark.security

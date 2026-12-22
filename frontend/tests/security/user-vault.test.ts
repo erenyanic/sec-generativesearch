@@ -23,6 +23,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as apiModule from "@/lib/api";
+import { PasswordRefusedError } from "@/lib/password-policy";
 import {
   changePassword,
   decryptVault,
@@ -315,13 +316,21 @@ describe("enrolUser", () => {
     expect(JSON.stringify(sent)).not.toContain("hunter2 hunter2");
   });
 
+  it("[D11] refuses a password the rules do not allow, and sends nothing", async () => {
+    const enrolSpy = vi.spyOn(apiModule, "enrolUserRequest");
+    await expect(enrolUser("token", "fourteen-chars")).rejects.toThrow(
+      PasswordRefusedError,
+    );
+    expect(enrolSpy).not.toHaveBeenCalled();
+  });
+
   it("does not hydrate the in-memory cache (login is the only seam)", async () => {
     vi.spyOn(apiModule, "enrolUserRequest").mockResolvedValue({
       enrolled: true,
       user_id: 1,
       username: "pat",
     });
-    await enrolUser("token", "password");
+    await enrolUser("token", "correct-horse-battery");
     expect(isUnlocked()).toBe(false);
   });
 });
@@ -590,7 +599,14 @@ describe("changePassword", () => {
     const changeSpy = vi
       .spyOn(apiModule, "changePasswordRequest")
       .mockResolvedValue({ rotated: true });
-    await changePassword("old-password", "new-password");
+    // The rules for a new password hold here too; nothing is sent.
+    for (const refused of ["fourteen-chars", "passwordpassword"]) {
+      await expect(changePassword("old-password", refused)).rejects.toThrow(
+        PasswordRefusedError,
+      );
+    }
+    expect(changeSpy).not.toHaveBeenCalled();
+    await changePassword("old-password", "new-horse-battery");
 
     const sent = changeSpy.mock.calls[0]?.[0];
     expect(sent?.auth_proof_old).toMatch(/^[A-Za-z0-9_-]+$/);
@@ -605,6 +621,6 @@ describe("changePassword", () => {
     expect(snapshot()?.providers.openai?.value).toBe("keep-me");
 
     expect(JSON.stringify(sent)).not.toContain("old-password");
-    expect(JSON.stringify(sent)).not.toContain("new-password");
+    expect(JSON.stringify(sent)).not.toContain("new-horse-battery");
   });
 });

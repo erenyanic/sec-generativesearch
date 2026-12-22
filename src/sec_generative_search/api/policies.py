@@ -106,7 +106,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     # online-guess surface.
     (
         "/api/auth/login-params",
-        "GET",
+        "POST",
         RoutePolicy(rate_category="login", max_body_bytes=1 * _KIB),
     ),
     (

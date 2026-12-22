@@ -41,6 +41,10 @@ import {
   signOutRequest,
   updateVaultRequest,
 } from "@/lib/api";
+import {
+  requireAcceptablePassword,
+  usernameFromEnrolmentToken,
+} from "@/lib/password-policy";
 
 // ---------------------------------------------------------------------------
 // Constants — mirror the backend `core/user_auth.py` discipline
@@ -498,7 +502,8 @@ export async function loginUser(
 // ---------------------------------------------------------------------------
 
 /**
- * Complete enrolment with the operator-issued single-use token. Derives
+ * Complete enrolment with the operator-issued single-use token. Refuses a
+ * password the rules do not allow (`PasswordRefusedError`). Derives
  * everything client-side, encrypts an empty vault, and posts. On
  * success the user is NOT auto-logged-in — they redirect to the login
  * surface and complete a normal login round-trip. That keeps the
@@ -509,6 +514,7 @@ export async function enrolUser(
   token: string,
   password: string,
 ): Promise<{ user_id: number; username: string }> {
+  requireAcceptablePassword(password, usernameFromEnrolmentToken(token));
   const saltM = randomBytes(SALT_BYTES);
   const iterations = DEFAULT_PBKDF2_ITERATIONS;
   const { authProof, kek } = await derivePasswordMaterial(
@@ -568,6 +574,9 @@ export async function mutateVault(
  * `auth_proof_new` from the new password, re-encrypts the vault under
  * the new KEK, and ships the whole payload in a single POST.
  *
+ * A new password the rules do not allow is refused before anything is sent
+ * (`PasswordRefusedError`).
+ *
  * On success the in-memory KEK is replaced — the caller stays signed
  * in. On failure the prior KEK + map remain authoritative.
  */
@@ -578,6 +587,7 @@ export async function changePassword(
   if (liveKek === null || liveMap === null || liveSession === null) {
     throw new VaultLockedError();
   }
+  requireAcceptablePassword(newPassword, liveSession.username);
   // Derive the OLD proof so the server can validate it the same way
   // the login surface would.
   const oldParams = await fetchLoginParams(liveSession.username);

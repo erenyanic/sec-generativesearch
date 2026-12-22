@@ -193,6 +193,12 @@ step = "2"
 decisions = ["D001", "D002"]
 reason = "Page-level gates; accounts and sessions at step 2."
 
+[files."frontend/tests/security/password-policy.test.ts"]
+class = "rewrite"
+step = "2"
+decisions = ["D011"]
+reason = "Rules for a new password; the change-password form at WI-2.8 uses them too."
+
 [files."frontend/tests/security/provider-keys.test.ts"]
 class = "rewrite"
 step = "2, 6a"

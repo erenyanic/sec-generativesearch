@@ -9,7 +9,7 @@
 // Lifecycle
 // ---------
 //   - Mount: probe user-tier availability by hitting
-//     `/api/auth/login-params?username=__probe__`. A 503
+//     `/api/auth/login-params` for `__probe__`. A 503
 //     `user_tier_disabled` envelope means the deployment has no
 //     auth pepper — the user tier is not in play; render children
 //     unchanged (Scenario A without enrolled users).

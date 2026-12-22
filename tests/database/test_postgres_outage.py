@@ -339,7 +339,7 @@ _NEEDS_THE_DATABASE: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/filings/", None),
     ("GET", "/api/filings/0000320193-23-000077", None),
     ("DELETE", "/api/filings/0000320193-23-000077", None),
-    ("GET", "/api/auth/login-params?username=alice", None),
+    ("POST", "/api/auth/login-params", {"username": "alice"}),
     ("POST", "/api/auth/login", _LOGIN),
     ("POST", "/api/auth/login", {**_LOGIN, "auth_proof": _b64(b"wrong" * 6 + b"xx")}),
     ("POST", "/api/auth/vault", _VAULT),

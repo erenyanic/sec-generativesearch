@@ -137,6 +137,10 @@ services:
       # The column master key (D6, D61): the api refuses to start without it.
       DB_COLUMN_MASTER_KEY_FILE: /run/secrets/db_column_master_key
       API_AUTH_PEPPER_FILE: /run/secrets/api_auth_pepper
+      # The browser reaches everything on one origin, so no other one is allowed.
+      # A client of the progress WebSocket needs its origin listed: set the
+      # variable, as a JSON list, in the .env beside this file.
+      API_CORS_ORIGINS: "${API_CORS_ORIGINS:-[]}"
       # PostgreSQL, as the role that only reads and writes rows.
       DB_HOST: postgres
       DB_PASSWORD_FILE: /run/secrets/db_app_password

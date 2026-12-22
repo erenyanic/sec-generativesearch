@@ -228,7 +228,7 @@ describe("path allow-list", () => {
     const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
 
     for (const [method, segments] of [
-      ["GET", ["auth", "login-params"]],
+      ["POST", ["auth", "login-params"]],
       ["POST", ["auth", "login"]],
       ["POST", ["auth", "enrol"]],
       ["POST", ["auth", "password"]],

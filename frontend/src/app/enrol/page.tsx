@@ -36,9 +36,12 @@ import {
 } from "react";
 
 import { ApiError } from "@/lib/api";
+import {
+  MIN_PASSWORD_LENGTH,
+  passwordProblem,
+  usernameFromEnrolmentToken,
+} from "@/lib/password-policy";
 import { enrolUser } from "@/lib/user-vault";
-
-const MIN_PASSWORD_LENGTH = 12;
 
 type EnrolState =
   | { kind: "idle" }
@@ -58,6 +61,7 @@ function EnrolForm(): JSX.Element {
 
   const passwordId = useId();
   const confirmId = useId();
+  const hintId = useId();
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
@@ -74,11 +78,12 @@ function EnrolForm(): JSX.Element {
         });
         return;
       }
-      if (password.length < MIN_PASSWORD_LENGTH) {
-        setState({
-          kind: "error",
-          message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
-        });
+      const problem = passwordProblem(
+        password,
+        usernameFromEnrolmentToken(token),
+      );
+      if (problem !== null) {
+        setState({ kind: "error", message: problem });
         return;
       }
       if (password !== confirm) {
@@ -187,9 +192,14 @@ function EnrolForm(): JSX.Element {
             setPassword(event.target.value);
           }}
           autoComplete="new-password"
+          aria-describedby={hintId}
           required
           className="w-full rounded border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
         />
+        <p id={hintId} className="text-xs text-slate-600">
+          At least {MIN_PASSWORD_LENGTH} characters. A few unrelated words work
+          well.
+        </p>
       </div>
 
       <div className="space-y-1">

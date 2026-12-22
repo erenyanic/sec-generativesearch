@@ -13,7 +13,7 @@ Contents:
   :func:`derive_auth_hash`.
 - :func:`decoy_salt` — deterministic 16-byte salt for unknown
   usernames. Identical bytes across calls for the same input, so
-  ``GET /api/auth/login-params`` returns the same shape and timing for
+  ``POST /api/auth/login-params`` returns the same shape and timing for
   real and unknown users alike.
 - :func:`mint_enrolment_token` /
   :func:`verify_enrolment_token` — short-TTL signed tokens that an
@@ -70,6 +70,7 @@ from sec_generative_search.core.security import secure_compare
 __all__ = [
     "AUTH_HASH_BYTES",
     "DEFAULT_ENROLMENT_TTL_SECONDS",
+    "INVITATION_TTL_SECONDS",
     "SALT_BYTES",
     "USERNAME_PATTERN",
     "AccountRole",
@@ -77,6 +78,7 @@ __all__ = [
     "decoy_salt",
     "derive_auth_hash",
     "mint_enrolment_token",
+    "normalise_username",
     "verify_auth_hash",
     "verify_enrolment_token",
 ]
@@ -99,18 +101,31 @@ AUTH_HASH_BYTES: int = hashlib.sha256().digest_size
 #: this salt.
 SALT_BYTES: int = 16
 
-#: Default TTL for enrolment tokens — 30 minutes.  Long enough for an
-#: admin to share the link with a user out of band; short enough that a
-#: stolen token has a small useful window.  Callers may override via
-#: :func:`mint_enrolment_token`'s ``ttl_seconds`` argument.
+#: How long a link from the server's commands works: 30 minutes.  Such a link
+#: makes an admin or takes over an existing account, and the person who asked
+#: for it is waiting for it, so its useful window stays small.
 DEFAULT_ENROLMENT_TTL_SECONDS: int = 30 * 60
 
+#: How long an invitation works: 72 hours.  It travels to somebody who is not
+#: waiting for it, and it opens only a new, empty account.
+INVITATION_TTL_SECONDS: int = 72 * 60 * 60
 
-#: Username shape: alphanumeric + ``._-``, 1-64 characters, starting with an
-#: alphanumeric.  Permits an email-like local part while excluding control
-#: characters, whitespace and shell metacharacters - and ``|``, which
-#: separates the fields of the enrolment token.
-USERNAME_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+
+#: Username shape, after :func:`normalise_username`: lower-case letters, digits
+#: and ``._+@-``, 1-64 characters, starting with a letter or digit.  An e-mail
+#: address fits; it is only a name, never verified or written to.  Excludes
+#: control characters, whitespace and ``|``, which separates the fields of the
+#: enrolment token.
+USERNAME_PATTERN: str = r"^[a-z0-9][a-z0-9._+@-]{0,63}$"
+
+
+def normalise_username(value: str) -> str:
+    """The one spelling of a username: ``Ada`` and ``ada`` are the same account.
+
+    Every entry point calls this before it checks, looks up, counts or stores a
+    username.  The database refuses any other spelling (migration ``0005``).
+    """
+    return value.lower()
 
 
 class AccountRole(StrEnum):
@@ -218,7 +233,7 @@ def verify_auth_hash(
 def decoy_salt(username: str, pepper: str | None) -> bytes:
     """Return a deterministic 16-byte salt for an unknown username.
 
-    ``GET /api/auth/login-params?username=alice`` returns the real
+    ``POST /api/auth/login-params`` returns the real
     ``salt_M`` for an enrolled Alice, but the same shape (and the same
     bytes on every call) for an unknown Alice — so an attacker cannot
     distinguish "no such user" from "yes, here is the salt".
@@ -287,8 +302,8 @@ def mint_enrolment_token(
         role: The role the account gets. Signed, so the bearer cannot
             change it.
         ttl_seconds: How long the token is valid for. Defaults to
-            :data:`DEFAULT_ENROLMENT_TTL_SECONDS` (30 min). The route
-            layer may shorten this for high-security deployments.
+            :data:`DEFAULT_ENROLMENT_TTL_SECONDS`; an invitation gets
+            :data:`INVITATION_TTL_SECONDS`.
         now: Injectable clock for tests. Production callers omit it.
 
     Raises:

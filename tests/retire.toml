@@ -599,3 +599,8 @@ work_item = "WI-2.2"
 from = "frontend/tests/security/admin-session-route.test.ts > DELETE /api/admin/session > calls backend /api/session/logout in lockstep when both cookies are present"
 to = "frontend/tests/security/admin-session-route.test.ts > DELETE /api/admin/session > [D2] revokes the operator session, expires its cookie and touches no other"
 work_item = "WI-2.2"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > auth client routing > routes /api/auth/login-params with URL-encoded username + no body"
+to = "frontend/tests/security/api-client.test.ts > auth client routing > [D83] posts /api/auth/login-params with the username in the body, never the address"
+work_item = "WI-2.1"

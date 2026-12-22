@@ -97,6 +97,8 @@ from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret
 from sec_generative_search.core.user_auth import (
     AUTH_HASH_BYTES,
+    DEFAULT_ENROLMENT_TTL_SECONDS,
+    INVITATION_TTL_SECONDS,
     SALT_BYTES,
     AccountRole,
     EnrolmentTokenPayload,
@@ -306,7 +308,8 @@ class UserStore:
         purpose: str,
     ) -> EnrolmentLink:
         """Sign a link and store its pending row, replacing any older link."""
-        token = mint_enrolment_token(username, self._pepper(), role=role)
+        ttl = INVITATION_TTL_SECONDS if purpose == "invitation" else DEFAULT_ENROLMENT_TTL_SECONDS
+        token = mint_enrolment_token(username, self._pepper(), role=role, ttl_seconds=ttl)
         payload = verify_enrolment_token(token, self._pepper())
         expires_at = datetime.fromtimestamp(payload.expires_at, UTC)
         # Links nobody used; a username should not outlive its invitation.

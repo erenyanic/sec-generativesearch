@@ -2,7 +2,7 @@
 
 Coverage:
 
-- ``GET /api/auth/login-params`` returns identical shapes (and the
+- ``POST /api/auth/login-params`` returns identical shapes (and the
   same bytes across calls) for real and unknown usernames so the
   decoy envelope is the load-bearing username-enumeration defence.
 - ``POST /api/auth/login`` collapses every failure mode (unknown user,
@@ -129,15 +129,33 @@ def _enrol_user(
 
 
 # ---------------------------------------------------------------------------
-# GET /api/auth/login-params — decoy salt enumeration defence
+# POST /api/auth/login-params — decoy salt enumeration defence
 # ---------------------------------------------------------------------------
+
+
+def _params(client: TestClient, username: str):
+    return client.post("/api/auth/login-params", json={"username": username})
 
 
 @pytest.mark.security
 class TestLoginParamsDecoy:
+    @pytest.mark.decision("D83")
+    def test_the_username_travels_in_the_body_only(self, auth_client: TestClient) -> None:
+        """SV-F17: access logs record the address of every request."""
+        old = auth_client.get("/api/auth/login-params", params={"username": "alice"})
+        assert old.status_code == 405
+        in_query = auth_client.post("/api/auth/login-params", params={"username": "alice"})
+        assert in_query.status_code == 422
+        assert "alice" not in in_query.text
+
+    def test_a_name_no_account_can_have_gets_a_decoy_too(self, auth_client: TestClient) -> None:
+        for name in ("", "__probe__", "with space", "a" * 200):
+            response = _params(auth_client, name)
+            assert (response.status_code, len(response.json()["salt_m"])) == (200, 22), name
+
     def test_known_user_returns_real_salt(self, auth_app, auth_client: TestClient) -> None:
         user_id = _enrol_user(auth_app)  # noqa: F841
-        response = auth_client.get("/api/auth/login-params?username=alice")
+        response = _params(auth_client, "alice")
         assert response.status_code == 200
         body = response.json()
         # The real salt is b"s" * 16, base64url-encoded.
@@ -146,7 +164,7 @@ class TestLoginParamsDecoy:
         assert body["pbkdf2_iterations"] == 600_000
 
     def test_unknown_user_returns_decoy_salt(self, auth_client: TestClient) -> None:
-        response = auth_client.get("/api/auth/login-params?username=mallory")
+        response = _params(auth_client, "mallory")
         assert response.status_code == 200
         body = response.json()
         # Decoy is 16 bytes — base64url 22 chars (no padding).
@@ -158,13 +176,13 @@ class TestLoginParamsDecoy:
         endpoint twice with the same unknown username must see the same
         salt. A varying decoy would give 'no such user' away in one
         round-trip."""
-        first = auth_client.get("/api/auth/login-params?username=mallory").json()
-        second = auth_client.get("/api/auth/login-params?username=mallory").json()
+        first = _params(auth_client, "mallory").json()
+        second = _params(auth_client, "mallory").json()
         assert first["salt_m"] == second["salt_m"]
 
     def test_decoy_distinct_per_username(self, auth_client: TestClient) -> None:
-        a = auth_client.get("/api/auth/login-params?username=mallory").json()
-        b = auth_client.get("/api/auth/login-params?username=eve").json()
+        a = _params(auth_client, "mallory").json()
+        b = _params(auth_client, "eve").json()
         assert a["salt_m"] != b["salt_m"]
 
     def test_real_and_decoy_response_shapes_are_identical(
@@ -174,14 +192,14 @@ class TestLoginParamsDecoy:
         — otherwise a wire observer can fingerprint registration state
         even without comparing salt bytes."""
         _enrol_user(auth_app)
-        real = auth_client.get("/api/auth/login-params?username=alice").json()
-        decoy = auth_client.get("/api/auth/login-params?username=ghost").json()
+        real = _params(auth_client, "alice").json()
+        decoy = _params(auth_client, "ghost").json()
         assert set(real.keys()) == set(decoy.keys())
 
     def test_response_carries_no_store_cache_header(self, auth_client: TestClient) -> None:
         """A cached real salt is a privacy regression — the response
         must explicitly opt out of upstream caching."""
-        response = auth_client.get("/api/auth/login-params?username=alice")
+        response = _params(auth_client, "alice")
         assert response.headers["Cache-Control"] == "no-store"
 
 
@@ -266,6 +284,28 @@ class TestLoginPerUsernameRateLimit:
         assert r4.status_code == 429
         assert r4.json()["details"]["category"] == "login"
         assert "Retry-After" in r4.headers
+
+    @pytest.mark.decision("D1", "D4")
+    def test_a_username_is_the_same_account_in_any_case(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        _login_as_alice(auth_app, auth_client)
+
+        def salt(name: str) -> str:
+            answer = _params(auth_client, name)
+            return answer.json()["salt_m"]
+
+        assert salt("ALICE") == salt("alice")
+        # The decoy too: a difference would show which names exist.
+        assert salt("NoBody@Example.com") == salt("nobody@example.com")
+        # One counter per account, however the name is typed.
+        auth_app.state.login_username_window.reset()
+        body = {"auth_proof": _b64(b"w" * 32)}
+        codes = [
+            auth_client.post("/api/auth/login", json={"username": name, **body}).status_code
+            for name in ("alice", "Alice", "aLice", "ALICE")
+        ]
+        assert codes == [401, 401, 401, 429]
 
     def test_per_username_bucket_keyed_per_username(
         self, auth_app, auth_client: TestClient
@@ -374,10 +414,10 @@ class TestEnrolmentRoute:
     def test_an_account_without_a_password_looks_unknown(
         self, auth_app, auth_client: TestClient
     ) -> None:
-        decoy = auth_client.get("/api/auth/login-params?username=sso").json()
+        decoy = _params(auth_client, "sso").json()
         with auth_app.state.registry.pool.connection() as conn:
             conn.execute("INSERT INTO users (username, role) VALUES ('sso', 'user')")
-        assert auth_client.get("/api/auth/login-params?username=sso").json() == decoy
+        assert _params(auth_client, "sso").json() == decoy
 
     def test_invalid_base64_payload_rejected(self, auth_client: TestClient) -> None:
         """Pydantic length bounds defend the encoded width; the route

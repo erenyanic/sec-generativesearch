@@ -123,6 +123,14 @@ def test_a_bad_username_or_address_is_refused_before_the_database(
     assert result.exit_code == 2, result.output
 
 
+@pytest.mark.decision("D1")
+def test_a_username_is_lower_case_and_may_be_an_e_mail_address(store: UserStore) -> None:
+    result = _run("first-admin", "Ada.Lovelace+SEC@Example.com")
+    assert result.exit_code == 0, result.output
+    assert "ada.lovelace+sec@example.com" in result.output
+    assert "Lovelace" not in result.output
+
+
 def test_without_a_pepper_it_refuses_and_names_the_setting(
     store: UserStore, clean_env: pytest.MonkeyPatch
 ) -> None:

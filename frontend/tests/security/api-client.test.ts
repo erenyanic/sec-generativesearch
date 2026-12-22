@@ -662,7 +662,7 @@ describe("streamRagAnswer", () => {
 // ---------------------------------------------------------------------------
 
 describe("auth client routing", () => {
-  it("routes /api/auth/login-params with URL-encoded username + no body", async () => {
+  it("[D83] posts /api/auth/login-params with the username in the body, never the address", async () => {
     const { calls } = recordingFetch(
       new Response(
         JSON.stringify({
@@ -674,11 +674,11 @@ describe("auth client routing", () => {
       ),
     );
     await loginParamsRequest("user with spaces");
-    expect(calls[0]?.url).toBe(
-      "/api/admin/auth/login-params?username=user%20with%20spaces",
-    );
-    expect(calls[0]?.init.method ?? "GET").toBe("GET");
-    expect(calls[0]?.init.body).toBeUndefined();
+    expect(calls[0]?.url).toBe("/api/admin/auth/login-params");
+    expect(calls[0]?.init.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
+      username: "user with spaces",
+    });
   });
 
   it("posts /api/auth/login with the supplied auth_proof — never the password", async () => {

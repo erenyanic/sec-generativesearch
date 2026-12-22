@@ -85,8 +85,8 @@ def create_user(
     """Mint a single-use signed enrolment token bound to the username and role.
 
     The token is HMAC'd under the deployment pepper and expires after
-    :data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`
-    (30 minutes by default).  If the username already corresponds to
+    :data:`~sec_generative_search.core.user_auth.INVITATION_TTL_SECONDS`
+    (72 hours).  If the username already corresponds to
     an enrolled user, the route refuses with ``409 username_exists`` —
     the admin must DELETE the existing user first. A second invitation for
     the same username replaces the first one's link.

@@ -1743,6 +1743,20 @@ def test_nginx_conf_exists() -> None:
 
 
 @pytest.mark.security
+@pytest.mark.decision("D2", "D31")
+def test_the_origin_check_gets_the_browsers_host_and_no_foreign_origin(
+    nginx_conf: str, compose: dict[str, Any]
+) -> None:
+    # ``$host`` drops the port, so our own page on another port would look foreign.
+    hosts = re.findall(r"^\s*proxy_set_header\s+Host\s+(\S+);", nginx_conf, re.MULTILINE)
+    assert len(hosts) == len(re.findall(r"^\s*proxy_pass\s", nginx_conf, re.MULTILINE)) > 0
+    assert set(hosts) == {"$http_host"}
+    # The setting's own default allows http://localhost:3000, for development.
+    env = _key_values(_services(compose)["api"]["environment"])
+    assert env["API_CORS_ORIGINS"] == "${API_CORS_ORIGINS:-[]}"
+
+
+@pytest.mark.security
 def test_nginx_sets_no_csp_or_security_headers(nginx_conf: str) -> None:
     emitted = _nginx_add_headers(nginx_conf)
     leaked = sorted(set(emitted) & set(_FORBIDDEN_NGINX_HEADERS))

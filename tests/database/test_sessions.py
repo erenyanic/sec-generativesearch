@@ -52,7 +52,9 @@ def test_the_table_holds_a_hash_and_nothing_that_signs_in(
     assert (session.user_id, session.username) == (user_id, "alice")
     (row,) = _rows(registry)
     assert bytes(row[0]).hex() == session_key(raw) == session.key  # type: ignore[arg-type]
-    assert raw not in repr(row) and raw not in repr(session)
+    # Not even a part of it: a shortened ID in any column would narrow the search.
+    stored = repr(row) + repr(session)
+    assert not [raw[i : i + 6] for i in range(len(raw) - 5) if raw[i : i + 6] in stored]
     # What a reader of the table has does not work as a cookie.
     assert store.resolve(session.key) is None
 

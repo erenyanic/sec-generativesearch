@@ -42,8 +42,8 @@ export interface paths {
          * @description Mint a single-use signed enrolment token bound to the username and role.
          *
          *     The token is HMAC'd under the deployment pepper and expires after
-         *     :data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`
-         *     (30 minutes by default).  If the username already corresponds to
+         *     :data:`~sec_generative_search.core.user_auth.INVITATION_TTL_SECONDS`
+         *     (72 hours).  If the username already corresponds to
          *     an enrolled user, the route refuses with ``409 username_exists`` —
          *     the admin must DELETE the existing user first. A second invitation for
          *     the same username replaces the first one's link.
@@ -181,6 +181,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        get?: never;
+        put?: never;
         /**
          * Return salt + KDF params for a username (real or decoy)
          * @description Return the parameters needed to derive ``auth_proof`` client-side.
@@ -194,9 +196,7 @@ export interface paths {
          *     ``Cache-Control: no-store`` so the response is never cached
          *     upstream (a cached real salt would be a privacy regression).
          */
-        get: operations["login_params_api_auth_login_params_get"];
-        put?: never;
-        post?: never;
+        post: operations["login_params_api_auth_login_params_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1552,8 +1552,19 @@ export interface components {
             websocket_url: string;
         };
         /**
+         * LoginParamsRequest
+         * @description Body for ``POST /api/auth/login-params``.
+         *
+         *     Any name is accepted: one that no account can have gets a decoy like an
+         *     unknown one, so the answer never says which names are possible.
+         */
+        LoginParamsRequest: {
+            /** Username */
+            username: string;
+        };
+        /**
          * LoginParamsResponse
-         * @description Response envelope for ``GET /api/auth/login-params``.
+         * @description Response envelope for ``POST /api/auth/login-params``.
          *
          *     Carries the parameters a browser needs to derive ``auth_proof`` from
          *     a user-supplied password. The route returns the same shape — and
@@ -2529,6 +2540,7 @@ export type IngestCancelResponse = components['schemas']['IngestCancelResponse']
 export type IngestRequest = components['schemas']['IngestRequest'];
 export type IngestResultSchema = components['schemas']['IngestResultSchema'];
 export type IngestTaskResponse = components['schemas']['IngestTaskResponse'];
+export type LoginParamsRequest = components['schemas']['LoginParamsRequest'];
 export type LoginParamsResponse = components['schemas']['LoginParamsResponse'];
 export type LoginRequest = components['schemas']['LoginRequest'];
 export type LoginResponse = components['schemas']['LoginResponse'];
@@ -2778,16 +2790,18 @@ export interface operations {
             };
         };
     };
-    login_params_api_auth_login_params_get: {
+    login_params_api_auth_login_params_post: {
         parameters: {
-            query: {
-                username: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginParamsRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

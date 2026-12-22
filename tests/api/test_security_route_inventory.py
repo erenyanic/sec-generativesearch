@@ -58,7 +58,7 @@ _EXPECTED_OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/health"),
         ("POST", "/api/session/edgar"),
         ("DELETE", "/api/session/edgar"),
-        ("GET", "/api/auth/login-params"),
+        ("POST", "/api/auth/login-params"),
         ("POST", "/api/auth/login"),
         ("POST", "/api/auth/enrol"),
         ("POST", "/api/auth/password"),

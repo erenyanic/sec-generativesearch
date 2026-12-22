@@ -32,6 +32,7 @@ import type {
   IngestCancelResponse,
   IngestRequest,
   IngestTaskResponse,
+  LoginParamsRequest,
   LoginParamsResponse,
   LoginRequest,
   LoginResponse,
@@ -392,9 +393,12 @@ export function apiFetchWithProviderKeys<T>(
 export function loginParamsRequest(
   username: string,
 ): Promise<LoginParamsResponse> {
-  return apiFetch<LoginParamsResponse>(
-    `auth/login-params?username=${encodeURIComponent(username)}`,
-  );
+  // In the body, never the query: access logs record every address.
+  const body: LoginParamsRequest = { username };
+  return apiFetch<LoginParamsResponse>("auth/login-params", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 /**

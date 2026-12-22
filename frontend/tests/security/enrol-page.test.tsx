@@ -98,8 +98,25 @@ describe("EnrolPage — client-side validation", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /complete enrolment/i }));
     await waitFor(() => {
-      expect(screen.getByText(/at least 12 characters/i)).toBeInTheDocument();
+      expect(screen.getByText(/must be at least 15 characters/i)).toBeInTheDocument();
     });
+    expect(enrolSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["one character short", "fourteen-chars", /must be at least 15 characters/i],
+    ["a well-known password", "PasswordPassword", /too common/i],
+    ["the username from the link", "Newcomer-newcomer-1", /your username/i],
+  ])("[D11] rejects %s without a network call", async (_name, password, message) => {
+    const payload = btoa("newcomer@example.com|user|1900000000|nonce");
+    window.location.hash = `#token=v2.${payload}.signature`;
+    const enrolSpy = vi.spyOn(apiModule, "enrolUserRequest");
+    await renderEnrol();
+    for (const label of ["Password", "Confirm password"]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: password } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /complete enrolment/i }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
     expect(enrolSpy).not.toHaveBeenCalled();
   });
 

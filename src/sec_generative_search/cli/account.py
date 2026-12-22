@@ -29,7 +29,7 @@ from sec_generative_search.core.exceptions import (
     ConfigurationError,
     DatabaseError,
 )
-from sec_generative_search.core.user_auth import USERNAME_PATTERN
+from sec_generative_search.core.user_auth import USERNAME_PATTERN, normalise_username
 
 if TYPE_CHECKING:
     from sec_generative_search.database.users import EnrolmentLink, UserStore
@@ -44,10 +44,12 @@ account_app = typer.Typer(
 
 
 def _username(value: str) -> str:
+    value = normalise_username(value)
     # ``fullmatch``: ``$`` alone would let a trailing newline through.
     if re.fullmatch(USERNAME_PATTERN, value) is None:
         raise typer.BadParameter(
-            "Use 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit."
+            "Use 1 to 64 letters, digits, '.', '_', '+', '@' or '-', "
+            "starting with a letter or digit."
         )
     return value
 
@@ -95,7 +97,7 @@ def _issue(label: str, action: Callable[[UserStore], EnrolmentLink]) -> Enrolmen
     except AccountExistsError as exc:
         print_error(label, exc.message, hint="Choose another username.")
     except AccountNotFoundError as exc:
-        print_error(label, exc.message, hint="Check the spelling; usernames are case-sensitive.")
+        print_error(label, exc.message, hint="Check the spelling.")
     except (ConfigurationError, DatabaseError) as exc:
         print_error(label, exc.message, details=exc.details)
     raise typer.Exit(code=1)

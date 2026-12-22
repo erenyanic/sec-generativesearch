@@ -28,11 +28,12 @@ Every person has their own account, with the role admin or user. The first admin
 docker compose exec api sec-rag account first-admin <username> --url https://<your installation>
 ```
 
-The command prints a one-time link, valid for 30 minutes. Open it in a browser and choose a password of at least 12 characters. The server never sees the password.
+The command prints a one-time link, valid for 30 minutes. Open it in a browser and choose a password of at least 15 characters; the page refuses well-known passwords and ones made mostly from your username. The server never sees the password.
 
 - Use `docker compose exec`, as shown. The container engine keeps no log of its output, and the application never writes the link to a log. Treat the link as a password until it is used: whoever opens it first becomes the admin.
 - The command refuses once an admin exists. Running it again before the link is used replaces the earlier link.
-- An invitation for another person carries its role, which the recipient cannot change. An admin can promote and demote accounts. The last admin can be neither demoted nor deleted.
+- A username is written in lower case, whatever you type, and an e-mail address works as one. The application never sends mail to it and does not check that it exists.
+- An invitation for another person is valid for 72 hours. It carries its role, which the recipient cannot change. An admin can promote and demote accounts. The last admin can be neither demoted nor deleted.
 
 ### When an account is locked out
 
@@ -42,4 +43,4 @@ If someone has forgotten their password, or the only admin is locked out, run th
 docker compose exec api sec-rag account recover <username> --url https://<your installation>
 ```
 
-It unlocks that one account and prints a one-time link to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it.
+It unlocks that one account and prints a one-time link, valid for 30 minutes, to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it.

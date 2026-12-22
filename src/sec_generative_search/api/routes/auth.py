@@ -2,7 +2,8 @@
 
 Surface:
 
-- ``GET /api/auth/login-params?username=…`` — salt + KDF params lookup.
+- ``POST /api/auth/login-params`` — salt + KDF params lookup. The username is
+  in the body, because access logs record the address of every request.
   Real for enrolled users; deterministic decoy for unknown ones (the
   same shape and timing so an attacker cannot enumerate usernames).
 - ``POST /api/auth/login`` — validate ``auth_proof`` against the
@@ -55,6 +56,7 @@ from sec_generative_search.api.errors import database_error, http_error
 from sec_generative_search.api.schemas import (
     EnrolmentCompleteRequest,
     EnrolmentCompleteResponse,
+    LoginParamsRequest,
     LoginParamsResponse,
     LoginRequest,
     LoginResponse,
@@ -78,6 +80,7 @@ from sec_generative_search.core.security import mask_secret, session_key
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     decoy_salt,
+    normalise_username,
     verify_enrolment_token,
 )
 from sec_generative_search.database.sessions import Session, SessionStore
@@ -165,20 +168,19 @@ def _require_pepper() -> str:
 
 
 # ---------------------------------------------------------------------------
-# GET /api/auth/login-params
+# POST /api/auth/login-params
 # ---------------------------------------------------------------------------
 
 
-@router.get(
+@router.post(
     "/auth/login-params",
     response_model=LoginParamsResponse,
     tags=["auth"],
     summary="Return salt + KDF params for a username (real or decoy)",
 )
 def login_params(
-    request: Request,
     response: Response,
-    username: str,
+    body: LoginParamsRequest,
     store: UserStore | None = Depends(get_user_store),
 ) -> LoginParamsResponse:
     """Return the parameters needed to derive ``auth_proof`` client-side.
@@ -195,10 +197,7 @@ def login_params(
     user_store = require_user_store(store)
     pepper = _require_pepper()
 
-    # Username shape check is enforced at the query-string boundary by
-    # the same pattern Pydantic uses on POST bodies — we keep it as a
-    # defensive inline check because GET path parameters don't share
-    # the schema validators.
+    username = normalise_username(body.username)
     if not username or len(username) > 64:
         # Treat shape-invalid usernames the same as unknown — refuse
         # any wire signal that distinguishes them.
