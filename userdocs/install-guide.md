@@ -19,3 +19,27 @@ The master key is the secret file `db_column_master_key` (setting `DB_COLUMN_MAS
 - The API refuses to start without the file, with a file that is not 64 hexadecimal characters, or with a different master key from the one the stored keys were locked with. It never falls back to storing keys in plaintext.
 - Keep a copy of the file somewhere other than your database backups. A backup without it cannot give back the stored provider keys; a backup kept together with it gives them to whoever holds both.
 - Do not replace the file on a running installation: the stored keys would no longer open, and the API would refuse to start. Changing the master key is a separate, planned operation.
+
+## The first admin
+
+Every person has their own account, with the role admin or user. The first admin is created on the server, once the stack is running:
+
+```bash
+docker compose exec api sec-rag account first-admin <username> --url https://<your installation>
+```
+
+The command prints a one-time link, valid for 30 minutes. Open it in a browser and choose a password of at least 12 characters. The server never sees the password.
+
+- Use `docker compose exec`, as shown. The container engine keeps no log of its output, and the application never writes the link to a log. Treat the link as a password until it is used: whoever opens it first becomes the admin.
+- The command refuses once an admin exists. Running it again before the link is used replaces the earlier link.
+- An invitation for another person carries its role, which the recipient cannot change. An admin can promote and demote accounts. The last admin can be neither demoted nor deleted.
+
+### When an account is locked out
+
+If someone has forgotten their password, or the only admin is locked out, run this on the server:
+
+```bash
+docker compose exec api sec-rag account recover <username> --url https://<your installation>
+```
+
+It unlocks that one account and prints a one-time link to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it.

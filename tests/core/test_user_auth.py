@@ -19,6 +19,7 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.user_auth import (
     AUTH_HASH_BYTES,
     SALT_BYTES,
+    AccountRole,
     decoy_salt,
     derive_auth_hash,
     mint_enrolment_token,
@@ -141,17 +142,18 @@ class TestDecoySalt:
 @pytest.mark.security
 class TestEnrolmentToken:
     def test_round_trip(self) -> None:
-        token = mint_enrolment_token("alice", "pepper-not-a-secret")
+        token = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
         payload = verify_enrolment_token(token, "pepper-not-a-secret")
         assert payload.username == "alice"
+        assert payload.role is AccountRole.USER
         assert payload.expires_at > int(time.time())
         assert payload.nonce  # non-empty
 
     def test_each_mint_has_a_unique_nonce(self) -> None:
         """Two tokens issued back-to-back must differ — the nonce is the
         side-table key the consume seam uses for single-use enforcement."""
-        a = mint_enrolment_token("alice", "pepper-not-a-secret")
-        b = mint_enrolment_token("alice", "pepper-not-a-secret")
+        a = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
+        b = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
         assert a != b
         pa = verify_enrolment_token(a, "pepper-not-a-secret")
         pb = verify_enrolment_token(b, "pepper-not-a-secret")
@@ -159,36 +161,64 @@ class TestEnrolmentToken:
 
     def test_signature_mismatch_rejected(self) -> None:
         """A token signed with one pepper must not verify under another."""
-        token = mint_enrolment_token("alice", "pepper-one")
+        token = mint_enrolment_token("alice", "pepper-one", role=AccountRole.USER)
         with pytest.raises(EnrolmentTokenError):
             verify_enrolment_token(token, "pepper-two")
 
     def test_tampered_payload_rejected(self) -> None:
-        token = mint_enrolment_token("alice", "pepper-not-a-secret")
+        token = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
         version, _payload_b64, sig_b64 = token.split(".")
         # Flip one bit of the payload by re-encoding a slightly different
         # username under the same envelope.  The sig was computed over
         # the original payload, so verification must fail.
         from base64 import urlsafe_b64encode
 
-        forged = urlsafe_b64encode(b"mallory|9999999999|nonce").rstrip(b"=").decode("ascii")
+        forged = urlsafe_b64encode(b"mallory|user|9999999999|nonce").rstrip(b"=").decode("ascii")
         tampered = f"{version}.{forged}.{sig_b64}"
         with pytest.raises(EnrolmentTokenError):
             verify_enrolment_token(tampered, "pepper-not-a-secret")
+
+    @pytest.mark.decision("D1")
+    def test_the_role_cannot_be_changed(self) -> None:
+        """Rewriting ``user`` to ``admin`` in the payload breaks the signature."""
+        from base64 import urlsafe_b64decode, urlsafe_b64encode
+
+        token = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
+        version, payload_b64, sig_b64 = token.split(".")
+        payload = urlsafe_b64decode(payload_b64 + "=" * (-len(payload_b64) % 4))
+        assert b"|user|" in payload
+        raised = urlsafe_b64encode(payload.replace(b"|user|", b"|admin|")).rstrip(b"=").decode()
+        with pytest.raises(EnrolmentTokenError, match="signature"):
+            verify_enrolment_token(f"{version}.{raised}.{sig_b64}", "pepper-not-a-secret")
+
+    @pytest.mark.decision("D1")
+    def test_a_link_from_before_roles_is_refused(self) -> None:
+        """A correctly signed v1 token carries no role; it must not get a default one."""
+        import hashlib
+        import hmac
+        from base64 import urlsafe_b64encode
+
+        payload = f"alice|{int(time.time()) + 600}|nonce".encode()
+        mac = hmac.new(
+            b"pepper-not-a-secret", b"sec-gs/enrolment-token/v1" + b"v1|" + payload, hashlib.sha256
+        ).digest()
+        parts = [urlsafe_b64encode(part).rstrip(b"=").decode() for part in (payload, mac)]
+        with pytest.raises(EnrolmentTokenError):
+            verify_enrolment_token(f"v1.{parts[0]}.{parts[1]}", "pepper-not-a-secret")
 
     def test_malformed_envelope_rejected(self) -> None:
         with pytest.raises(EnrolmentTokenError):
             verify_enrolment_token("not-a-real-token", "pepper-not-a-secret")
 
     def test_unknown_version_rejected(self) -> None:
-        token = mint_enrolment_token("alice", "pepper-not-a-secret")
+        token = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
         _, payload_b64, sig_b64 = token.split(".")
         future = f"v99.{payload_b64}.{sig_b64}"
         with pytest.raises(EnrolmentTokenError):
             verify_enrolment_token(future, "pepper-not-a-secret")
 
     def test_malformed_base64_rejected(self) -> None:
-        token = mint_enrolment_token("alice", "pepper-not-a-secret")
+        token = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
         version, _, sig_b64 = token.split(".")
         bad = f"{version}.@@@bad-base64@@@.{sig_b64}"
         with pytest.raises(EnrolmentTokenError):
@@ -197,25 +227,33 @@ class TestEnrolmentToken:
     def test_expired_token_rejected(self) -> None:
         """Verify ``now`` injection: a token minted at t=0 must be
         rejected when ``now`` is past its expiry."""
-        token = mint_enrolment_token("alice", "pepper-not-a-secret", ttl_seconds=60, now=1_000_000)
+        token = mint_enrolment_token(
+            "alice", "pepper-not-a-secret", role=AccountRole.USER, ttl_seconds=60, now=1_000_000
+        )
         with pytest.raises(EnrolmentTokenError, match="expired"):
             verify_enrolment_token(token, "pepper-not-a-secret", now=1_000_000 + 61)
 
     def test_token_at_expiry_boundary_rejected(self) -> None:
         """``now == expires_at`` must be treated as expired, not still-valid."""
-        token = mint_enrolment_token("alice", "pepper-not-a-secret", ttl_seconds=60, now=1_000_000)
+        token = mint_enrolment_token(
+            "alice", "pepper-not-a-secret", role=AccountRole.USER, ttl_seconds=60, now=1_000_000
+        )
         with pytest.raises(EnrolmentTokenError, match="expired"):
             verify_enrolment_token(token, "pepper-not-a-secret", now=1_000_060)
 
     def test_ttl_must_be_positive(self) -> None:
         with pytest.raises(ValueError, match="ttl_seconds"):
-            mint_enrolment_token("alice", "pepper-not-a-secret", ttl_seconds=0)
+            mint_enrolment_token(
+                "alice", "pepper-not-a-secret", role=AccountRole.USER, ttl_seconds=0
+            )
         with pytest.raises(ValueError, match="ttl_seconds"):
-            mint_enrolment_token("alice", "pepper-not-a-secret", ttl_seconds=-1)
+            mint_enrolment_token(
+                "alice", "pepper-not-a-secret", role=AccountRole.USER, ttl_seconds=-1
+            )
 
     def test_missing_pepper_is_configuration_error(self) -> None:
         with pytest.raises(ConfigurationError, match="API_AUTH_PEPPER"):
-            mint_enrolment_token("alice", None)
-        token = mint_enrolment_token("alice", "pepper-not-a-secret")
+            mint_enrolment_token("alice", None, role=AccountRole.USER)
+        token = mint_enrolment_token("alice", "pepper-not-a-secret", role=AccountRole.USER)
         with pytest.raises(ConfigurationError, match="API_AUTH_PEPPER"):
             verify_enrolment_token(token, None)

@@ -3,13 +3,16 @@
 Surface:
 
 - ``POST /api/admin/users`` — mint a single-use enrolment token bound
-  to a username. Admin shares the token (or the convenience URL) with
+  to a username and a role. Admin shares the token (or the convenience URL) with
   the user out-of-band. **The admin never sees the user password.**
+- ``POST /api/admin/users/{user_id}/role`` — promote or demote an account.
 - ``DELETE /api/admin/users/{user_id}`` — wipe a user row + their
   vault. Forces fresh enrolment if the same username re-appears.
 - ``POST /api/admin/users/{user_id}/unlock`` — clear the lockout state
   early (the soft lock auto-clears after 15 minutes; this is the
   operator-driven early-clear seam).
+
+The last admin can be neither demoted nor deleted: ``409 last_admin`` (D1).
 
 Wire contract:
 
@@ -25,7 +28,7 @@ Wire contract:
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, HTTPException, Path
 
 from sec_generative_search.api.dependencies import (
     admin_route_dependencies,
@@ -37,31 +40,34 @@ from sec_generative_search.api.schemas import (
     AdminUserCreateRequest,
     AdminUserCreateResponse,
     AdminUserDeleteResponse,
+    AdminUserRoleRequest,
+    AdminUserRoleResponse,
     AdminUserUnlockResponse,
 )
-from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.exceptions import (
+    AccountExistsError,
     ConfigurationError,
     DatabaseError,
-)
-from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import mask_secret
-from sec_generative_search.core.user_auth import (
-    mint_enrolment_token,
-    verify_enrolment_token,
+    LastAdminError,
 )
 from sec_generative_search.database.users import UserStore
 
 __all__ = ["router"]
 
 
-logger = get_logger(__name__)
-
-
 # ``admin_route_dependencies`` returns ``[verify_api_key, verify_admin_key]``
 # — both must hit. Attached at router-level so every route on this
 # router carries the same two-tier gate.
 router = APIRouter(dependencies=admin_route_dependencies())
+
+
+def _last_admin() -> HTTPException:
+    return http_error(
+        status_code=409,
+        error="last_admin",
+        message="The last admin cannot be demoted or removed.",
+        hint="Promote another account to admin first.",
+    )
 
 
 @router.post(
@@ -71,58 +77,74 @@ router = APIRouter(dependencies=admin_route_dependencies())
     summary="Mint an enrolment token for a fresh username",
 )
 def create_user(
-    request: Request,
     body: AdminUserCreateRequest,
     store: UserStore | None = Depends(get_user_store),
 ) -> AdminUserCreateResponse:
-    """Mint a single-use signed enrolment token bound to ``body.username``.
+    """Mint a single-use signed enrolment token bound to the username and role.
 
     The token is HMAC'd under the deployment pepper and expires after
     :data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`
     (30 minutes by default).  If the username already corresponds to
     an enrolled user, the route refuses with ``409 username_exists`` —
-    the admin must DELETE the existing user first.
+    the admin must DELETE the existing user first. A second invitation for
+    the same username replaces the first one's link.
     """
     user_store = require_user_store(store)
-    pepper = get_settings().api.auth_pepper
-
-    if user_store.get_by_username(body.username) is not None:
+    try:
+        link = user_store.invite(body.username, body.role)
+    except AccountExistsError:
         raise http_error(
             status_code=409,
             error="username_exists",
             message="A user with this username is already enrolled.",
             hint=("DELETE /api/admin/users/{id} first if the enrolment must be re-issued."),
-        )
-
-    try:
-        token = mint_enrolment_token(body.username, pepper)
+        ) from None
     except ConfigurationError as exc:
         raise http_error(
             status_code=503,
             error="user_tier_disabled",
             message="Server pepper is not configured.",
         ) from exc
-
-    # Decode the token's payload to surface the expiry — we already
-    # know the values used at mint time, but reading them back via the
-    # public verify path keeps the contract single-sourced (no two
-    # places to update if the envelope format changes).
-    payload = verify_enrolment_token(token, pepper)
-
-    audit_log(
-        "user_enrol_token_minted",
-        detail=(f"username_tail={mask_secret(body.username)} expires_at={payload.expires_at}"),
-    )
+    except DatabaseError as exc:
+        raise database_error(exc) from exc
 
     # ``enrol_url`` carries only the *path* portion; the SPA builds the
     # absolute URL because the API process cannot know the deployment
     # hostname reliably behind a reverse proxy.
     return AdminUserCreateResponse(
-        username=body.username,
-        enrolment_token=token,
-        expires_at=payload.expires_at,
-        enrol_url=f"/enrol?token={token}",
+        username=link.username,
+        role=link.role,
+        enrolment_token=link.token,
+        expires_at=link.expires_at,
+        enrol_url=link.path,
     )
+
+
+@router.post(
+    "/users/{user_id}/role",
+    response_model=AdminUserRoleResponse,
+    summary="Promote or demote an account",
+)
+def change_role(
+    body: AdminUserRoleRequest,
+    user_id: int = Path(..., ge=1),
+    store: UserStore | None = Depends(get_user_store),
+) -> AdminUserRoleResponse:
+    """Set the account's role. Idempotent; refuses to demote the last admin."""
+    user_store = require_user_store(store)
+    try:
+        changed = user_store.set_role(user_id, body.role)
+    except LastAdminError:
+        raise _last_admin() from None
+    except DatabaseError as exc:
+        raise database_error(exc) from exc
+    if not changed:
+        raise http_error(
+            status_code=404,
+            error="user_not_found",
+            message=f"User {user_id} does not exist.",
+        )
+    return AdminUserRoleResponse(user_id=user_id, role=body.role)
 
 
 @router.delete(
@@ -144,6 +166,8 @@ def delete_user(
     user_store = require_user_store(store)
     try:
         deleted = user_store.delete_user(user_id)
+    except LastAdminError:
+        raise _last_admin() from None
     except DatabaseError as exc:
         raise database_error(exc) from exc
     if not deleted:

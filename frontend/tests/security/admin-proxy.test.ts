@@ -108,6 +108,17 @@ describe("proxy auth gate", () => {
   });
 });
 
+describe("enrolment", () => {
+  it("[D1] is no way through the proxy without an admin session", async () => {
+    // The backend sees one address for every proxied browser, so an open path
+    // here would let a stranger use up the rate limit they all share.
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    expect((await callHandler("POST", ["auth", "enrol"])).status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("path allow-list", () => {
   it("rejects backend paths that are not in the allow-list", async () => {
     const fetchMock = vi.fn();

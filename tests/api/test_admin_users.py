@@ -26,13 +26,13 @@ from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.user_auth import (
-    SALT_BYTES,
+    AccountRole,
     verify_enrolment_token,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase, enrol_account
 
 _PEPPER = "pepper-not-a-secret"
 _API_KEY = "test-api-key-not-a-secret"  # pragma: allowlist secret
@@ -87,17 +87,9 @@ def _admin_headers() -> dict[str, str]:
     return {"X-API-Key": _API_KEY, "X-Admin-Key": _ADMIN_KEY}
 
 
-def _seed_user(admin_app, *, username: str = "alice") -> int:
+def _seed_user(admin_app, *, username: str = "alice", role: AccountRole = AccountRole.USER) -> int:
     store: UserStore = admin_app.state.user_store
-    return store.create_user(
-        username=username,
-        salt_m=b"s" * SALT_BYTES,
-        auth_proof=b"p" * 32,
-        ciphertext_vault=b"ct",
-        vault_iv=b"i" * 12,
-        kdf_algo="pbkdf2-sha256",
-        pbkdf2_iterations=600_000,
-    )
+    return enrol_account(store, username=username, role=role)
 
 
 # ---------------------------------------------------------------------------
@@ -156,8 +148,10 @@ class TestCreateUserRoute:
         payload = verify_enrolment_token(body["enrolment_token"], _PEPPER)
         assert payload.username == "alice"
         assert body["expires_at"] == payload.expires_at
-        # enrol_url is a path only — no scheme or host.
-        assert body["enrol_url"].startswith("/enrol?token=")
+        assert payload.role is AccountRole.USER and body["role"] == "user"
+        # enrol_url is a path only — no scheme or host — and the token is in the
+        # fragment, which a browser never sends (SV-F16).
+        assert body["enrol_url"].startswith("/enrol#token=")
 
     def test_existing_username_returns_409(self, admin_app, admin_client: TestClient) -> None:
         _seed_user(admin_app)
@@ -168,6 +162,63 @@ class TestCreateUserRoute:
         )
         assert r.status_code == 409
         assert r.json()["error"] == "username_exists"
+
+
+# ---------------------------------------------------------------------------
+# Roles and the last admin (D1; WI-2.1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1")
+class TestRoles:
+    def test_an_invitation_can_carry_the_admin_role(self, admin_client: TestClient) -> None:
+        r = admin_client.post(
+            "/api/admin/users",
+            json={"username": "alice", "role": "admin"},
+            headers=_admin_headers(),
+        )
+        assert (r.status_code, r.json()["role"]) == (201, "admin")
+        payload = verify_enrolment_token(r.json()["enrolment_token"], _PEPPER)
+        assert payload.role is AccountRole.ADMIN
+
+    @pytest.mark.parametrize("role", ["superuser", "", None, "ADMIN"])
+    def test_an_unknown_role_is_refused(self, admin_client: TestClient, role: object) -> None:
+        for path, body in (
+            ("/api/admin/users", {"username": "alice", "role": role}),
+            ("/api/admin/users/1/role", {"role": role}),
+        ):
+            assert admin_client.post(path, json=body, headers=_admin_headers()).status_code == 422
+
+    def test_promote_and_demote(self, admin_app, admin_client: TestClient) -> None:
+        store: UserStore = admin_app.state.user_store
+        _seed_user(admin_app, username="root", role=AccountRole.ADMIN)
+        user_id = _seed_user(admin_app)
+        for role in ("admin", "user"):
+            r = admin_client.post(
+                f"/api/admin/users/{user_id}/role", json={"role": role}, headers=_admin_headers()
+            )
+            assert (r.status_code, r.json()) == (200, {"user_id": user_id, "role": role})
+            record = store.get_by_id(user_id)
+            assert record is not None and record.role == role
+
+    def test_the_last_admin_stays(self, admin_app, admin_client: TestClient) -> None:
+        user_id = _seed_user(admin_app, username="root", role=AccountRole.ADMIN)
+        for r in (
+            admin_client.post(
+                f"/api/admin/users/{user_id}/role", json={"role": "user"}, headers=_admin_headers()
+            ),
+            admin_client.delete(f"/api/admin/users/{user_id}", headers=_admin_headers()),
+        ):
+            assert (r.status_code, r.json()["error"]) == (409, "last_admin")
+        record = admin_app.state.user_store.get_by_id(user_id)
+        assert record is not None and record.role is AccountRole.ADMIN
+
+    def test_an_unknown_account_is_404(self, admin_client: TestClient) -> None:
+        r = admin_client.post(
+            "/api/admin/users/99999/role", json={"role": "user"}, headers=_admin_headers()
+        )
+        assert (r.status_code, r.json()["error"]) == (404, "user_not_found")
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +261,7 @@ class TestUnlockUserRoute:
         for _ in range(10):
             with contextlib.suppress(AuthError):
                 store.verify_login("alice", b"wrong-proof-xxxxxxxxxxxxxxxxxxxx")
-        record = store.get_by_id(user_id)
+        record = store.get_password_credential(user_id)
         assert record is not None and record.locked_until is not None
         # Admin unlock clears the state.
         r = admin_client.post(
@@ -219,7 +270,7 @@ class TestUnlockUserRoute:
         )
         assert r.status_code == 200
         assert r.json()["unlocked"] is True
-        record = store.get_by_id(user_id)
+        record = store.get_password_credential(user_id)
         assert record is not None and record.locked_until is None
 
     def test_unlock_unknown_returns_404(self, admin_client: TestClient) -> None:

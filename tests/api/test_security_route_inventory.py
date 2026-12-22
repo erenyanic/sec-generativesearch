@@ -79,6 +79,7 @@ _EXPECTED_ADMIN_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/admin/users"),
         ("DELETE", "/api/admin/users/{user_id}"),
         ("POST", "/api/admin/users/{user_id}/unlock"),
+        ("POST", "/api/admin/users/{user_id}/role"),
         ("GET", "/api/providers/health"),
         ("POST", "/api/providers/catalogue/refresh"),
         ("DELETE", "/api/filings/{accession}"),

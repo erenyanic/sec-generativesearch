@@ -17,9 +17,10 @@ Contents:
   real and unknown users alike.
 - :func:`mint_enrolment_token` /
   :func:`verify_enrolment_token` — short-TTL signed tokens that an
-  operator hands to a fresh user out of band. Single-use semantics are
-  enforced by the route (consuming the token flips ``users.must_enrol``);
-  this module is the pure crypto + envelope.
+  operator hands to a fresh user out of band. The signature covers the
+  role. Single-use semantics are enforced by the store (using a link
+  deletes its ``pending_accounts`` row); this module is the pure crypto +
+  envelope.
 
 Design notes:
 
@@ -46,9 +47,8 @@ Design notes:
   HMACing under the empty string.
 - **Single-use enrolment tokens.** :func:`verify_enrolment_token`
   returns the parsed payload on success; the caller is responsible for
-  the consume step (flipping ``users.must_enrol`` or marking the token
-  consumed via a side-table). Stateless tokens cannot enforce
-  single-use on their own.
+  the consume step (``UserStore.complete_enrolment``). Stateless tokens
+  cannot enforce single-use on their own.
 """
 
 from __future__ import annotations
@@ -59,6 +59,7 @@ import hmac
 import secrets
 import time
 from dataclasses import dataclass
+from enum import StrEnum
 
 from sec_generative_search.core.exceptions import (
     ConfigurationError,
@@ -70,6 +71,8 @@ __all__ = [
     "AUTH_HASH_BYTES",
     "DEFAULT_ENROLMENT_TTL_SECONDS",
     "SALT_BYTES",
+    "USERNAME_PATTERN",
+    "AccountRole",
     "EnrolmentTokenPayload",
     "decoy_salt",
     "derive_auth_hash",
@@ -103,10 +106,24 @@ SALT_BYTES: int = 16
 DEFAULT_ENROLMENT_TTL_SECONDS: int = 30 * 60
 
 
+#: Username shape: alphanumeric + ``._-``, 1-64 characters, starting with an
+#: alphanumeric.  Permits an email-like local part while excluding control
+#: characters, whitespace and shell metacharacters - and ``|``, which
+#: separates the fields of the enrolment token.
+USERNAME_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+
+
+class AccountRole(StrEnum):
+    """What an account may do (D1). The values are the ``users.role`` column's."""
+
+    ADMIN = "admin"
+    USER = "user"
+
+
 # Token envelope version.  Bumped if the payload structure or signing
 # domain ever changes — the verifier refuses unknown versions hard
 # instead of silently accepting a future format.
-_TOKEN_ENVELOPE_VERSION: str = "v1"
+_TOKEN_ENVELOPE_VERSION: str = "v2"  # v2 carries the role
 
 # Domain separators for the HMAC contexts inside this module.  Every
 # HMAC the server computes is namespaced so a value computed for one
@@ -230,13 +247,12 @@ class EnrolmentTokenPayload:
     """Decoded enrolment-token contents on a successful verify.
 
     The ``nonce`` field is opaque random bytes minted at issue time —
-    it gives the consume-side a stable identifier for replay defence
-    (the route may persist the nonce alongside ``must_enrol=false`` so
-    a replayed token after consumption surfaces as 409 even before the
-    user row is looked up).
+    it ties the link to its ``pending_accounts`` row, which is deleted
+    when the link is used.
     """
 
     username: str
+    role: AccountRole
     expires_at: int  # epoch seconds (UTC)
     nonce: str  # base64url, 16 bytes of entropy
 
@@ -244,9 +260,8 @@ class EnrolmentTokenPayload:
 def _enrolment_signing_input(version: str, payload: bytes) -> bytes:
     """The exact bytes signed by the HMAC inside the token envelope.
 
-    The envelope version is included in the signing input so a future
-    ``v2`` payload signed with the same pepper cannot be downgraded to
-    ``v1`` semantics by an attacker stripping a byte at the boundary.
+    The envelope version is included in the signing input so a payload
+    signed under one version cannot be read with another's semantics.
     """
     return _ENROLMENT_TOKEN_DOMAIN + version.encode("ascii") + b"|" + payload
 
@@ -255,21 +270,22 @@ def mint_enrolment_token(
     username: str,
     pepper: str | None,
     *,
+    role: AccountRole,
     ttl_seconds: int = DEFAULT_ENROLMENT_TTL_SECONDS,
     now: float | None = None,
 ) -> str:
     """Mint a short-TTL signed enrolment token for ``username``.
 
-    The returned token has the shape ``v1.<b64url_payload>.<b64url_sig>``;
-    a future ``v2`` envelope can land alongside without touching this
-    function. Tokens are stateless — single-use enforcement is the
-    caller's responsibility (consume the nonce, flip
-    ``users.must_enrol``).
+    The returned token has the shape ``v2.<b64url_payload>.<b64url_sig>``.
+    Tokens are stateless — single-use enforcement is the store's
+    (``UserStore.complete_enrolment``).
 
     Args:
         username: The username to bind to the token. Stored verbatim;
             the route is responsible for prior shape validation.
         pepper: HMAC key (the deployment-wide auth pepper).
+        role: The role the account gets. Signed, so the bearer cannot
+            change it.
         ttl_seconds: How long the token is valid for. Defaults to
             :data:`DEFAULT_ENROLMENT_TTL_SECONDS` (30 min). The route
             layer may shorten this for high-security deployments.
@@ -295,7 +311,7 @@ def mint_enrolment_token(
     # payload textual makes log redaction trivial (it never holds raw
     # secrets — username + expiry + nonce are all already operator-
     # known).
-    payload_text = f"{username}|{expires_at}|{nonce}"
+    payload_text = f"{username}|{role.value}|{expires_at}|{nonce}"
     payload = payload_text.encode("utf-8")
 
     mac = hmac.new(
@@ -356,7 +372,8 @@ def verify_enrolment_token(
         raise EnrolmentTokenError("Enrolment token signature mismatch.")
 
     try:
-        username, expires_at_text, nonce = payload.decode("utf-8").split("|")
+        username, role_text, expires_at_text, nonce = payload.decode("utf-8").split("|")
+        role = AccountRole(role_text)
         expires_at = int(expires_at_text)
     except (UnicodeDecodeError, ValueError) as exc:
         raise EnrolmentTokenError("Enrolment token payload is structurally invalid.") from exc
@@ -367,6 +384,7 @@ def verify_enrolment_token(
 
     return EnrolmentTokenPayload(
         username=username,
+        role=role,
         expires_at=expires_at,
         nonce=nonce,
     )

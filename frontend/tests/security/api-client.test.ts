@@ -721,7 +721,9 @@ describe("auth client routing", () => {
       kdf_algo: "pbkdf2-sha256",
       pbkdf2_iterations: 600_000,
     });
-    expect(calls[0]?.url).toBe("/api/admin/auth/enrol");
+    // Not through the admin proxy: a new user has no operator session, and the
+    // rate limit must count each caller's own address (WI-2.1).
+    expect(calls[0]?.url).toBe("/api/auth/enrol");
     expect(calls[0]?.init.method).toBe("POST");
   });
 
@@ -757,9 +759,10 @@ describe("auth client routing", () => {
       new Response(
         JSON.stringify({
           username: "pat",
+          role: "user",
           enrolment_token: "T",
           expires_at: 1,
-          enrol_url: "/enrol?token=T",
+          enrol_url: "/enrol#token=T",
         }),
         { status: 201 },
       ),

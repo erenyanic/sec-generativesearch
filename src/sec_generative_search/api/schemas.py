@@ -17,10 +17,14 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from sec_generative_search.core.user_auth import USERNAME_PATTERN, AccountRole
+
 __all__ = [
     "AdminUserCreateRequest",
     "AdminUserCreateResponse",
     "AdminUserDeleteResponse",
+    "AdminUserRoleRequest",
+    "AdminUserRoleResponse",
     "AdminUserUnlockResponse",
     "BulkDeleteRequest",
     "BulkDeleteResponse",
@@ -1496,13 +1500,6 @@ class GpuStatusResponse(_BaseModel):
 # ---------------------------------------------------------------------------
 
 
-# Username shape: alphanumeric + `._-`, length 1-64, must start with an
-# alnum.  Permissive enough for an email-as-username deployment while
-# excluding control characters, whitespace, and shell metacharacters
-# that the wire layer cannot trust.
-_USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
-
-
 # KDF algorithm rotation seam — initial value is the only currently
 # supported algorithm; a future ``argon2id-wasm`` lands by adding to
 # this set, never removing.  Code paths reading a vault MUST honour the
@@ -1548,7 +1545,7 @@ class LoginRequest(_BaseModel):
     NEVER echoed back. The password itself never crosses the wire.
     """
 
-    username: str = Field(min_length=1, max_length=64, pattern=_USERNAME_PATTERN)
+    username: str = Field(min_length=1, max_length=64, pattern=USERNAME_PATTERN)
     auth_proof: str = Field(
         min_length=43,
         max_length=44,
@@ -1575,10 +1572,10 @@ class EnrolmentCompleteRequest(_BaseModel):
     """Body for ``POST /api/auth/enrol``.
 
     Closes the enrolment loop: the user has visited
-    ``/enrol?token=…``, typed their password twice, derived
+    ``/enrol#token=…``, typed their password twice, derived
     ``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty
     vault, and now ships the artefacts. The route validates the token
-    + flips ``must_enrol`` + creates the row.
+    against its pending record and creates the account.
     """
 
     token: str = Field(min_length=1, max_length=512)
@@ -1661,7 +1658,8 @@ class AdminUserCreateRequest(_BaseModel):
     user password.
     """
 
-    username: str = Field(min_length=1, max_length=64, pattern=_USERNAME_PATTERN)
+    username: str = Field(min_length=1, max_length=64, pattern=USERNAME_PATTERN)
+    role: AccountRole = AccountRole.USER
 
 
 class AdminUserCreateResponse(_BaseModel):
@@ -1674,6 +1672,7 @@ class AdminUserCreateResponse(_BaseModel):
     """
 
     username: str
+    role: AccountRole
     enrolment_token: str
     expires_at: int
     enrol_url: str
@@ -1684,6 +1683,19 @@ class AdminUserDeleteResponse(_BaseModel):
 
     deleted: bool
     user_id: int
+
+
+class AdminUserRoleRequest(_BaseModel):
+    """Body for ``POST /api/admin/users/{id}/role``."""
+
+    role: AccountRole
+
+
+class AdminUserRoleResponse(_BaseModel):
+    """Result of a successful ``POST /api/admin/users/{id}/role``."""
+
+    user_id: int
+    role: AccountRole
 
 
 class AdminUserUnlockResponse(_BaseModel):

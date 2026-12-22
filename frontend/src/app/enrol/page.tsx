@@ -3,8 +3,8 @@
 // Enrolment companion page.
 //
 // The operator mints a single-use enrolment token via the admin user-
-// management UI and shares the resulting `/enrol?token=…` link with the
-// user out-of-band. The user opens it here, sets a password (twice),
+// management UI (the first admin's comes from a server command) and shares
+// the resulting `/enrol#token=…` link with the user out-of-band. The user opens it here, sets a password (twice),
 // and the browser derives everything client-side before POSTing.
 //
 // Route placement
@@ -12,9 +12,9 @@
 // `/enrol` lives OUTSIDE the `(app)` route group on purpose:
 //   - It must NOT be wrapped by `LoginGate` — the user has no account
 //     yet, so the login form would trap them before they could enrol.
-//   - It IS wrapped (locally) by `WelcomeGate` so the deployment's
-//     shared admin session exists; the enrol POST rides the admin proxy
-//     which injects the server-held `X-API-Key`.
+//   - It must NOT be wrapped by `WelcomeGate` either — a new user does
+//     not hold the operator keys. The enrol POST goes to the backend
+//     directly, not through the admin proxy.
 //
 // Security contract
 // -----------------
@@ -22,13 +22,12 @@
 //     NEVER crosses the wire — only `auth_proof` + the ciphertext blob.
 //   - A conspicuous "your password is the only key" warning renders
 //     ABOVE the password field (the test net pins its position).
-//   - The token rides the URL query string; it is single-use and signed,
-//     so a replay after the first successful enrolment 409s server-side.
+//   - The token rides the URL fragment, which the browser never sends, so
+//     it reaches no access log (SV-F16). It is single-use and signed, so a
+//     replay after the first successful enrolment 409s server-side.
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
 import {
-  Suspense,
   useCallback,
   useId,
   useState,
@@ -36,7 +35,6 @@ import {
   type JSX,
 } from "react";
 
-import { WelcomeGate } from "@/components/welcome-gate";
 import { ApiError } from "@/lib/api";
 import { enrolUser } from "@/lib/user-vault";
 
@@ -48,10 +46,12 @@ type EnrolState =
   | { kind: "enrolled"; username: string }
   | { kind: "error"; message: string };
 
-function EnrolForm(): JSX.Element {
-  const searchParams = useSearchParams();
-  const token = searchParams.get("token") ?? "";
+/** The one-time token from the fragment, or "" when the link has none. */
+function tokenFromFragment(): string {
+  return new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "";
+}
 
+function EnrolForm(): JSX.Element {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [state, setState] = useState<EnrolState>({ kind: "idle" });
@@ -65,6 +65,8 @@ function EnrolForm(): JSX.Element {
       if (state.kind === "submitting") {
         return;
       }
+      // Read on submit: the server renders this form too, and has no fragment.
+      const token = tokenFromFragment();
       if (token === "") {
         setState({
           kind: "error",
@@ -113,7 +115,7 @@ function EnrolForm(): JSX.Element {
         }
       }
     },
-    [confirm, password, state.kind, token],
+    [confirm, password, state.kind],
   );
 
   if (state.kind === "enrolled") {
@@ -232,18 +234,8 @@ function EnrolForm(): JSX.Element {
 
 export default function EnrolPage(): JSX.Element {
   return (
-    <WelcomeGate>
-      <main className="flex min-h-screen items-center justify-center px-6">
-        <Suspense
-          fallback={
-            <p className="text-sm text-slate-500" role="status">
-              Loading enrolment…
-            </p>
-          }
-        >
-          <EnrolForm />
-        </Suspense>
-      </main>
-    </WelcomeGate>
+    <main className="flex min-h-screen items-center justify-center px-6">
+      <EnrolForm />
+    </main>
   );
 }

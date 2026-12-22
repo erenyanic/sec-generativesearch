@@ -1,10 +1,23 @@
 {
   "components": {
     "schemas": {
+      "AccountRole": {
+        "description": "What an account may do (D1). The values are the ``users.role`` column's.",
+        "enum": [
+          "admin",
+          "user"
+        ],
+        "title": "AccountRole",
+        "type": "string"
+      },
       "AdminUserCreateRequest": {
         "additionalProperties": false,
         "description": "Body for ``POST /api/admin/users``.\n\nAdmin mints a single-use enrolment token bound to ``username``;\nthe response carries the token verbatim so the admin can share the\nenrolment link with the user out-of-band. The admin NEVER sees the\nuser password.",
         "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "default": "user"
+          },
           "username": {
             "maxLength": 64,
             "minLength": 1,
@@ -35,6 +48,9 @@
             "title": "Expires At",
             "type": "integer"
           },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          },
           "username": {
             "title": "Username",
             "type": "string"
@@ -42,6 +58,7 @@
         },
         "required": [
           "username",
+          "role",
           "enrolment_token",
           "expires_at",
           "enrol_url"
@@ -67,6 +84,39 @@
           "user_id"
         ],
         "title": "AdminUserDeleteResponse",
+        "type": "object"
+      },
+      "AdminUserRoleRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/admin/users/{id}/role``.",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "AdminUserRoleRequest",
+        "type": "object"
+      },
+      "AdminUserRoleResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/admin/users/{id}/role``.",
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id",
+          "role"
+        ],
+        "title": "AdminUserRoleResponse",
         "type": "object"
       },
       "AdminUserUnlockResponse": {
@@ -437,7 +487,7 @@
       },
       "EnrolmentCompleteRequest": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/auth/enrol``.\n\nCloses the enrolment loop: the user has visited\n``/enrol?token=…``, typed their password twice, derived\n``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty\nvault, and now ships the artefacts. The route validates the token\n+ flips ``must_enrol`` + creates the row.",
+        "description": "Body for ``POST /api/auth/enrol``.\n\nCloses the enrolment loop: the user has visited\n``/enrol#token=…``, typed their password twice, derived\n``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty\nvault, and now ships the artefacts. The route validates the token\nagainst its pending record and creates the account.",
         "properties": {
           "auth_proof": {
             "maxLength": 44,
@@ -2508,7 +2558,7 @@
     },
     "/api/admin/users": {
       "post": {
-        "description": "Mint a single-use signed enrolment token bound to ``body.username``.\n\nThe token is HMAC'd under the deployment pepper and expires after\n:data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`\n(30 minutes by default).  If the username already corresponds to\nan enrolled user, the route refuses with ``409 username_exists`` —\nthe admin must DELETE the existing user first.",
+        "description": "Mint a single-use signed enrolment token bound to the username and role.\n\nThe token is HMAC'd under the deployment pepper and expires after\n:data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`\n(30 minutes by default).  If the username already corresponds to\nan enrolled user, the route refuses with ``409 username_exists`` —\nthe admin must DELETE the existing user first. A second invitation for\nthe same username replaces the first one's link.",
         "operationId": "create_user_api_admin_users_post",
         "requestBody": {
           "content": {
@@ -2602,6 +2652,65 @@
         ]
       }
     },
+    "/api/admin/users/{user_id}/role": {
+      "post": {
+        "description": "Set the account's role. Idempotent; refuses to demote the last admin.",
+        "operationId": "change_role_api_admin_users__user_id__role_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUserRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserRoleResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Promote or demote an account",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
     "/api/admin/users/{user_id}/unlock": {
       "post": {
         "description": "Clear ``failed_login_count`` + ``locked_until`` for ``user_id``.\n\nIdempotent — a never-locked user returns ``unlocked=True``\nregardless. A non-existent user returns 404.",
@@ -2653,7 +2762,7 @@
     },
     "/api/auth/enrol": {
       "post": {
-        "description": "Verify the enrolment token and create the user row.\n\nThe token binds a username + expiry + nonce under the deployment\npepper. On verify, the route creates the row carrying ``salt_M``,\n``auth_hash`` (HMAC over the supplied ``auth_proof``), and the\ninitial empty ciphertext vault. The nonce is stored alongside so\na replayed token after the first successful login surfaces as\n``409 enrolment_already_completed``.",
+        "description": "Verify the enrolment token and create the user row.\n\nThe token binds a username + role + expiry + nonce under the deployment\npepper. The store uses up the matching pending record and writes the\naccount, its password and the initial empty vault in one transaction;\na used, replaced or expired link changes nothing. A replay after\ncompletion surfaces as ``409 enrolment_already_completed``.",
         "operationId": "complete_enrolment_api_auth_enrol_post",
         "requestBody": {
           "content": {

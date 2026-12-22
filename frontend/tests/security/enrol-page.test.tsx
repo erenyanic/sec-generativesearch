@@ -17,52 +17,55 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// `next/navigation` — useSearchParams returns the token; the WelcomeGate
-// transitively imports nothing from navigation, but the enrol page does.
-let mockToken = "valid-token";
-vi.mock("next/navigation", async () => {
-  const actual = await vi.importActual<Record<string, unknown>>(
-    "next/navigation",
-  );
-  return {
-    ...actual,
-    useSearchParams: () => new URLSearchParams(`token=${mockToken}`),
-  };
-});
-
 import EnrolPage from "@/app/enrol/page";
 import * as apiModule from "@/lib/api";
 
 const originalFetch = globalThis.fetch;
+let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-  mockToken = "valid-token";
-  // WelcomeGate probes GET /api/admin/session on mount; report
-  // authenticated so the enrol form renders.
-  globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
-    const url = typeof input === "string" ? input : input.toString();
-    if (url.includes("/api/admin/session")) {
-      return new Response(JSON.stringify({ authenticated: true }), {
-        status: 200,
-      });
-    }
-    return new Response("{}", { status: 200 });
-  }) as unknown as typeof fetch;
+  window.location.hash = "#token=valid-token";
+  fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
 });
 
 afterEach(() => {
   cleanup();
+  window.location.hash = "";
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
 });
 
 async function renderEnrol(): Promise<void> {
   render(<EnrolPage />);
-  // Wait for WelcomeGate to resolve its probe + render the form.
   await waitFor(() => {
     expect(screen.getByLabelText("Complete enrolment")).toBeInTheDocument();
   });
 }
+
+describe("EnrolPage — reachable by a new user", () => {
+  it("[D1] shows the form without the operator screen and asks the server nothing", async () => {
+    await renderEnrol();
+    expect(screen.queryByLabelText("Operator sign-in")).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("[D1] ignores a token in the query string, which access logs record", async () => {
+    window.location.hash = "";
+    window.history.replaceState(null, "", "/enrol?token=logged-token");
+    const enrolSpy = vi.spyOn(apiModule, "enrolUserRequest");
+    await renderEnrol();
+    for (const label of ["Password", "Confirm password"]) {
+      fireEvent.change(screen.getByLabelText(label), {
+        target: { value: "correct-horse-battery" },
+      });
+    }
+    fireEvent.click(screen.getByRole("button", { name: /complete enrolment/i }));
+    expect(await screen.findByText(/missing its token/i)).toBeInTheDocument();
+    expect(enrolSpy).not.toHaveBeenCalled();
+    window.history.replaceState(null, "", "/");
+  });
+});
 
 describe("EnrolPage — warning placement", () => {
   it("renders the password-loss warning ABOVE the password field", async () => {
@@ -117,7 +120,7 @@ describe("EnrolPage — client-side validation", () => {
   });
 
   it("rejects a missing token", async () => {
-    mockToken = "";
+    window.location.hash = "";
     const enrolSpy = vi.spyOn(apiModule, "enrolUserRequest");
     await renderEnrol();
     fireEvent.change(screen.getByLabelText("Password"), {

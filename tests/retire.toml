@@ -492,3 +492,8 @@ work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
 from = "tests/ops/test_deployment_artifacts.py::test_ci_workflow_compares_the_test_inventory_with_the_base_commit"
 to = "tests/ops/test_deployment_artifacts.py::test_ci_workflow_runs_the_test_list_check_on_the_full_history"
 work_item = "WI-0.2 follow-up (owner, 2026-12-03)"
+
+[[moved]]
+from = "tests/database/test_users.py::TestLogin::test_login_clears_must_enrol_and_nonce"
+to = "tests/database/test_users.py::TestOneTimeLinks::test_a_used_link_never_works_again"
+work_item = "WI-2.1"

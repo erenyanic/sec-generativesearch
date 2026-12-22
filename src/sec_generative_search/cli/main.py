@@ -15,6 +15,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from sec_generative_search.cli.account import account_app
 from sec_generative_search.cli.evaluate import evaluate_app
 from sec_generative_search.cli.evict import evict
 from sec_generative_search.cli.ingest import ingest_app
@@ -134,6 +135,10 @@ app.command(name="search")(search)
 # wired via ``add_typer`` so the two subcommands surface as ``sec-rag
 # ingest add ...`` / ``sec-rag ingest batch ...``.
 app.add_typer(ingest_app, name="ingest")
+
+# ``account`` is a sub-Typer (``account first-admin`` / ``recover``): the two
+# account commands that exist only on the server (D1).
+app.add_typer(account_app, name="account")
 
 # ``manage`` is a sub-Typer (``manage status`` / ``list`` / ``remove`` /
 # ``clear``) — wired the same way so the four subcommands surface as

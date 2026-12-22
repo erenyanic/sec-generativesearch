@@ -182,6 +182,8 @@ sec-rag ingest add AAPL --form 10-K --count 3
 sec-rag ingest batch tickers.txt --form 10-Q
 
 # Manage the corpus
+sec-rag account first-admin <username>   # the first admin's one-time enrolment link; refused once an admin exists
+sec-rag account recover <username>       # unlock one account and set its password again (empties its vault)
 sec-rag manage list
 sec-rag manage status
 sec-rag manage remove AAPL
@@ -354,7 +356,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3166 tests, of which 1425 are security-regression locks (`@pytest.mark.security`), and 358 more that need PostgreSQL, 243 of them security locks. **Frontend:** 325 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3174 tests, of which 1433 are security-regression locks (`@pytest.mark.security`), and 397 more that need PostgreSQL, 284 of them security locks. **Frontend:** 329 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

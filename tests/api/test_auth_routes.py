@@ -46,12 +46,13 @@ from sec_generative_search.core.edgar_identity import (
 )
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
+    AccountRole,
     mint_enrolment_token,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase, enrol_account
 
 _PEPPER = "pepper-not-a-secret"
 
@@ -120,15 +121,7 @@ def _enrol_user(
     auth_proof: bytes = b"a" * 32,
 ) -> int:
     store: UserStore = auth_app.state.user_store
-    return store.create_user(
-        username=username,
-        salt_m=b"s" * SALT_BYTES,
-        auth_proof=auth_proof,
-        ciphertext_vault=b"ct-initial",
-        vault_iv=b"i" * 12,
-        kdf_algo="pbkdf2-sha256",
-        pbkdf2_iterations=600_000,
-    )
+    return enrol_account(store, username=username, auth_proof=auth_proof)
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +292,7 @@ class TestLoginPerUsernameRateLimit:
 @pytest.mark.security
 class TestEnrolmentRoute:
     def test_enrolment_happy_path(self, auth_app, auth_client: TestClient) -> None:
-        token = mint_enrolment_token("alice", _PEPPER)
+        token = auth_app.state.user_store.invite("alice", AccountRole.USER).token
         body = {
             "token": token,
             "salt_m": _b64(b"s" * SALT_BYTES),
@@ -314,7 +307,7 @@ class TestEnrolmentRoute:
         assert response.json()["enrolled"] is True
 
     def test_tampered_token_rejected(self, auth_client: TestClient) -> None:
-        token = mint_enrolment_token("alice", "different-pepper")
+        token = mint_enrolment_token("alice", "different-pepper", role=AccountRole.USER)
         body = {
             "token": token,
             "salt_m": _b64(b"s" * SALT_BYTES),
@@ -329,7 +322,7 @@ class TestEnrolmentRoute:
         assert response.json()["error"] == "enrolment_token_invalid"
 
     def test_replay_after_completion_is_409(self, auth_app, auth_client: TestClient) -> None:
-        token = mint_enrolment_token("alice", _PEPPER)
+        token = auth_app.state.user_store.invite("alice", AccountRole.USER).token
         body = {
             "token": token,
             "salt_m": _b64(b"s" * SALT_BYTES),
@@ -347,11 +340,46 @@ class TestEnrolmentRoute:
         assert second.status_code == 409
         assert second.json()["error"] == "enrolment_already_completed"
 
+    @pytest.mark.decision("D1")
+    def test_a_signed_link_that_is_not_pending_is_refused(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        """A good signature is not enough: the server must be waiting for this link."""
+        store: UserStore = auth_app.state.user_store
+        replaced = store.invite("alice", AccountRole.ADMIN).token
+        store.invite("alice", AccountRole.USER)
+        never_stored = mint_enrolment_token("mallory", _PEPPER, role=AccountRole.ADMIN)
+        for token in (replaced, never_stored):
+            response = auth_client.post(
+                "/api/auth/enrol",
+                json={
+                    "token": token,
+                    "salt_m": _b64(b"s" * SALT_BYTES),
+                    "auth_proof": _b64(b"p" * 32),
+                    "ciphertext_vault": _b64(b"ct"),
+                    "vault_iv": _b64(b"i" * 12),
+                    "kdf_algo": "pbkdf2-sha256",
+                    "pbkdf2_iterations": 600_000,
+                },
+            )
+            assert response.status_code == 401
+            assert response.json()["error"] == "enrolment_token_invalid"
+        assert store.count() == 0
+
+    @pytest.mark.decision("D11")
+    def test_an_account_without_a_password_looks_unknown(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        decoy = auth_client.get("/api/auth/login-params?username=sso").json()
+        with auth_app.state.registry.pool.connection() as conn:
+            conn.execute("INSERT INTO users (username, role) VALUES ('sso', 'user')")
+        assert auth_client.get("/api/auth/login-params?username=sso").json() == decoy
+
     def test_invalid_base64_payload_rejected(self, auth_client: TestClient) -> None:
         """Pydantic length bounds defend the encoded width; the route
         adds a defence-in-depth check on the *decoded* width to refuse
         an attacker who base64-encodes the wrong number of bytes."""
-        token = mint_enrolment_token("alice", _PEPPER)
+        token = mint_enrolment_token("alice", _PEPPER, role=AccountRole.USER)
         body = {
             "token": token,
             "salt_m": _b64(b"s" * 10),  # decodes to 10 bytes — wrong width
@@ -586,7 +614,7 @@ class TestUserTierDisabled:
 
     def test_enrol_without_user_store_returns_503(self, auth_app, auth_client: TestClient) -> None:
         auth_app.state.user_store = None
-        token = mint_enrolment_token("alice", _PEPPER)
+        token = mint_enrolment_token("alice", _PEPPER, role=AccountRole.USER)
         r = auth_client.post(
             "/api/auth/enrol",
             json={

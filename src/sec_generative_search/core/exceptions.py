@@ -397,6 +397,22 @@ class EnrolmentTokenError(AuthError):
     """
 
 
+class AccountExistsError(SECGenerativeSearchError):
+    """Raised when an account with the requested username already exists."""
+
+
+class AccountNotFoundError(SECGenerativeSearchError):
+    """Raised when a command names an account that does not exist."""
+
+
+class AdminExistsError(SECGenerativeSearchError):
+    """Raised by the first-admin command once any admin account exists (D1)."""
+
+
+class LastAdminError(SECGenerativeSearchError):
+    """Raised when a change would leave the installation without an admin (D1)."""
+
+
 class ColumnEncryptionError(SECGenerativeSearchError):
     """
     Raised when a column-encrypted value or a locked data key cannot be opened.

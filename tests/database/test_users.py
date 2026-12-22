@@ -10,8 +10,8 @@ Coverage:
   change → delete.
 - Lockout state machine: 10 consecutive failures inside a sliding
   window soft-locks the row; admin unlock clears.
-- Single-use enrolment nonce: a second consume on the same nonce
-  returns ``False``.
+- One-time links, roles, the first admin, the last admin and recovery
+  (WI-2.1).
 - Concurrent failed logins on separate connections never lose a count.
 - Audit-log discipline: no auth_proof / ciphertext / IV / salt appears
   in any audit line; the username is masked.
@@ -22,29 +22,45 @@ without one.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
+import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import psycopg
 import pytest
 
 from sec_generative_search.config.settings import ApiSettings, DatabaseSettings
-from sec_generative_search.core.exceptions import AuthError, ConfigurationError
+from sec_generative_search.core.exceptions import (
+    AccountExistsError,
+    AccountNotFoundError,
+    AdminExistsError,
+    AuthError,
+    ConfigurationError,
+    DatabaseError,
+    EnrolmentTokenError,
+    LastAdminError,
+)
 from sec_generative_search.core.logging import configure_logging
 from sec_generative_search.core.user_auth import (
     AUTH_HASH_BYTES,
     SALT_BYTES,
+    AccountRole,
     derive_auth_hash,
+    verify_enrolment_token,
 )
 from sec_generative_search.database.metadata import MetadataRegistry
-from sec_generative_search.database.postgres import PostgresPool
+from sec_generative_search.database.migrate import run_migrations
+from sec_generative_search.database.postgres import PostgresPool, open_pool
 from sec_generative_search.database.users import (
     DEFAULT_LOCKOUT_THRESHOLD,
     DEFAULT_LOCKOUT_WINDOW_MINUTES,
     UserStore,
 )
-from tests.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase, enrol_account, use_link
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -113,23 +129,7 @@ def audit_caplog(
         pkg_logger.propagate = previous
 
 
-def _seed_user(
-    store: UserStore,
-    *,
-    username: str = "alice",
-    auth_proof: bytes = b"a" * 32,
-    nonce: str = "test-nonce",
-) -> int:
-    return store.create_user(
-        username=username,
-        salt_m=b"s" * SALT_BYTES,
-        auth_proof=auth_proof,
-        ciphertext_vault=b"ct-initial",
-        vault_iv=b"i" * 12,
-        kdf_algo="pbkdf2-sha256",
-        pbkdf2_iterations=600_000,
-        enrolment_nonce=nonce,
-    )
+_seed_user = enrol_account
 
 
 # ---------------------------------------------------------------------------
@@ -226,11 +226,14 @@ class TestEnrolment:
         record = user_store.get_by_username("alice")
         assert record is not None
         assert record.username == "alice"
-        assert record.salt_m == b"s" * SALT_BYTES
-        assert record.kdf_algo == "pbkdf2-sha256"
-        assert record.pbkdf2_iterations == 600_000
-        assert record.failed_login_count == 0
-        assert record.locked_until is None
+        assert record.role is AccountRole.USER
+        credential = user_store.get_password_credential(record.id)
+        assert credential is not None
+        assert credential.salt_m == b"s" * SALT_BYTES
+        assert credential.kdf_algo == "pbkdf2-sha256"
+        assert credential.pbkdf2_iterations == 600_000
+        assert credential.failed_login_count == 0
+        assert credential.locked_until is None
 
     @pytest.mark.security
     def test_create_user_rejects_wrong_salt_length(
@@ -238,25 +241,7 @@ class TestEnrolment:
         user_store: UserStore,
     ) -> None:
         with pytest.raises(ValueError, match="salt_m"):
-            user_store.create_user(
-                username="alice",
-                salt_m=b"too-short",
-                auth_proof=b"a" * 32,
-                ciphertext_vault=b"ct",
-                vault_iv=b"i" * 12,
-                kdf_algo="pbkdf2-sha256",
-                pbkdf2_iterations=600_000,
-            )
-
-    def test_consume_enrolment_nonce_once(self, user_store: UserStore) -> None:
-        user_id = _seed_user(user_store, nonce="single-use")
-        assert user_store.consume_enrolment_nonce(user_id, "single-use") is True
-        # A replay finds enrolment_nonce IS NULL → False.
-        assert user_store.consume_enrolment_nonce(user_id, "single-use") is False
-
-    def test_consume_enrolment_wrong_nonce_rejected(self, user_store: UserStore) -> None:
-        user_id = _seed_user(user_store, nonce="real-nonce")
-        assert user_store.consume_enrolment_nonce(user_id, "forged-nonce") is False
+            use_link(user_store, user_store.invite("alice", AccountRole.USER), salt_m=b"too-short")
 
 
 class TestLogin:
@@ -296,26 +281,14 @@ class TestLogin:
         for _ in range(2):
             with pytest.raises(AuthError):
                 user_store.verify_login("alice", b"wrong-proof-bytes-xxxxxxxxxxxxxx")
-        record = user_store.get_by_id(user_id)
+        record = user_store.get_password_credential(user_id)
         assert record is not None
         assert record.failed_login_count == 2
         # Success clears the count.
         user_store.verify_login("alice", proof)
-        record = user_store.get_by_id(user_id)
+        record = user_store.get_password_credential(user_id)
         assert record is not None
         assert record.failed_login_count == 0
-
-    @pytest.mark.security
-    def test_login_clears_must_enrol_and_nonce(
-        self,
-        user_store: UserStore,
-    ) -> None:
-        """First successful login closes the enrolment replay window."""
-        proof = b"p" * 32
-        user_id = _seed_user(user_store, auth_proof=proof, nonce="x")
-        user_store.verify_login("alice", proof)
-        # The nonce was cleared; a replay must now fail.
-        assert user_store.consume_enrolment_nonce(user_id, "x") is False
 
 
 class TestLockoutStateMachine:
@@ -326,7 +299,9 @@ class TestLockoutStateMachine:
         for _ in range(DEFAULT_LOCKOUT_THRESHOLD):
             with pytest.raises(AuthError):
                 user_store.verify_login("alice", b"wrong-proof-bytes-xxxxxxxxxxxxxx")
-        record = user_store.get_by_username("alice")
+        user = user_store.get_by_username("alice")
+        assert user is not None
+        record = user_store.get_password_credential(user.id)
         assert record is not None
         assert record.failed_login_count == DEFAULT_LOCKOUT_THRESHOLD
         assert record.locked_until is not None
@@ -376,7 +351,7 @@ class TestLockoutStateMachine:
             with pytest.raises(AuthError):
                 user_store.verify_login("alice", b"wrong-proof-bytes-xxxxxxxxxxxxxx")
         assert user_store.unlock(user_id) is True
-        record = user_store.get_by_id(user_id)
+        record = user_store.get_password_credential(user_id)
         assert record is not None
         assert record.failed_login_count == 0
         assert record.locked_until is None
@@ -409,7 +384,7 @@ class TestLockoutStateMachine:
         for thread in threads:
             thread.join(timeout=30)
         assert errors == []
-        record = user_store.get_by_id(user_id)
+        record = user_store.get_password_credential(user_id)
         assert record is not None
         assert record.failed_login_count == 20
         assert record.locked_until is not None
@@ -510,7 +485,9 @@ class TestAuthHashOnTheWire:
         proof = b"p" * 32
         user_id = _seed_user(store, auth_proof=proof)
         with registry.pool.connection() as conn:
-            row = conn.execute("SELECT auth_hash FROM users WHERE id = %s", (user_id,)).fetchone()
+            row = conn.execute(
+                "SELECT auth_hash FROM password_credentials WHERE user_id = %s", (user_id,)
+            ).fetchone()
         assert row is not None
         assert len(bytes(row[0])) == AUTH_HASH_BYTES
 
@@ -547,3 +524,344 @@ class TestAuditDiscipline:
             msg = record.getMessage()
             assert "super-secret-auth-proof" not in msg
             assert stored_hash.hex() not in msg
+
+
+# ---------------------------------------------------------------------------
+# One-time links, roles and the first admin (D1, D11; WI-2.1)
+# ---------------------------------------------------------------------------
+
+_ADMIN = AccountRole.ADMIN
+_USER = AccountRole.USER
+
+
+def _at_once(*actions: Callable[[], object]) -> list[object]:
+    """Run every action on its own thread at the same moment; a raise is a result."""
+    barrier = threading.Barrier(len(actions))
+    results: list[object] = [None] * len(actions)
+
+    def run(index: int, action: Callable[[], object]) -> None:
+        barrier.wait()
+        try:
+            results[index] = action()
+        except Exception as exc:
+            results[index] = exc
+
+    threads = [threading.Thread(target=run, args=item) for item in enumerate(actions)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert not any(thread.is_alive() for thread in threads)
+    return results
+
+
+def _roles(store: UserStore, *user_ids: int) -> list[AccountRole | None]:
+    records = [store.get_by_id(user_id) for user_id in user_ids]
+    return [None if record is None else record.role for record in records]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1")
+class TestOneTimeLinks:
+    @pytest.mark.parametrize("role", list(AccountRole))
+    def test_the_account_gets_the_role_it_was_invited_with(
+        self, user_store: UserStore, role: AccountRole
+    ) -> None:
+        assert _roles(user_store, enrol_account(user_store, role=role)) == [role]
+
+    def test_a_used_link_never_works_again(self, user_store: UserStore) -> None:
+        """Not even once the account is gone: a deleted person cannot come back."""
+        link = user_store.invite("alice", _USER)
+        user_id = use_link(user_store, link)
+        user_store.verify_login("alice", b"a" * 32)
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+        assert user_store.delete_user(user_id) is True
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+        assert user_store.count() == 0
+
+    def test_a_link_used_twice_at_once_makes_one_account(self, user_store: UserStore) -> None:
+        link = user_store.invite("alice", _USER)
+        results = _at_once(*[lambda: use_link(user_store, link)] * 4)
+        assert sum(isinstance(r, int) for r in results) == 1, results
+        assert sum(isinstance(r, EnrolmentTokenError) for r in results) == 3, results
+
+    def test_a_new_link_replaces_the_old_one(self, user_store: UserStore) -> None:
+        """An admin who invited somebody with the wrong role can take it back."""
+        old = user_store.invite("alice", _ADMIN)
+        new = user_store.invite("alice", _USER)
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, old)
+        assert _roles(user_store, use_link(user_store, new)) == [_USER]
+
+    def test_the_link_and_the_record_must_name_the_same_role(self, user_store: UserStore) -> None:
+        link = user_store.invite("alice", _USER)
+        payload = verify_enrolment_token(link.token, _PEPPER)
+        with pytest.raises(EnrolmentTokenError):
+            user_store.complete_enrolment(
+                dataclasses.replace(payload, role=_ADMIN),
+                salt_m=b"s" * SALT_BYTES,
+                auth_proof=b"a" * 32,
+                ciphertext_vault=b"ct",
+                vault_iv=b"i" * 12,
+                kdf_algo="pbkdf2-sha256",
+                pbkdf2_iterations=600_000,
+            )
+        assert user_store.count() == 0
+
+    def test_the_record_expires_with_the_link(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        link = user_store.invite("alice", _USER)
+        with registry.pool.connection() as conn:
+            conn.execute("UPDATE pending_accounts SET expires_at = now() - interval '1 second'")
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+        # The next invitation clears it: an unused username does not linger.
+        user_store.invite("bob", _USER)
+        with registry.pool.connection() as conn:
+            rows = conn.execute("SELECT username FROM pending_accounts").fetchall()
+        assert rows == [("bob",)]
+
+    def test_an_enrolled_username_cannot_be_invited(self, user_store: UserStore) -> None:
+        enrol_account(user_store)
+        with pytest.raises(AccountExistsError):
+            user_store.invite("alice", _ADMIN)
+
+    def test_no_link_reaches_a_log_or_a_repr(
+        self, user_store: UserStore, audit_caplog: pytest.LogCaptureFixture
+    ) -> None:
+        links = [user_store.invite_first_admin("rootadmin"), user_store.invite("alice", _USER)]
+        for link in links:
+            use_link(user_store, link)
+        links.append(user_store.recover("alice"))
+        text = "\n".join(r.getMessage() for r in audit_caplog.records) + repr(links)
+        assert "first_admin_link_minted" in text and "account_recovery_link_minted" in text
+        for link in links:
+            nonce = verify_enrolment_token(link.token, _PEPPER).nonce
+            assert not [part for part in (*link.token.split(".")[1:], nonce) if part in text]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1")
+class TestFirstAdmin:
+    def test_it_makes_an_admin_and_refuses_a_second_time(self, user_store: UserStore) -> None:
+        user_id = use_link(user_store, user_store.invite_first_admin("root"))
+        assert _roles(user_store, user_id) == [_ADMIN]
+        with pytest.raises(AdminExistsError):
+            user_store.invite_first_admin("second")
+
+    def test_an_ordinary_user_does_not_block_it(self, user_store: UserStore) -> None:
+        enrol_account(user_store)
+        user_store.invite_first_admin("root")
+        with pytest.raises(AccountExistsError):
+            user_store.invite_first_admin("alice")
+
+    def test_only_the_newest_first_admin_link_works(self, user_store: UserStore) -> None:
+        old = user_store.invite_first_admin("root")
+        new = user_store.invite_first_admin("other")
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, old)
+        use_link(user_store, new)
+
+    def test_an_unused_link_dies_when_another_admin_appears(self, user_store: UserStore) -> None:
+        link = user_store.invite_first_admin("root")
+        enrol_account(user_store, role=_ADMIN)
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+        assert user_store.count() == 1
+
+    def test_two_commands_at_once_leave_one_link(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        results = _at_once(
+            lambda: user_store.invite_first_admin("one"),
+            lambda: user_store.invite_first_admin("two"),
+        )
+        assert not [r for r in results if isinstance(r, Exception)], results
+        with registry.pool.connection() as conn:
+            rows = conn.execute("SELECT purpose FROM pending_accounts").fetchall()
+        assert rows == [("first_admin",)]
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1")
+class TestLastAdmin:
+    def test_it_is_neither_demoted_nor_deleted(self, user_store: UserStore) -> None:
+        admin = enrol_account(user_store, username="root", role=_ADMIN)
+        enrol_account(user_store)
+        with pytest.raises(LastAdminError):
+            user_store.set_role(admin, _USER)
+        with pytest.raises(LastAdminError):
+            user_store.delete_user(admin)
+        assert _roles(user_store, admin) == [_ADMIN]
+        user_store.verify_login("root", b"a" * 32)
+
+    def test_a_promoted_user_lets_the_first_admin_go(self, user_store: UserStore) -> None:
+        admin = enrol_account(user_store, username="root", role=_ADMIN)
+        user = enrol_account(user_store)
+        assert user_store.set_role(user, _ADMIN) is True
+        assert user_store.set_role(admin, _USER) is True
+        assert _roles(user_store, admin, user) == [_USER, _ADMIN]
+        assert user_store.delete_user(admin) is True
+
+    def test_changing_a_user_or_nobody_needs_no_second_admin(self, user_store: UserStore) -> None:
+        admin = enrol_account(user_store, username="root", role=_ADMIN)
+        user = enrol_account(user_store)
+        assert user_store.set_role(admin, _ADMIN) is True
+        assert user_store.set_role(user, _USER) is True
+        assert user_store.set_role(99999, _USER) is False
+        assert user_store.delete_user(user) is True
+
+    @pytest.mark.parametrize("change", ["demote", "delete", "one of each"])
+    def test_two_admins_cannot_remove_each_other_at_once(
+        self, user_store: UserStore, change: str
+    ) -> None:
+        first = enrol_account(user_store, username="one", role=_ADMIN)
+        second = enrol_account(user_store, username="two", role=_ADMIN)
+        demote = [lambda i=i: user_store.set_role(i, _USER) for i in (first, second)]
+        delete = [lambda i=i: user_store.delete_user(i) for i in (first, second)]
+        actions = {"demote": demote, "delete": delete, "one of each": [demote[0], delete[1]]}
+        results = _at_once(*actions[change])
+        assert sum(r is True for r in results) == 1, results
+        assert sum(isinstance(r, LastAdminError) for r in results) == 1, results
+        assert _roles(user_store, first, second).count(_ADMIN) == 1
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1", "D11")
+class TestRecovery:
+    def test_it_replaces_the_password_and_the_vault_and_keeps_the_role(
+        self, user_store: UserStore
+    ) -> None:
+        user_id = enrol_account(user_store, username="root", role=_ADMIN)
+        link = user_store.recover("root")
+        # Nothing changes until the link is used.
+        assert user_store.verify_login("root", b"a" * 32).ciphertext_vault == b"ct-initial"
+        assert (
+            use_link(user_store, link, auth_proof=b"n" * 32, ciphertext_vault=b"empty") == user_id
+        )
+        with pytest.raises(AuthError):
+            user_store.verify_login("root", b"a" * 32)
+        assert user_store.verify_login("root", b"n" * 32).ciphertext_vault == b"empty"
+        assert _roles(user_store, user_id) == [_ADMIN]
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+
+    def test_it_unlocks_only_the_named_account(self, user_store: UserStore) -> None:
+        for name in ("alice", "bob"):
+            enrol_account(user_store, username=name)
+            for _ in range(DEFAULT_LOCKOUT_THRESHOLD):
+                with pytest.raises(AuthError):
+                    user_store.verify_login(name, b"x" * 32)
+        user_store.recover("alice")
+        user_store.verify_login("alice", b"a" * 32)
+        with pytest.raises(AuthError, match="locked"):
+            user_store.verify_login("bob", b"a" * 32)
+
+    def test_it_never_changes_a_role(self, user_store: UserStore) -> None:
+        """Neither up nor down, whatever the role was when the link was issued."""
+        user = enrol_account(user_store)
+        use_link(user_store, user_store.recover("alice"))
+        assert _roles(user_store, user) == [_USER]
+        enrol_account(user_store, username="root", role=_ADMIN)
+        user_store.set_role(user, _ADMIN)
+        link = user_store.recover("alice")
+        user_store.set_role(user, _USER)
+        use_link(user_store, link)
+        assert _roles(user_store, user) == [_USER]
+
+    def test_it_makes_no_account(self, user_store: UserStore) -> None:
+        with pytest.raises(AccountNotFoundError):
+            user_store.recover("nobody")
+        user_id = enrol_account(user_store)
+        link = user_store.recover("alice")
+        user_store.delete_user(user_id)
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link)
+        assert user_store.count() == 0
+
+
+@pytest.mark.security
+@pytest.mark.decision("D11")
+class TestAccountWithoutAPassword:
+    def test_it_exists_and_cannot_sign_in(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        with registry.pool.connection() as conn:
+            conn.execute("INSERT INTO users (username, role) VALUES ('sso', 'user')")
+        record = user_store.get_by_username("sso")
+        assert record is not None
+        assert user_store.get_password_credential(record.id) is None
+        assert user_store.fetch_vault(record.id) is None
+        with pytest.raises(AuthError):
+            user_store.verify_login("sso", b"a" * 32)
+
+    def test_a_role_outside_the_two_is_refused_by_the_database(
+        self, registry: MetadataRegistry
+    ) -> None:
+        for statement in (
+            "INSERT INTO users (username, role) VALUES ('x', 'superuser')",
+            "INSERT INTO users (username) VALUES ('x')",
+        ):
+            with pytest.raises(psycopg.IntegrityError), registry.pool.connection() as conn:
+                conn.execute(statement)
+
+
+@pytest.mark.security
+@pytest.mark.decision("D1", "D54")
+def test_accounts_from_before_roles_keep_their_password_as_ordinary_users(
+    fresh_database: PostgresDatabase, tmp_path: Path, api_settings_with_pepper: ApiSettings
+) -> None:
+    files = fresh_database.migration_files(tmp_path / "all")
+    before = tmp_path / "before"
+    before.mkdir()
+    for name in ("0001", "0002"):
+        (source,) = files.glob(f"{name}_*.sql")
+        shutil.copy(source, before)
+    owner = fresh_database.settings(fresh_database.owner)
+    run_migrations(owner, directory=before)
+    with fresh_database.connect(fresh_database.owner) as conn:
+        conn.execute(
+            "INSERT INTO users (username, salt_m, auth_hash, ciphertext_vault, vault_iv, "
+            "pbkdf2_iterations, failed_login_count) VALUES ('alice', %s, %s, 'ct', %s, 600000, 3)",
+            (b"s" * SALT_BYTES, derive_auth_hash(b"p" * 32, _PEPPER), b"i" * 12),
+        )
+    run_migrations(owner, directory=files)
+    pool = open_pool(fresh_database.settings(), application_name="sec-gs-test", max_size=2)
+    try:
+        store = UserStore(MetadataRegistry(pool), api_settings=api_settings_with_pepper)
+        record = store.get_by_username("alice")
+        assert record is not None and record.role is _USER
+        credential = store.get_password_credential(record.id)
+        assert credential is not None and credential.failed_login_count == 3
+        assert store.verify_login("alice", b"p" * 32).ciphertext_vault == b"ct"
+        assert store.invite_first_admin("root").role is _ADMIN
+    finally:
+        pool.close()
+
+
+@pytest.mark.security
+def test_a_failed_query_in_every_account_write_is_a_database_error(
+    user_store: UserStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never "no such account" and never "no admin" (D74)."""
+
+    class Broken:
+        def connection(self) -> object:
+            raise psycopg.OperationalError("not shown")
+
+    link = user_store.invite("alice", _USER)
+    monkeypatch.setattr(user_store, "_pool", Broken())
+    for action in (
+        lambda: user_store.invite("bob", _USER),
+        lambda: user_store.invite_first_admin("root"),
+        lambda: user_store.recover("alice"),
+        lambda: use_link(user_store, link),
+        lambda: user_store.set_role(1, _USER),
+        lambda: user_store.get_password_credential(1),
+    ):
+        with pytest.raises(DatabaseError) as caught:
+            action()
+        assert "not shown" not in str(caught.value)

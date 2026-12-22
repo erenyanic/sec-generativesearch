@@ -39,13 +39,14 @@ export interface paths {
         put?: never;
         /**
          * Mint an enrolment token for a fresh username
-         * @description Mint a single-use signed enrolment token bound to ``body.username``.
+         * @description Mint a single-use signed enrolment token bound to the username and role.
          *
          *     The token is HMAC'd under the deployment pepper and expires after
          *     :data:`~sec_generative_search.core.user_auth.DEFAULT_ENROLMENT_TTL_SECONDS`
          *     (30 minutes by default).  If the username already corresponds to
          *     an enrolled user, the route refuses with ``409 username_exists`` —
-         *     the admin must DELETE the existing user first.
+         *     the admin must DELETE the existing user first. A second invitation for
+         *     the same username replaces the first one's link.
          */
         post: operations["create_user_api_admin_users_post"];
         delete?: never;
@@ -74,6 +75,26 @@ export interface paths {
          *     an attacker had it).
          */
         delete: operations["delete_user_api_admin_users__user_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{user_id}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote or demote an account
+         * @description Set the account's role. Idempotent; refuses to demote the last admin.
+         */
+        post: operations["change_role_api_admin_users__user_id__role_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -115,12 +136,11 @@ export interface paths {
          * Complete enrolment with a signed one-time token
          * @description Verify the enrolment token and create the user row.
          *
-         *     The token binds a username + expiry + nonce under the deployment
-         *     pepper. On verify, the route creates the row carrying ``salt_M``,
-         *     ``auth_hash`` (HMAC over the supplied ``auth_proof``), and the
-         *     initial empty ciphertext vault. The nonce is stored alongside so
-         *     a replayed token after the first successful login surfaces as
-         *     ``409 enrolment_already_completed``.
+         *     The token binds a username + role + expiry + nonce under the deployment
+         *     pepper. The store uses up the matching pending record and writes the
+         *     account, its password and the initial empty vault in one transaction;
+         *     a used, replaced or expired link changes nothing. A replay after
+         *     completion surfaces as ``409 enrolment_already_completed``.
          */
         post: operations["complete_enrolment_api_auth_enrol_post"];
         delete?: never;
@@ -988,6 +1008,12 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AccountRole
+         * @description What an account may do (D1). The values are the ``users.role`` column's.
+         * @enum {string}
+         */
+        AccountRole: "admin" | "user";
+        /**
          * AdminUserCreateRequest
          * @description Body for ``POST /api/admin/users``.
          *
@@ -997,6 +1023,8 @@ export interface components {
          *     user password.
          */
         AdminUserCreateRequest: {
+            /** @default user */
+            role?: components["schemas"]["AccountRole"];
             /** Username */
             username: string;
         };
@@ -1016,6 +1044,7 @@ export interface components {
             enrolment_token: string;
             /** Expires At */
             expires_at: number;
+            role: components["schemas"]["AccountRole"];
             /** Username */
             username: string;
         };
@@ -1026,6 +1055,22 @@ export interface components {
         AdminUserDeleteResponse: {
             /** Deleted */
             deleted: boolean;
+            /** User Id */
+            user_id: number;
+        };
+        /**
+         * AdminUserRoleRequest
+         * @description Body for ``POST /api/admin/users/{id}/role``.
+         */
+        AdminUserRoleRequest: {
+            role: components["schemas"]["AccountRole"];
+        };
+        /**
+         * AdminUserRoleResponse
+         * @description Result of a successful ``POST /api/admin/users/{id}/role``.
+         */
+        AdminUserRoleResponse: {
+            role: components["schemas"]["AccountRole"];
             /** User Id */
             user_id: number;
         };
@@ -1274,10 +1319,10 @@ export interface components {
          * @description Body for ``POST /api/auth/enrol``.
          *
          *     Closes the enrolment loop: the user has visited
-         *     ``/enrol?token=…``, typed their password twice, derived
+         *     ``/enrol#token=…``, typed their password twice, derived
          *     ``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty
          *     vault, and now ships the artefacts. The route validates the token
-         *     + flips ``must_enrol`` + creates the row.
+         *     against its pending record and creates the account.
          */
         EnrolmentCompleteRequest: {
             /** Auth Proof */
@@ -2525,9 +2570,12 @@ export interface components {
     headers: never;
     pathItems: never;
 }
+export type AccountRole = components['schemas']['AccountRole'];
 export type AdminUserCreateRequest = components['schemas']['AdminUserCreateRequest'];
 export type AdminUserCreateResponse = components['schemas']['AdminUserCreateResponse'];
 export type AdminUserDeleteResponse = components['schemas']['AdminUserDeleteResponse'];
+export type AdminUserRoleRequest = components['schemas']['AdminUserRoleRequest'];
+export type AdminUserRoleResponse = components['schemas']['AdminUserRoleResponse'];
 export type AdminUserUnlockResponse = components['schemas']['AdminUserUnlockResponse'];
 export type BulkDeleteRequest = components['schemas']['BulkDeleteRequest'];
 export type BulkDeleteResponse = components['schemas']['BulkDeleteResponse'];
@@ -2658,6 +2706,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminUserDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_role_api_admin_users__user_id__role_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUserRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserRoleResponse"];
                 };
             };
             /** @description Validation Error */

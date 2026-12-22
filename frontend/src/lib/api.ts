@@ -1,6 +1,7 @@
 // Typed browser-side client for the SEC-GenerativeSearch backend.
 //
-// Every call routes through the Next.js admin proxy at `/api/admin/*`.
+// Every call but enrolment routes through the Next.js admin proxy at
+// `/api/admin/*` (until WI-2.9).
 // The proxy strips inbound auth headers and injects the operator's
 // server-held keys; the browser never sees `X-API-Key` / `X-Admin-Key`.
 //
@@ -121,16 +122,24 @@ interface ApiFetchOptions extends RequestInit {
    * resolver picks the per-request tier first.
    */
   attachProviderKeys?: boolean;
+  /**
+   * Call the backend at `/api/…` without the proxy. For enrolment only: a new
+   * user has no operator session, and the backend must see each caller's own
+   * address, or strangers would use up the rate limit every proxied browser
+   * shares.
+   */
+  direct?: boolean;
 }
 
 async function apiFetch<T>(
   path: string,
   init: ApiFetchOptions = {},
 ): Promise<T> {
-  const { attachProviderKeys, ...rest } = init;
+  const { attachProviderKeys, direct, ...rest } = init;
   const providerHeaders =
     attachProviderKeys === true ? providerKeyHeaders() : {};
-  const res = await fetch(buildProxyUrl(path), {
+  const url = direct === true ? `/api/${path}` : buildProxyUrl(path);
+  const res = await fetch(url, {
     credentials: "same-origin",
     cache: "no-store",
     ...rest,
@@ -402,10 +411,10 @@ export function loginRequest(
 }
 
 /**
- * Close the enrolment loop: the user has visited `/enrol?token=…`,
+ * Close the enrolment loop: the user has visited `/enrol#token=…`,
  * derived their material client-side, encrypted an empty vault, and
- * ships the artefacts in one POST. Server flips `must_enrol` and
- * persists the row.
+ * ships the artefacts in one POST. The server uses up the link and
+ * creates the account. The one call that needs no operator session.
  */
 export function enrolUserRequest(
   body: EnrolmentCompleteRequest,
@@ -413,6 +422,7 @@ export function enrolUserRequest(
   return apiFetch<EnrolmentCompleteResponse>("auth/enrol", {
     method: "POST",
     body: JSON.stringify(body),
+    direct: true,
   });
 }
 

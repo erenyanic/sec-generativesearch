@@ -23,10 +23,16 @@ from psycopg import sql
 
 from sec_generative_search.config.settings import DatabaseSettings
 from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey
+from sec_generative_search.core.user_auth import (
+    SALT_BYTES,
+    AccountRole,
+    verify_enrolment_token,
+)
 from sec_generative_search.database.column_keys import open_key_ring
 from sec_generative_search.database.migrate import run_migrations
 from sec_generative_search.database.postgres import PostgresPool, open_pool
 from sec_generative_search.database.schema import shipped_migrations
+from sec_generative_search.database.users import EnrolmentLink, UserStore
 
 
 @pytest.fixture(autouse=True)
@@ -219,8 +225,16 @@ def fresh_database(
         )
 
 
-# The tables migration 0002 creates, emptied between tests that share a module's database.
-_V1_TABLES = ("filings", "task_history", "provider_credentials", "users", "column_data_keys")
+# The tables the migrations create, emptied between tests that share a module's database.
+_V1_TABLES = (
+    "filings",
+    "task_history",
+    "provider_credentials",
+    "users",
+    "password_credentials",
+    "pending_accounts",
+    "column_data_keys",
+)
 
 
 @pytest.fixture(scope="module")
@@ -243,6 +257,39 @@ def empty_tables(migrated_database: PostgresDatabase) -> PostgresDatabase:
             )
         )
     return migrated_database
+
+
+def enrol_account(
+    store: UserStore,
+    *,
+    username: str = "alice",
+    role: AccountRole = AccountRole.USER,
+    auth_proof: bytes = b"a" * 32,
+    ciphertext_vault: bytes = b"ct-initial",
+) -> int:
+    """Make an account the one way the product does: invite, then use the link."""
+    link = store.invite(username, role)
+    return use_link(store, link, auth_proof=auth_proof, ciphertext_vault=ciphertext_vault)
+
+
+def use_link(
+    store: UserStore,
+    link: EnrolmentLink,
+    *,
+    auth_proof: bytes = b"a" * 32,
+    ciphertext_vault: bytes = b"ct-initial",
+    salt_m: bytes = b"s" * SALT_BYTES,
+) -> int:
+    """Complete the enrolment *link* starts, as ``POST /api/auth/enrol`` does."""
+    return store.complete_enrolment(
+        verify_enrolment_token(link.token, store._pepper()),
+        salt_m=salt_m,
+        auth_proof=auth_proof,
+        ciphertext_vault=ciphertext_vault,
+        vault_iv=b"i" * 12,
+        kdf_algo="pbkdf2-sha256",
+        pbkdf2_iterations=600_000,
+    )
 
 
 @pytest.fixture

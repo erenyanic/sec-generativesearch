@@ -9,8 +9,8 @@ Surface:
   stored ``auth_hash``, mint a session cookie, return the ciphertext
   vault. The browser decrypts locally; the server never sees the KEK.
 - ``POST /api/auth/enrol`` — close the enrolment loop: validate the
-  signed one-time token, create the user row, mark the nonce
-  consumed.
+  signed one-time token against its pending record and create the
+  account, or set a recovered account's password again.
 - ``POST /api/auth/password`` — atomic password change.
 - ``DELETE /api/auth/session`` — sign-out alias that revokes the
   active session in lockstep with the legacy ``POST /api/session/logout``
@@ -68,6 +68,7 @@ from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.credentials import InMemorySessionCredentialStore
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
+    AccountExistsError,
     AuthError,
     ConfigurationError,
     DatabaseError,
@@ -80,7 +81,7 @@ from sec_generative_search.core.user_auth import (
     decoy_salt,
     verify_enrolment_token,
 )
-from sec_generative_search.database.users import UserStore
+from sec_generative_search.database.users import LoginPayload, UserStore
 
 __all__ = ["router"]
 
@@ -210,10 +211,12 @@ def login_params(
         )
 
     record = user_store.get_by_username(username)
+    credential = None if record is None else user_store.get_password_credential(record.id)
     response.headers["Cache-Control"] = "no-store"
 
-    if record is None:
-        # Decoy path — same response shape; deterministic per username.
+    if credential is None:
+        # Decoy path — same response shape; deterministic per username. An
+        # account without a password looks like an unknown one.
         return LoginParamsResponse(
             salt_m=_b64url_encode(decoy_salt(username, pepper)),
             kdf_algo="pbkdf2-sha256",
@@ -221,9 +224,9 @@ def login_params(
         )
 
     return LoginParamsResponse(
-        salt_m=_b64url_encode(record.salt_m),
-        kdf_algo=record.kdf_algo,
-        pbkdf2_iterations=record.pbkdf2_iterations,
+        salt_m=_b64url_encode(credential.salt_m),
+        kdf_algo=credential.kdf_algo,
+        pbkdf2_iterations=credential.pbkdf2_iterations,
     )
 
 
@@ -258,6 +261,68 @@ def _enforce_per_username_gate(
     )
 
 
+# Signing in is two steps kept apart (D11): prove who somebody is, then give them
+# a session. Single sign-on would replace the first and reuse the second.
+
+
+def _prove_identity_by_password(
+    request: Request, user_store: UserStore, body: LoginRequest
+) -> LoginPayload:
+    """Step 1: the password proof. Every failure is the same opaque ``401``."""
+    auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
+    try:
+        return user_store.verify_login(body.username, auth_proof)
+    except AuthError:
+        audit_log(
+            "login_refused",
+            detail=(f"username_tail={mask_secret(body.username)} client_ip={client_ip(request)}"),
+        )
+        raise http_error(
+            status_code=401,
+            error="login_refused",
+            message="Login refused.",
+        ) from None
+    except DatabaseError as exc:
+        raise database_error(exc) from exc
+
+
+def _create_session(
+    request: Request,
+    response: Response,
+    user_id: int,
+    session_store: InMemorySessionCredentialStore,
+    edgar_store: InMemorySessionEdgarIdentityStore,
+) -> None:
+    """Step 2: a fresh session for an account whose identity is already proven.
+
+    Rotates any prior session: clears stored credentials (and with them any
+    user binding) AND the EDGAR identity under the old ``session_id``. The
+    two stores are keyed identically and MUST be cleared in lockstep,
+    otherwise a rotated cookie leaves the prior session's ``(name, email)``
+    PII resident until its independent TTL sweep. The delete keys off
+    ``prior``, never the freshly minted id.
+    """
+    prior = extract_session_id(request)
+    if prior is not None:
+        session_store.clear(prior)
+        edgar_store.delete(prior)
+
+    session_id = mint_session_id()
+    set_session_cookie(response, session_id, max_age=get_settings().api.session_ttl_seconds)
+
+    # Bind ``session_id → user_id`` so authenticated follow-up routes
+    # (password change, vault update) can resolve the user without a
+    # second auth round-trip.  The binding rides the session's store
+    # entry: it shares the cookie's TTL and sweep, and every seam that
+    # clears the session (both routers' rotation + logout) drops it.
+    session_store.bind_user(session_id, user_id)
+
+    audit_log(
+        "login_success_wire",
+        detail=(f"user_id={user_id} session_id_tail={mask_secret(session_id)}"),
+    )
+
+
 @router.post(
     "/auth/login",
     response_model=LoginResponse,
@@ -285,51 +350,8 @@ def login(
 
     _enforce_per_username_gate(request, username_window, body.username)
 
-    auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
-
-    try:
-        payload = user_store.verify_login(body.username, auth_proof)
-    except AuthError:
-        audit_log(
-            "login_refused",
-            detail=(f"username_tail={mask_secret(body.username)} client_ip={client_ip(request)}"),
-        )
-        raise http_error(
-            status_code=401,
-            error="login_refused",
-            message="Login refused.",
-        ) from None
-    except DatabaseError as exc:
-        raise database_error(exc) from exc
-
-    # Rotate any prior session: clear stored credentials (and with them
-    # any user binding) AND the EDGAR identity under the old
-    # ``session_id``, then mint a fresh one.  Mirrors the established
-    # ``POST /api/session`` rotation contract — the two stores are keyed
-    # identically and MUST be cleared in lockstep, otherwise a rotated
-    # cookie leaves the prior session's ``(name, email)`` PII resident
-    # until its independent TTL sweep.  The delete keys off ``prior``,
-    # never the freshly minted id.
-    prior = extract_session_id(request)
-    if prior is not None:
-        session_store.clear(prior)
-        edgar_store.delete(prior)
-
-    session_id = mint_session_id()
-    ttl_seconds = get_settings().api.session_ttl_seconds
-    set_session_cookie(response, session_id, max_age=ttl_seconds)
-
-    # Bind ``session_id → user_id`` so authenticated follow-up routes
-    # (password change, vault update) can resolve the user without a
-    # second auth round-trip.  The binding rides the session's store
-    # entry: it shares the cookie's TTL and sweep, and every seam that
-    # clears the session (both routers' rotation + logout) drops it.
-    session_store.bind_user(session_id, payload.user_id)
-
-    audit_log(
-        "login_success_wire",
-        detail=(f"user_id={payload.user_id} session_id_tail={mask_secret(session_id)}"),
-    )
+    payload = _prove_identity_by_password(request, user_store, body)
+    _create_session(request, response, payload.user_id, session_store, edgar_store)
 
     return LoginResponse(
         user_id=payload.user_id,
@@ -358,12 +380,11 @@ def complete_enrolment(
 ) -> EnrolmentCompleteResponse:
     """Verify the enrolment token and create the user row.
 
-    The token binds a username + expiry + nonce under the deployment
-    pepper. On verify, the route creates the row carrying ``salt_M``,
-    ``auth_hash`` (HMAC over the supplied ``auth_proof``), and the
-    initial empty ciphertext vault. The nonce is stored alongside so
-    a replayed token after the first successful login surfaces as
-    ``409 enrolment_already_completed``.
+    The token binds a username + role + expiry + nonce under the deployment
+    pepper. The store uses up the matching pending record and writes the
+    account, its password and the initial empty vault in one transaction;
+    a used, replaced or expired link changes nothing. A replay after
+    completion surfaces as ``409 enrolment_already_completed``.
     """
     user_store = require_user_store(store)
     pepper = _require_pepper()
@@ -387,21 +408,6 @@ def complete_enrolment(
             message="Server pepper is not configured.",
         ) from exc
 
-    # An enrolled-but-not-completed row may already exist for this
-    # username (e.g. the admin minted the token but the user closed the
-    # browser).  We refuse to overwrite an existing row — the admin
-    # must DELETE the user first.
-    if user_store.get_by_username(token_payload.username) is not None:
-        raise http_error(
-            status_code=409,
-            error="enrolment_already_completed",
-            message="A user with this username has already enrolled.",
-            hint=(
-                "Ask the operator to DELETE /api/admin/users/{id} first if "
-                "the enrolment must be re-issued."
-            ),
-        )
-
     salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
     auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
     iv = _b64url_decode_fixed(body.vault_iv, _VAULT_IV_BYTES, field="vault_iv")
@@ -410,16 +416,31 @@ def complete_enrolment(
     )
 
     try:
-        user_id = user_store.create_user(
-            username=token_payload.username,
+        user_id = user_store.complete_enrolment(
+            token_payload,
             salt_m=salt_m,
             auth_proof=auth_proof,
             ciphertext_vault=ciphertext,
             vault_iv=iv,
             kdf_algo=body.kdf_algo,
             pbkdf2_iterations=body.pbkdf2_iterations,
-            enrolment_nonce=token_payload.nonce,
         )
+    except (EnrolmentTokenError, AccountExistsError):
+        # The signature is good but the link is no longer pending. Only the
+        # holder of a signed link learns whether its account exists.
+        if user_store.get_by_username(token_payload.username) is not None:
+            raise http_error(
+                status_code=409,
+                error="enrolment_already_completed",
+                message="This link was already used, or the account already exists.",
+                hint="Sign in, or ask an administrator for a new link.",
+            ) from None
+        audit_log("enrolment_token_invalid", detail="reason_class=NotPending")
+        raise http_error(
+            status_code=401,
+            error="enrolment_token_invalid",
+            message="Enrolment token is invalid or expired.",
+        ) from None
     except DatabaseError as exc:
         raise database_error(exc) from exc
 

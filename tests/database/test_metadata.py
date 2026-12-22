@@ -28,7 +28,6 @@ from sec_generative_search.core.exceptions import (
 )
 from sec_generative_search.core.logging import LOGGER_NAME, AccessionRedactionFilter
 from sec_generative_search.core.types import FilingIdentifier
-from sec_generative_search.core.user_auth import SALT_BYTES
 from sec_generative_search.database import (
     DatabaseStatistics,
     FilingRecord,
@@ -39,7 +38,7 @@ from sec_generative_search.database.credentials import EncryptedCredentialStore
 from sec_generative_search.database.metadata import _scrub_error_message
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase, enrol_account
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -619,12 +618,19 @@ class TestConcurrentWrites:
 # ---------------------------------------------------------------------------
 
 
-_TRACED = ("filings", "task_history", "users", "provider_credentials")
+_TRACED = (
+    "filings",
+    "task_history",
+    "users",
+    "password_credentials",
+    "pending_accounts",
+    "provider_credentials",
+)
 
 
 @pytest.fixture
 def commit_trace(registry: MetadataRegistry, migrated_database: PostgresDatabase):
-    """Record ``synchronous_commit`` inside every write to the four tables.
+    """Record ``synchronous_commit`` inside every write to these tables.
 
     A statement trigger, as the owner, logs the setting the writing
     transaction runs under; the test reads the log back.  Dropped after the
@@ -693,15 +699,7 @@ class TestDurability:
         monkeypatch.setattr(settings.database, "persist_provider_credentials", True)
         monkeypatch.setattr(settings.api, "auth_pepper", "pepper-not-a-secret")
         users = UserStore(registry)
-        user_id = users.create_user(
-            username="durable",
-            salt_m=b"s" * SALT_BYTES,
-            auth_proof=b"p" * 32,
-            ciphertext_vault=b"v",
-            vault_iv=b"i" * 12,
-            kdf_algo="pbkdf2-sha256",
-            pbkdf2_iterations=600_000,
-        )
+        user_id = enrol_account(users, username="durable")
         users.update_vault(user_id, ciphertext_vault=b"w", vault_iv=b"j" * 12)
         users._record_failure(user_id, datetime.now(UTC))
         users.unlock(user_id)
@@ -716,9 +714,8 @@ class TestDurability:
         registry.clear_all()
         trace = commit_trace()
         account = [setting for table, setting in trace if table != "filings"]
-        # Five user writes, the key's upsert (its INSERT and UPDATE statement
-        # triggers both fire) and its delete.
-        assert len(account) == 8, trace
+        # Every account table was written, not only the first.
+        assert {table for table, _ in trace} == set(_TRACED) - {"task_history"}
         assert set(account) == {"on"}
         removals = [setting for table, setting in trace if table == "filings"][1:]
         assert removals == ["on", "on"]

@@ -1,10 +1,26 @@
 import type { NextConfig } from "next";
 
+import { buildBackendUrl } from "./src/lib/backend";
+
 // Per-request CSP nonces live in middleware.ts, not here — config-level
 // `headers()` cannot mint a per-request value. Static security headers that
 // never need a nonce are still set in middleware too, so the whole header
 // surface stays in one auditable place.
 const config: NextConfig = {
+  // Enrolment calls the backend directly. In an installation nginx routes
+  // `/api/` to it; `next dev` has no nginx in front, so it forwards this one
+  // path. Never in a build: there the backend must see the caller's address.
+  rewrites: () =>
+    Promise.resolve(
+      process.env.NODE_ENV === "development"
+        ? [
+            {
+              source: "/api/auth/enrol",
+              destination: buildBackendUrl("/api/auth/enrol"),
+            },
+          ]
+        : [],
+    ),
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,

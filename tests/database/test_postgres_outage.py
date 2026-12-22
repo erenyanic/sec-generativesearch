@@ -45,7 +45,7 @@ from sec_generative_search.config.settings import DatabaseSettings, reload_setti
 from sec_generative_search.core.exceptions import DatabaseError, DatabaseUnavailableError
 from sec_generative_search.core.user_auth import SALT_BYTES
 from sec_generative_search.database import postgres
-from tests.conftest import PostgresDatabase
+from tests.conftest import PostgresDatabase, enrol_account
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D074")]
 
@@ -275,7 +275,10 @@ def client(
 ) -> Iterator[TestClient]:
     """The real API with its lifespan, reaching the server through *outage*."""
     with migrated_database.connect(migrated_database.owner) as conn:
-        conn.execute("TRUNCATE filings, task_history, provider_credentials, users")
+        conn.execute(
+            "TRUNCATE filings, task_history, provider_credentials, users, "
+            "password_credentials, pending_accounts"
+        )
         conn.execute("TRUNCATE column_data_keys")
     (tmp_path / "master").write_text(secrets.token_hex(32), encoding="utf-8")
     clean_env.chdir(tmp_path)
@@ -304,15 +307,7 @@ def client(
     with TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     ) as test_client:
-        app.state.user_store.create_user(
-            username="alice",
-            salt_m=b"s" * SALT_BYTES,
-            auth_proof=_PROOF,
-            ciphertext_vault=b"ct",
-            vault_iv=b"i" * 12,
-            kdf_algo="pbkdf2-sha256",
-            pbkdf2_iterations=600_000,
-        )
+        enrol_account(app.state.user_store, auth_proof=_PROOF, ciphertext_vault=b"ct")
         app.state.encrypted_credential_store.set("__admin__", "openai", _STORED_KEY)
         yield test_client
 
@@ -352,6 +347,7 @@ _NEEDS_THE_DATABASE: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/admin/users", {"username": "bob"}),
     ("DELETE", "/api/admin/users/1", None),
     ("POST", "/api/admin/users/1/unlock", None),
+    ("POST", "/api/admin/users/1/role", {"role": "admin"}),
     ("GET", f"/api/ingest/tasks/{'a' * 32}", None),
     ("DELETE", f"/api/ingest/tasks/{'a' * 32}", None),
     ("POST", "/api/rag/plan", {"query": "revenue", "provider": "openai"}),

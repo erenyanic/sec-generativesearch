@@ -42,6 +42,12 @@ step = "6a"
 decisions = ["D092"]
 reason = "Citation views; inline markers at step 6a."
 
+[files."frontend/tests/functional/dev-rewrite.test.ts"]
+class = "rewrite"
+step = "2"
+decisions = ["D001", "D031"]
+reason = "The development-only enrolment rewrite (WI-2.1); WI-2.9 sends every call to /api/ directly and rewrites it."
+
 [files."frontend/tests/functional/filings-pagination.test.tsx"]
 class = "keep"
 decisions = []
@@ -406,6 +412,11 @@ class = "retire"
 step = "6"
 decisions = ["D032"]
 reason = "WebSocket progress route; replaced by server-sent events at step 6."
+
+[files."tests/cli/test_account.py"]
+class = "keep"
+decisions = ["D001", "D133"]
+reason = "sec-rag account: the first admin and recovery commands (WI-2.1)."
 
 [files."tests/cli/test_errors.py"]
 class = "rewrite"
