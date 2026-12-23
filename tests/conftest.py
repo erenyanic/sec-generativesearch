@@ -19,6 +19,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from psycopg import sql
 
@@ -273,11 +274,17 @@ class MemorySessions:
     def __init__(self) -> None:
         self._rows: dict[str, Session] = {}
 
-    def create(self, user_id: int, *, replaces: str | None = None) -> str:
+    def create(
+        self,
+        user_id: int,
+        *,
+        replaces: str | None = None,
+        role: AccountRole = AccountRole.USER,
+    ) -> str:
         self.end(replaces)
         raw = secrets.token_urlsafe(32)
         key = session_key(raw)
-        self._rows[key] = Session(key=key, user_id=user_id, username=f"user{user_id}")
+        self._rows[key] = Session(key=key, user_id=user_id, username=f"user{user_id}", role=role)
         return raw
 
     def resolve(self, raw: str | None) -> Session | None:
@@ -293,12 +300,19 @@ class MemorySessions:
         return len(keys)
 
 
-def sign_in(client: TestClient, user_id: int = 1) -> Session:
+def sign_in(client: TestClient, user_id: int = 1, role: AccountRole = AccountRole.USER) -> Session:
     """Give *client* the cookie of a new session in its app's :class:`MemorySessions`."""
     store = client.app.state.session_store  # type: ignore[attr-defined]
-    raw = store.create(user_id)
+    raw = store.create(user_id, role=role)
     client.cookies.set(SESSION_COOKIE_NAME, raw)
     return store.resolve(raw)
+
+
+def signed_in(app: FastAPI, role: AccountRole = AccountRole.USER, user_id: int = 1) -> TestClient:
+    """A client of *app* that has an account's session: most routes need one (rule A)."""
+    client = TestClient(app, base_url="https://testserver")
+    sign_in(client, user_id=user_id, role=role)
+    return client
 
 
 def enrol_account(

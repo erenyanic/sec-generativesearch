@@ -29,7 +29,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.config.settings import reload_settings
@@ -44,7 +43,7 @@ from sec_generative_search.core.exceptions import (
 )
 from sec_generative_search.rag.orchestrator import StreamEvent
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Expected envelope wording (the single source of truth these tests pin).
@@ -270,7 +269,7 @@ class TestQueryStreamErrorConsistency:
     ) -> None:
         # --- /query: envelope arrives on the HTTP status ---
         app_q = rag_app_factory(exc_factory())
-        client_q = TestClient(app_q, base_url="https://testserver")
+        client_q = signed_in(app_q)
         resp_q = client_q.post(
             "/api/rag/query",
             json={"plan": _plan_payload()},
@@ -281,7 +280,7 @@ class TestQueryStreamErrorConsistency:
 
         # --- /stream: same envelope arrives as an in-stream error frame ---
         app_s = rag_app_factory(exc_factory())
-        client_s = TestClient(app_s, base_url="https://testserver")
+        client_s = signed_in(app_s)
         resp_s = client_s.post(
             "/api/rag/stream",
             json={"plan": _plan_payload()},
@@ -308,14 +307,14 @@ class TestQueryStreamErrorConsistency:
         # the HTTP envelope only; the SSE ``error`` frame carries no details.
         app_q = rag_app_factory(ProviderError("boom"))
         env_q = (
-            TestClient(app_q, base_url="https://testserver")
+            signed_in(app_q)
             .post("/api/rag/query", json={"plan": _plan_payload()}, headers=_HEADERS)
             .json()
         )
         assert env_q["details"] == {"provider": "openai", "kind": "ProviderError"}
 
         app_s = rag_app_factory(ProviderError("boom"))
-        resp_s = TestClient(app_s, base_url="https://testserver").post(
+        resp_s = signed_in(app_s).post(
             "/api/rag/stream", json={"plan": _plan_payload()}, headers=_HEADERS
         )
         assert _stream_error_frame(resp_s.text)["details"] is None
@@ -350,9 +349,7 @@ class TestPlanErrorConsistency:
         # The auth / transient / connection rungs carry no ``{phase}`` — so
         # /plan's envelope is byte-identical to the generation surfaces'.
         app = rag_app_factory(exc_factory())
-        resp = TestClient(app, base_url="https://testserver").post(
-            "/api/rag/plan", json={"query": "any"}, headers=_HEADERS
-        )
+        resp = signed_in(app).post("/api/rag/plan", json={"query": "any"}, headers=_HEADERS)
         assert resp.status_code == expected.status_code, name
         env = resp.json()
         assert (env["error"], env["message"], env["hint"]) == (
@@ -367,11 +364,7 @@ class TestPlanErrorConsistency:
         # Same error code + hint, phase-swapped message — the one sanctioned
         # divergence across the surfaces.
         app = rag_app_factory(ProviderError("boom"))
-        env = (
-            TestClient(app, base_url="https://testserver")
-            .post("/api/rag/plan", json={"query": "any"}, headers=_HEADERS)
-            .json()
-        )
+        env = signed_in(app).post("/api/rag/plan", json={"query": "any"}, headers=_HEADERS).json()
         assert env["error"] == _PROVIDER_GENERATION.error
         assert env["hint"] == _PROVIDER_GENERATION.hint
         assert (

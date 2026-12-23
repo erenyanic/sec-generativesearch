@@ -410,11 +410,10 @@ class TestTrackedLists:
         assert ctl.files_on_disk(ctl.FRONTEND_TESTS) == {"frontend/tests/e2e/smoke.spec.ts"}
         assert ctl.frontend_markers() == {"D034"}
 
-    def test_rule_a_locks_are_rewritten_at_step_2(self) -> None:
-        # D28: today's rule-A locks are rewritten around roles at step 2, not retired.
+    def test_rule_a_locks_were_rewritten_and_not_retired(self) -> None:
+        # D28: WI-2.3 rewrote the rule-A locks around roles; from now on they stay.
         entry = _toml("triage.toml")["files"]["tests/api/test_security_route_inventory.py"]
-        assert entry["class"] == "rewrite"
-        assert "2" in [s.strip() for s in entry["step"].split(",")]
+        assert entry["class"] == "keep"
         retired = [r["test"] for r in _toml("retire.toml")["retire"]]
         assert not any(t.startswith("tests/api/test_security_route_inventory.py") for t in retired)
 

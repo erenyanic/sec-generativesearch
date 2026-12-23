@@ -16,6 +16,7 @@ import httpx
 import pytest
 from httpx import ASGITransport
 
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from tests.conftest import MemorySessions
 
@@ -64,7 +65,10 @@ def _build_app(retrieval: _BlockingRetrieval):
 async def _assert_loop_stays_responsive(app, fire_blocking) -> None:
     """Fire a blocking request and prove the event loop stays responsive."""
     transport = ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as client:
+    cookies = {SESSION_COOKIE_NAME: app.state.session_store.create(1)}
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://testserver", cookies=cookies
+    ) as client:
         blocking = asyncio.create_task(fire_blocking(client))
         health = asyncio.create_task(client.get("/api/health"))
 

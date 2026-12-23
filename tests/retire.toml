@@ -604,3 +604,53 @@ work_item = "WI-2.2"
 from = "frontend/tests/security/api-client.test.ts > auth client routing > routes /api/auth/login-params with URL-encoded username + no body"
 to = "frontend/tests/security/api-client.test.ts > auth client routing > [D83] posts /api/auth/login-params with the username in the body, never the address"
 work_item = "WI-2.1"
+
+[[moved]]
+from = "frontend/tests/security/login-gate.test.tsx > LoginGate — probe > renders children when the backend reports user_tier_disabled (503)"
+to = "frontend/tests/security/login-gate.test.tsx > LoginGate — probe > [D28] keeps the app closed when accounts are not set up (503)"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_catalogue_refresh.py::TestRefreshAuthGate::test_open_when_no_keys_configured"
+to = "tests/api/test_catalogue_refresh.py::TestRefreshAuthGate::test_without_shared_keys_the_role_still_decides"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_metrics.py::TestMetricsAuthGate::test_open_when_no_keys_configured"
+to = "tests/api/test_metrics.py::TestMetricsAuthGate::test_without_shared_keys_the_role_still_decides"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_provider_health.py::TestProviderHealthAuthGate::test_open_when_no_keys_configured"
+to = "tests/api/test_provider_health.py::TestProviderHealthAuthGate::test_without_shared_keys_the_role_still_decides"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_dependencies.py::TestIsAdminRequest::test_no_admin_key_configured_returns_true"
+to = "tests/api/test_dependencies.py::TestIsAdminRequest::test_without_an_admin_key_the_accounts_role_decides"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_edgar_identity.py::TestClearEdgarIdentityRoute::test_clear_with_no_cookie_is_idempotent"
+to = "tests/api/test_edgar_identity.py::TestClearEdgarIdentityRoute::test_clear_without_an_identity_is_idempotent"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_open_allowlist_routes_are_registered"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_every_route_has_its_reviewed_role"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_every_admin_path_is_classified"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_every_route_has_its_reviewed_role"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_known_destructive_routes_are_admin_tier"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_an_admin_route_refuses_a_user"
+work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/ops/test_test_lists.py::TestTrackedLists::test_rule_a_locks_are_rewritten_at_step_2"
+to = "tests/ops/test_test_lists.py::TestTrackedLists::test_rule_a_locks_were_rewritten_and_not_retired"
+work_item = "WI-2.3"

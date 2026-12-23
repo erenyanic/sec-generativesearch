@@ -8,7 +8,9 @@
 #                file HF_TOKEN_FILE, which is deleted (tests/ci_embedder.py, run in the
 #                API image on its locked huggingface_hub)
 #   up           write throwaway secrets and a certificate, start, wait for health
-#   test         run Playwright in its digest-pinned image against the stack
+#   test         create the first admin with the server command, then run Playwright in
+#                its digest-pinned image against the stack; once per `up`, because the
+#                command refuses once an admin exists
 #   logs, down   show the logs; stop the stack and delete its volume
 #
 # Nothing here reaches a hosted LLM, and no page the test opens calls one.
@@ -22,6 +24,7 @@ PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d7
 : "${E2E_DIR:?a directory for the throwaway secrets}"
 : "${E2E_HF_HOME:?a directory for the Hugging Face cache}"
 export E2E_DIR E2E_HF_HOME
+E2E_USERNAME="e2e-admin"
 
 compose() {
     docker compose \
@@ -61,9 +64,16 @@ case "${1:-}" in
         compose up --detach --no-build --wait --wait-timeout 300
         ;;
     test)
+        E2E_BASE_URL="https://localhost:${E2E_HTTPS_PORT:-8443}"
+        # The command an installer runs (userdocs/install-guide.md). It prints a one-time
+        # link, which goes to the test in its environment and is not shown.
+        output="$(compose exec -T api sec-rag account first-admin "${E2E_USERNAME}" \
+            --url "${E2E_BASE_URL}")"
+        E2E_ENROL_URL="$(grep -Eo 'https://[^[:space:]]+/enrol#token=[^[:space:]]+' <<<"${output}")"
+        export E2E_BASE_URL E2E_ENROL_URL E2E_USERNAME
         docker run --rm --network host --ipc host --user "$(id -u):$(id -g)" \
             -e HOME=/tmp -e CI="${CI:-}" \
-            -e E2E_BASE_URL="https://localhost:${E2E_HTTPS_PORT:-8443}" \
+            -e E2E_BASE_URL -e E2E_ENROL_URL -e E2E_USERNAME \
             -v "${REPO}/frontend:/frontend" -w /frontend \
             "${PLAYWRIGHT_IMAGE}" node_modules/.bin/playwright test
         ;;

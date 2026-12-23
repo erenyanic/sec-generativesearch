@@ -8,11 +8,10 @@
 //
 // Lifecycle
 // ---------
-//   - Mount: probe user-tier availability by hitting
-//     `/api/auth/login-params` for `__probe__`. A 503
-//     `user_tier_disabled` envelope means the deployment has no
-//     auth pepper — the user tier is not in play; render children
-//     unchanged (Scenario A without enrolled users).
+//   - Mount: probe the sign-in by hitting `/api/auth/login-params` for
+//     `__probe__`. A failure shows its message above the form. The app never
+//     opens without an account, because the backend refuses every page's
+//     requests without one (rule A).
 //   - Locked: render the username + password form. Submission derives
 //     `auth_proof` + KEK in the tab, POSTs `/api/auth/login`, decrypts
 //     the vault, and hydrates the in-memory cache. The password React
@@ -49,7 +48,7 @@ import {
 
 // `unlocked` is derived from the vault subscription at render time,
 // so this enum carries only the states that come from the probe.
-type ProbeStatus = "probing" | "user_tier_disabled" | "locked";
+type ProbeStatus = "probing" | "locked";
 
 interface LoginGateProps {
   children: ReactNode;
@@ -79,7 +78,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
   const passwordFieldId = useId();
 
   // ---------------------------------------------------------------------
-  // Probe: figure out whether the user tier is even available.
+  // Probe: figure out whether signing in is available.
   // ---------------------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
@@ -87,7 +86,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
       try {
         // Username is the literal "__probe__"; the backend returns a
         // deterministic decoy salt for unknown usernames, so a 200 is
-        // the "tier enabled" signal regardless of any real user.
+        // the "sign-in works" signal regardless of any real user.
         await loginParamsRequest("__probe__");
         if (!cancelled) {
           setProbe("locked");
@@ -96,16 +95,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
         if (cancelled) {
           return;
         }
-        // The code, not the status: an outage is a 503 too (D74), and
-        // must not open the app as if there were no accounts.
-        if (exc instanceof ApiError && exc.code === "user_tier_disabled") {
-          setProbe("user_tier_disabled");
-          return;
-        }
-        // Any other failure — surface as locked + carry an error so
-        // the operator can see what is wrong. We refuse to silently
-        // pass through on a network error because that would mask a
-        // misconfigured deployment.
+        // Locked, with the reason, so the operator can see what is wrong.
         setProbe("locked");
         setErrorMessage(
           exc instanceof ApiError
@@ -159,7 +149,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
     [password, submitting, username],
   );
 
-  if (probe === "user_tier_disabled" || vaultUnlocked) {
+  if (vaultUnlocked) {
     return <>{children}</>;
   }
 

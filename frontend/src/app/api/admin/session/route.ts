@@ -81,6 +81,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
+  // The backend checks the API key before anything else, so an answer that asks
+  // for a person's session means the key is good: nobody has signed in yet.
+  if (upstream.status === 401 && (await errorCode(upstream)) === "session_required") {
+    return openOperatorSession(apiKey, adminKey);
+  }
   if (upstream.status === 401 || upstream.status === 403) {
     return NextResponse.json(
       envelope(
@@ -101,6 +106,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     );
   }
 
+  return openOperatorSession(apiKey, adminKey);
+}
+
+/** The backend's error code, or `null` when the body is not an error envelope. */
+async function errorCode(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as { error?: unknown } | null;
+    return typeof body?.error === "string" ? body.error : null;
+  } catch {
+    return null;
+  }
+}
+
+function openOperatorSession(apiKey: string, adminKey: string): NextResponse {
   const sessionId = createSession(apiKey, adminKey);
 
   const response = NextResponse.json({ ok: true }, { status: 200 });

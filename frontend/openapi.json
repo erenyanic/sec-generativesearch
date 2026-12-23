@@ -3513,7 +3513,7 @@
     },
     "/api/ingest/tasks": {
       "get": {
-        "description": "List the tasks the signed-in account started, from any browser.",
+        "description": "List the tasks the signed-in account started, from any browser.\n\nAn admin sees everyone's (D3).",
         "operationId": "list_tasks_api_ingest_tasks_get",
         "responses": {
           "200": {
@@ -3532,7 +3532,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "List the ingestion tasks the signed-in account started",
+        "summary": "List the signed-in account's ingestion tasks; every task for an admin",
         "tags": [
           "ingest"
         ]
@@ -3540,7 +3540,7 @@
     },
     "/api/ingest/tasks/{task_id}": {
       "delete": {
-        "description": "Cancel a pending or running task.\n\nReturns ``404 not_found`` for tasks the caller does not own, the\nsame shape as a genuinely missing task — that keeps the route from\nconfirming the existence of someone else's work. Already-terminal\ntasks surface as ``409 conflict`` so the UI can distinguish \"you\nwere too late\" from \"it never existed\".",
+        "description": "Cancel a pending or running task.\n\nReturns ``404 not_found`` for tasks the caller may not see, the\nsame shape as a genuinely missing task — that keeps the route from\nconfirming the existence of someone else's work. Already-terminal\ntasks surface as ``409 conflict`` so the UI can distinguish \"you\nwere too late\" from \"it never existed\".",
         "operationId": "cancel_task_api_ingest_tasks__task_id__delete",
         "parameters": [
           {
@@ -3581,13 +3581,13 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "Cancel a running task the caller owns",
+        "summary": "Cancel a running task: one's own, or any for an admin",
         "tags": [
           "ingest"
         ]
       },
       "get": {
-        "description": "Return the live progress + result set for a task the caller owns.",
+        "description": "Return the live progress + result set for a task the caller may see.",
         "operationId": "get_task_api_ingest_tasks__task_id__get",
         "parameters": [
           {

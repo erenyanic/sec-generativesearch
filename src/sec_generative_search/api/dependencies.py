@@ -12,6 +12,8 @@ Security contract:
             :func:`~sec_generative_search.core.security.secure_compare` —
             never ``==``, never a bare ``hmac.compare_digest`` (which raises
             ``TypeError`` on a non-ASCII ``str``: a 500 instead of a 401).
+        - Every route's role comes from the route policy table and is enforced
+            by one dependency on the whole app (:func:`enforce_route_role`).
         - The session cookie is worth only what the ``sessions`` table says of
             it (:func:`get_current_session`); its raw value goes to the session
             store and back into the cookie, never into a log line.
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from fastapi import Depends, HTTPException, Request, Response, Security
 from fastapi.params import Depends as DependsParam
@@ -36,6 +38,7 @@ from fastapi.security import APIKeyHeader
 from starlette.requests import HTTPConnection
 
 from sec_generative_search.api.errors import http_error
+from sec_generative_search.api.policies import RouteRole, resolve_policy
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.credentials import (
     ApiKeyResolver,
@@ -74,6 +77,7 @@ __all__ = [
     "admin_route_dependencies",
     "clear_session_cookie",
     "client_ip",
+    "enforce_route_role",
     "extract_edgar_headers",
     "get_chroma",
     "get_current_session",
@@ -87,10 +91,10 @@ __all__ = [
     "get_retrieval_service",
     "get_session_store",
     "get_task_manager",
-    "get_task_owner",
     "get_user_store",
     "header_resolver",
     "is_admin_request",
+    "may_reach_task",
     "parse_provider_key_headers",
     "read_session_cookie",
     "request_scoped_resolver",
@@ -187,9 +191,9 @@ def require_user_store(store: UserStore | None) -> UserStore:
     return store
 
 
-# Until multi-user auth lands, the only writer/reader of the encrypted
-# credential store is "the admin user" — a stable opaque string with
-# no PII. Multi-user identifiers arrive with auth.
+# The name the installation's own LLM keys are stored under. They belong to the
+# organisation, not to a person: the ``sec-rag provider`` commands on the server
+# manage them, and only an admin's requests use them.
 ADMIN_USER_ID = "__admin__"
 
 
@@ -228,6 +232,10 @@ async def verify_api_key(
     endpoint so unauthorised probing is greppable in operator logs. The
     key value itself is never logged.
     """
+    _check_api_key(request, api_key)
+
+
+def _check_api_key(request: HTTPConnection, api_key: str | None) -> None:
     expected = get_settings().api.key
     if expected is None:
         return
@@ -235,7 +243,7 @@ async def verify_api_key(
         peer = client_ip(request)
         audit_log(
             "api_key_denied",
-            detail=(f"client_ip={peer} endpoint={request.method} {request.url.path}"),
+            detail=(f"client_ip={peer} endpoint={request.scope['method']} {request.url.path}"),
         )
         raise http_error(
             status_code=401,
@@ -279,16 +287,18 @@ async def verify_admin_key(
 
 
 def is_admin_request(request: Request) -> bool:
-    """Return whether the current request carries a valid admin key.
+    """Return whether an admin is asking: the account's role, never a header alone.
 
-    Unlike :func:`verify_admin_key` this does *not* raise — used by the
-    status endpoint to surface ``is_admin`` without blocking non-admin
-    callers, and by the resolver factory to gate the encrypted-user
-    tier of the chain.
+    This does *not* raise — used by the status endpoint to surface
+    ``is_admin`` without blocking non-admin callers, and by the resolver
+    factory to gate the installation's stored keys.  While ``API_ADMIN_KEY``
+    exists (until WI-2.9) a configured one must match as well.
     """
+    session = get_current_session(request)
+    if session is None or not session.is_admin:
+        return False
     expected = get_settings().api.admin_key
     if expected is None:
-        # No admin key configured — every caller is effectively admin.
         return True
     return _secrets_match(request.headers.get("X-Admin-Key"), expected)
 
@@ -362,17 +372,24 @@ def read_session_cookie(connection: HTTPConnection) -> str | None:
     return connection.cookies.get(SESSION_COOKIE_NAME) or None
 
 
+# Where a request keeps the answer to "who is signed in", so the role gate and
+# the route ask PostgreSQL once between them.  Never kept past the request.
+_SESSION_SCOPE_KEY = "sec_generative_search.session"
+
+
 def get_current_session(request: Request) -> Session | None:
     """Who is signed in, or ``None``.  Queries PostgreSQL if there is a cookie.
 
-    A plain ``def``: FastAPI runs it in a thread, once per request.  An outage
-    reaches the caller as ``503``, never as ``None`` (D74).
+    A plain ``def``: FastAPI runs it in a thread.  One query per request.  An
+    outage reaches the caller as ``503``, never as ``None`` (D74).
     """
+    if _SESSION_SCOPE_KEY in request.scope:
+        return request.scope[_SESSION_SCOPE_KEY]
     raw = read_session_cookie(request)
-    store = get_session_store(request)
-    if raw is None or store is None:
-        return None
-    return store.resolve(raw)
+    store = None if raw is None else get_session_store(request)
+    session = None if store is None else store.resolve(raw)
+    request.scope[_SESSION_SCOPE_KEY] = session
+    return session
 
 
 def _session_required() -> HTTPException:
@@ -393,20 +410,50 @@ def require_session(
     return session
 
 
-def get_task_owner(
-    request: Request, session: Session | None = Depends(get_current_session)
-) -> int | None:
-    """The account whose ingest tasks this request may see (D3).
+def enforce_route_role(connection: HTTPConnection) -> None:
+    """Refuse a caller without the role the route policy table asks for (rule A).
 
-    ``None`` is a caller who sent no session cookie at all: the shared operator
-    keys, until WI-2.9.  A cookie whose session has ended is refused instead of
-    falling back to those shared tasks.
+    A dependency of the whole app (``create_app``), so no route can be left
+    out: one missing from the table is admin only.  The account's role is read
+    from PostgreSQL on every request, together with its session, so a demotion
+    counts from the next request on.
+
+    Until WI-2.9 the shared ``API_KEY`` is checked first, and
+    :func:`admin_route_dependencies` still asks for the admin key after this.
+
+    A WebSocket passes: this runs before its route, which must check the origin
+    before anything else and asks for the session itself.
     """
-    if session is not None:
-        return session.user_id
-    if read_session_cookie(request) is not None:
-        raise _session_required()
-    return None
+    if connection.scope["type"] != "http":
+        return
+    request = cast(Request, connection)
+    role = resolve_policy(request.scope["path"], request.method).role
+    if role is RouteRole.ANONYMOUS:
+        return
+    _check_api_key(request, request.headers.get("X-API-Key"))
+    session = require_session(get_current_session(request))
+    if role is RouteRole.ADMIN and not session.is_admin:
+        audit_log(
+            "admin_role_denied",
+            detail=(
+                f"user_id={session.user_id} session={session.reference} "
+                f"client_ip={client_ip(request)} "
+                f"endpoint={request.method} {request.url.path}"
+            ),
+        )
+        raise http_error(
+            status_code=403,
+            error="admin_required",
+            message="Admin access is required for this operation.",
+            hint="Ask an administrator.",
+        )
+
+
+def may_reach_task(session: Session, owner_id: int | None) -> bool:
+    """Whether this account may see and cancel an ingest task: its own, or any
+    one for an admin (D3).  A task without a recorded owner is for admins only.
+    """
+    return session.is_admin or owner_id == session.user_id
 
 
 def get_encrypted_credential_store(request: Request) -> CredentialStore | None:
@@ -681,9 +728,8 @@ def request_scoped_resolver(
        by tests and by future surfaces that need a tier in front of the
        header layer; production routes pass nothing.
     3. **Encrypted user store** keyed by ``ADMIN_USER_ID`` when both
-       (a) the store exists on ``app.state`` and (b) the request is
-       admin-authenticated. Until multi-user auth lands the encrypted
-       tier is admin-only by design.
+       (a) the store exists on ``app.state`` and (b) the signed-in
+       account is an admin (:func:`is_admin_request`).
     4. ``default_api_key_resolver`` — process-environment fallback.
 
     Returns a callable of the

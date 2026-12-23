@@ -499,8 +499,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List the ingestion tasks the signed-in account started
+         * List the signed-in account's ingestion tasks; every task for an admin
          * @description List the tasks the signed-in account started, from any browser.
+         *
+         *     An admin sees everyone's (D3).
          */
         get: operations["list_tasks_api_ingest_tasks_get"];
         put?: never;
@@ -520,16 +522,16 @@ export interface paths {
         };
         /**
          * Get a single task's status
-         * @description Return the live progress + result set for a task the caller owns.
+         * @description Return the live progress + result set for a task the caller may see.
          */
         get: operations["get_task_api_ingest_tasks__task_id__get"];
         put?: never;
         post?: never;
         /**
-         * Cancel a running task the caller owns
+         * Cancel a running task: one's own, or any for an admin
          * @description Cancel a pending or running task.
          *
-         *     Returns ``404 not_found`` for tasks the caller does not own, the
+         *     Returns ``404 not_found`` for tasks the caller may not see, the
          *     same shape as a genuinely missing task — that keeps the route from
          *     confirming the existence of someone else's work. Already-terminal
          *     tasks surface as ``409 conflict`` so the UI can distinguish "you

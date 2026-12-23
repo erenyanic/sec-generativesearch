@@ -16,8 +16,8 @@ The last admin can be neither demoted nor deleted: ``409 last_admin`` (D1).
 
 Wire contract:
 
-- Admin tier (``admin_route_dependencies``) — both ``X-API-Key`` and
-  ``X-Admin-Key`` must validate.
+- An admin account (the route policy table).  Until WI-2.9 both shared keys
+  (``admin_route_dependencies``) must validate as well, where they are set.
 - Routes refuse with a ``503 user_tier_disabled`` envelope when
   ``app.state.user_store`` is ``None`` (users enrolled, no pepper).
 - The enrolment-token response carries the token and an opaque

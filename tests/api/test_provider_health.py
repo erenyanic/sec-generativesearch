@@ -24,6 +24,8 @@ from sec_generative_search.core.provider_health import (
     get_provider_health,
     reset_provider_health,
 )
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import sign_in
 
 pytestmark = pytest.mark.usefixtures("_reset_provider_health_singleton")
 
@@ -41,19 +43,19 @@ def _reset_provider_health_singleton() -> Iterator[None]:
 
 
 class TestSnapshotBody:
-    def test_empty_when_no_calls_recorded(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/health")
+    def test_empty_when_no_calls_recorded(self, admin_client: TestClient) -> None:
+        response = admin_client.get("/api/providers/health")
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
         body = response.json()
         assert body == {"providers": [], "total": 0}
 
-    def test_reflects_recorded_outcomes(self, api_client: TestClient) -> None:
+    def test_reflects_recorded_outcomes(self, admin_client: TestClient) -> None:
         health = get_provider_health()
         health.record_success("openai", 1.25)
         health.record_failure("anthropic", "ProviderTimeoutError")
 
-        response = api_client.get("/api/providers/health")
+        response = admin_client.get("/api/providers/health")
         assert response.status_code == 200
         body = response.json()
         assert body["total"] == 2
@@ -65,13 +67,13 @@ class TestSnapshotBody:
         assert by_name["anthropic"]["total_failures"] == 1
         assert by_name["anthropic"]["last_error_type"] == "ProviderTimeoutError"
 
-    def test_open_breaker_surfaces_state(self, api_client: TestClient) -> None:
+    def test_open_breaker_surfaces_state(self, admin_client: TestClient) -> None:
         health = get_provider_health()
         # Default threshold is 5 consecutive failures.
         for _ in range(5):
             health.record_failure("openai", "ProviderError")
 
-        response = api_client.get("/api/providers/health")
+        response = admin_client.get("/api/providers/health")
         row = response.json()["providers"][0]
         assert row["state"] == "open"
         assert row["consecutive_failures"] == 5
@@ -99,6 +101,7 @@ class TestProviderHealthAuthGate:
             API_KEY="shared-team-key",  # pragma: allowlist secret
             API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
         )
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.get(
             "/api/providers/health",
             headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
@@ -125,6 +128,7 @@ class TestProviderHealthAuthGate:
             API_KEY="shared-team-key",  # pragma: allowlist secret
             API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
         )
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.get(
             "/api/providers/health",
             headers={
@@ -135,10 +139,18 @@ class TestProviderHealthAuthGate:
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
 
-    def test_open_when_no_keys_configured(self, api_client: TestClient) -> None:
-        # No keys configured: the endpoint is reachable in local dev.
-        response = api_client.get("/api/providers/health")
-        assert response.status_code == 200
+    @pytest.mark.decision("D28")
+    def test_without_shared_keys_the_role_still_decides(
+        self, api_client: TestClient, user_client: TestClient, admin_client: TestClient
+    ) -> None:
+        assert [
+            c.get("/api/providers/health").status_code
+            for c in (api_client, user_client, admin_client)
+        ] == [
+            401,
+            403,
+            200,
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -148,16 +160,16 @@ class TestProviderHealthAuthGate:
 
 @pytest.mark.security
 class TestProviderHealthPrivacy:
-    def test_body_reflects_no_request_input(self, api_client: TestClient) -> None:
+    def test_body_reflects_no_request_input(self, admin_client: TestClient) -> None:
         get_provider_health().record_success("openai", 0.5)
-        response = api_client.get("/api/providers/health?ticker=AAPL&q=secret-query")
+        response = admin_client.get("/api/providers/health?ticker=AAPL&q=secret-query")
         assert response.status_code == 200
         assert "AAPL" not in response.text
         assert "secret-query" not in response.text
 
-    def test_row_field_set_is_content_free(self, api_client: TestClient) -> None:
+    def test_row_field_set_is_content_free(self, admin_client: TestClient) -> None:
         get_provider_health().record_success("openai", 0.5)
-        row = api_client.get("/api/providers/health").json()["providers"][0]
+        row = admin_client.get("/api/providers/health").json()["providers"][0]
         assert set(row.keys()) == {
             "provider",
             "state",

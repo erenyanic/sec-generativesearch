@@ -333,6 +333,8 @@ def login(
 
     payload = _prove_identity_by_password(request, user_store, body)
     _create_session(request, response, payload.user_id, sessions, edgar_store)
+    # The person's vault: the route is anonymous, the answer is not.
+    response.headers["Cache-Control"] = "no-store"
 
     return LoginResponse(
         user_id=payload.user_id,
@@ -356,6 +358,7 @@ def login(
 )
 def complete_enrolment(
     request: Request,
+    response: Response,
     body: EnrolmentCompleteRequest,
     store: UserStore | None = Depends(get_user_store),
     edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
@@ -428,6 +431,7 @@ def complete_enrolment(
 
     # A recovered account's sessions have just ended; their identities go too.
     edgar_store.delete_for_user(user_id)
+    response.headers["Cache-Control"] = "no-store"
     return EnrolmentCompleteResponse(
         enrolled=True,
         user_id=user_id,

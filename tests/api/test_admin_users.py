@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.user_auth import (
@@ -79,8 +80,21 @@ def admin_app(admin_env: None, app_pool: PostgresPool, empty_tables: PostgresDat
 
 
 @pytest.fixture
-def admin_client(admin_app) -> Iterator[TestClient]:
-    yield TestClient(admin_app, base_url="https://testserver")
+def admin_id(admin_app) -> int:
+    """The one admin account, ``root``."""
+    return _seed_user(admin_app, username="root", role=AccountRole.ADMIN)
+
+
+@pytest.fixture
+def admin_client(admin_app, admin_id: int) -> TestClient:
+    """Signed in as ``root``; the shared keys are each test's to send."""
+    return _client_of(admin_app, admin_id)
+
+
+def _client_of(admin_app, user_id: int) -> TestClient:
+    client = TestClient(admin_app, base_url="https://testserver")
+    client.cookies.set(SESSION_COOKIE_NAME, admin_app.state.session_store.create(user_id))
+    return client
 
 
 def _admin_headers() -> dict[str, str]:
@@ -192,7 +206,6 @@ class TestRoles:
 
     def test_promote_and_demote(self, admin_app, admin_client: TestClient) -> None:
         store: UserStore = admin_app.state.user_store
-        _seed_user(admin_app, username="root", role=AccountRole.ADMIN)
         user_id = _seed_user(admin_app)
         for role in ("admin", "user"):
             r = admin_client.post(
@@ -202,8 +215,8 @@ class TestRoles:
             record = store.get_by_id(user_id)
             assert record is not None and record.role == role
 
-    def test_the_last_admin_stays(self, admin_app, admin_client: TestClient) -> None:
-        user_id = _seed_user(admin_app, username="root", role=AccountRole.ADMIN)
+    def test_the_last_admin_stays(self, admin_app, admin_client: TestClient, admin_id: int) -> None:
+        user_id = admin_id
         for r in (
             admin_client.post(
                 f"/api/admin/users/{user_id}/role", json={"role": "user"}, headers=_admin_headers()
@@ -219,6 +232,38 @@ class TestRoles:
             "/api/admin/users/99999/role", json={"role": "user"}, headers=_admin_headers()
         )
         assert (r.status_code, r.json()["error"]) == (404, "user_not_found")
+
+
+@pytest.mark.security
+@pytest.mark.decision("D28", "D3")
+class TestTheRoleIsReadOnEveryRequest:
+    """Rule A against PostgreSQL: an open session does not remember a role."""
+
+    def test_a_demotion_and_a_promotion_count_from_the_next_request(self, admin_app) -> None:
+        store: UserStore = admin_app.state.user_store
+        _seed_user(admin_app, username="root", role=AccountRole.ADMIN)
+        user_id = _seed_user(admin_app, role=AccountRole.ADMIN)
+        client = _client_of(admin_app, user_id)
+
+        def unlock() -> tuple[int, str | None]:
+            r = client.post(f"/api/admin/users/{user_id}/unlock", headers=_admin_headers())
+            return r.status_code, r.json().get("error")
+
+        assert unlock() == (200, None)
+        store.set_role(user_id, AccountRole.USER)
+        assert unlock() == (403, "admin_required")
+        store.set_role(user_id, AccountRole.ADMIN)
+        assert unlock() == (200, None)
+        store.delete_user(user_id)
+        assert unlock() == (401, "session_required")
+
+    def test_both_shared_keys_do_not_make_a_user_an_admin(self, admin_app) -> None:
+        user = _client_of(admin_app, _seed_user(admin_app))
+        r = user.post("/api/admin/users", json={"username": "eve"}, headers=_admin_headers())
+        assert (r.status_code, r.json()["error"]) == (403, "admin_required")
+        nobody = TestClient(admin_app, base_url="https://testserver")
+        r = nobody.post("/api/admin/users", json={"username": "eve"}, headers=_admin_headers())
+        assert (r.status_code, r.json()["error"]) == (401, "session_required")
 
 
 # ---------------------------------------------------------------------------

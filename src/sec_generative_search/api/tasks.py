@@ -523,8 +523,8 @@ class TaskManager:
         """Enqueue a new ingestion task and start its worker thread.
 
         ``owner_id`` is the signed-in account; the route layer uses it
-        later to decide whose task this is. ``None`` is a caller without
-        an account: the shared operator keys, until WI-2.9.
+        later to decide whose task this is. A task without one is for
+        admins only.
 
         ``edgar_identity_resolver`` is called by the worker before each
         EDGAR-bound operation. The callable is held off
@@ -628,11 +628,8 @@ class TaskManager:
         with self._lock:
             return list(self._tasks.values())
 
-    def list_tasks_for_owner(self, owner_id: int | None) -> list[TaskInfo]:
-        """Return the tasks an account started.
-
-        ``None`` returns those started without an account.
-        """
+    def list_tasks_for_owner(self, owner_id: int) -> list[TaskInfo]:
+        """Return the tasks an account started."""
         self._evict_stale_locked()
         with self._lock:
             return [t for t in self._tasks.values() if t.owner_id == owner_id]

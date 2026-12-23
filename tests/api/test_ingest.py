@@ -49,7 +49,8 @@ from sec_generative_search.core.edgar_identity import (
     InMemorySessionEdgarIdentityStore,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
-from tests.conftest import MemorySessions, sign_in
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import MemorySessions, sign_in, signed_in
 
 # ---------------------------------------------------------------------------
 # Stub TaskManager
@@ -101,7 +102,10 @@ class _StubTaskManager:
     def get_task(self, task_id: str) -> TaskInfo | None:
         return self.tasks.get(task_id)
 
-    def list_tasks_for_owner(self, owner_id: int | None) -> list[TaskInfo]:
+    def list_tasks(self) -> list[TaskInfo]:
+        return list(self.tasks.values())
+
+    def list_tasks_for_owner(self, owner_id: int) -> list[TaskInfo]:
         return [t for t in self.tasks.values() if t.owner_id == owner_id]
 
     def cancel_task(self, task_id: str) -> bool:
@@ -200,7 +204,7 @@ def ingest_app_factory(monkeypatch: pytest.MonkeyPatch):
 class TestIngestCreate:
     def test_add_starts_single_ticker_task(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/ingest/add",
@@ -224,7 +228,7 @@ class TestIngestCreate:
 
     def test_add_rejects_multi_ticker_payload(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/ingest/add",
@@ -236,7 +240,7 @@ class TestIngestCreate:
 
     def test_batch_accepts_multi_ticker_payload(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/ingest/batch",
@@ -249,7 +253,7 @@ class TestIngestCreate:
 
     def test_invalid_ticker_alphabet_rejected_at_schema(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/ingest/add",
@@ -259,7 +263,7 @@ class TestIngestCreate:
 
     def test_unknown_count_mode_rejected_at_schema(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/ingest/add",
             json={
@@ -272,7 +276,7 @@ class TestIngestCreate:
 
     def test_count_bound_enforced(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/ingest/batch",
             json={
@@ -285,7 +289,7 @@ class TestIngestCreate:
 
     def test_max_tickers_per_request_cap(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory(env={"API_MAX_TICKERS_PER_REQUEST": "1"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/ingest/batch",
             json={"tickers": ["AAPL", "MSFT"], "form_types": ["10-K"]},
@@ -295,7 +299,7 @@ class TestIngestCreate:
 
     def test_max_filings_per_request_cap(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory(env={"API_MAX_FILINGS_PER_REQUEST": "2"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/ingest/add",
             json={
@@ -310,7 +314,7 @@ class TestIngestCreate:
     def test_queue_full_surfaces_429(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory()
         manager.raise_queue_full = True
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/ingest/add",
             json={"tickers": ["AAPL"], "form_types": ["10-K"]},
@@ -330,7 +334,7 @@ class TestIngestCreate:
 class TestEdgarIdentityGate:
     def test_session_required_blocks_without_identity(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory(env={"API_EDGAR_SESSION_REQUIRED": "true"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/ingest/add",
@@ -342,7 +346,7 @@ class TestEdgarIdentityGate:
 
     def test_session_required_allows_with_header_identity(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory(env={"API_EDGAR_SESSION_REQUIRED": "true"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/ingest/add",
@@ -463,13 +467,14 @@ class TestOwnership:
     def test_an_ended_session_does_not_fall_back_to_the_shared_tasks(
         self, ingest_app_factory
     ) -> None:
-        """Without a cookie a caller sees the tasks of the shared keys (until WI-2.9).
-        A signed-out person must not land there, nor leave a task there."""
+        """A task without a recorded owner is an admin's to see (D3), nobody else's:
+        not a user's, and not somebody's whose session has ended."""
         app, manager = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         shared = _plant_completed_task(manager, owner_id=None)
-        assert client.get(f"/api/ingest/tasks/{shared}").status_code == 200
-        sign_in(client)
+        assert client.get(f"/api/ingest/tasks/{shared}").status_code == 404
+        admin = signed_in(app, AccountRole.ADMIN, user_id=2)
+        assert admin.get(f"/api/ingest/tasks/{shared}").status_code == 200
         app.state.session_store.end_all(1)
         body = {"tickers": ["AAPL"], "form_types": ["10-K"]}
         for response in (
@@ -481,9 +486,21 @@ class TestOwnership:
             assert (response.status_code, response.json()["error"]) == (401, "session_required")
         assert manager.create_calls == [] and manager.cancel_calls == []
 
+    @pytest.mark.decision("D3")
+    def test_an_admin_sees_and_cancels_anyones_task(self, ingest_app_factory) -> None:
+        app, manager = ingest_app_factory()
+        theirs = _plant_completed_task(manager, owner_id=99, state=TaskState.RUNNING)
+        admin = signed_in(app, AccountRole.ADMIN)
+        own = _plant_completed_task(manager, owner_id=1)
+        listed = admin.get("/api/ingest/tasks").json()
+        assert ({t["task_id"] for t in listed["tasks"]}, listed["total"]) == ({theirs, own}, 2)
+        assert admin.get(f"/api/ingest/tasks/{theirs}").status_code == 200
+        assert admin.delete(f"/api/ingest/tasks/{theirs}").status_code == 200
+        assert manager.cancel_calls == [theirs]
+
     def test_malformed_task_id_path_returns_422(self, ingest_app_factory) -> None:
         app, _ = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.get("/api/ingest/tasks/not-a-task-id")
         assert response.status_code == 422
 
@@ -503,7 +520,7 @@ class TestAuditLogDiscipline:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         app, _ = ingest_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
             # Force log propagation so caplog sees the audit lines.
@@ -573,7 +590,7 @@ class TestIngestRateLimit:
     def test_per_ip_bucket_fires(self, ingest_app_factory) -> None:
         # Drop the per-IP cap to 1 so we can prove the bucket exists.
         app, _ = ingest_app_factory(env={"API_RATE_LIMIT_INGEST": "1"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         body = {"tickers": ["AAPL"], "form_types": ["10-K"]}
         first = client.post("/api/ingest/add", json=body)

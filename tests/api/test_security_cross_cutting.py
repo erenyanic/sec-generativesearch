@@ -72,6 +72,7 @@ from sec_generative_search.core.types import (
     GenerationResult,
     TokenUsage,
 )
+from sec_generative_search.core.user_auth import AccountRole
 from sec_generative_search.providers.registry import (
     ProviderEntry,
     ProviderRegistry,
@@ -79,7 +80,7 @@ from sec_generative_search.providers.registry import (
 )
 from sec_generative_search.rag.orchestrator import StreamEvent
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions, sign_in
+from tests.conftest import MemorySessions, sign_in, signed_in
 
 # ---------------------------------------------------------------------------
 # Test-only credential / identity payloads
@@ -229,6 +230,7 @@ class TestValidateRoutePerIpRateLimit:
             API_RATE_LIMIT_VALIDATE="3",
             API_RATE_LIMIT_VALIDATE_PER_SESSION="100",
         )
+        sign_in(client)
 
         statuses: list[int] = []
         for _ in range(8):
@@ -658,7 +660,7 @@ class TestResearchIdentifierLogRedaction:
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
 
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
 
         created = client.post(
             "/api/ingest/add",

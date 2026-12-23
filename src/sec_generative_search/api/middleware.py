@@ -60,7 +60,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sec_generative_search.api.errors import envelope
-from sec_generative_search.api.policies import RoutePolicy, resolve_policy
+from sec_generative_search.api.policies import RoutePolicy, RouteRole, resolve_policy
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.correlation import (
     new_correlation_id,
@@ -246,6 +246,10 @@ _FORCED_SECURITY_HEADER_NAMES: frozenset[bytes] = frozenset(name for name, _ in 
 class SecurityHeadersMiddleware:
     """Append a fixed set of security headers to every HTTP response.
 
+    A response of a route that needs an account also carries
+    ``Cache-Control: no-store``, refusals included, whatever the route set
+    itself (rule A, D28).
+
     Pure ASGI — intercepts the ``http.response.start`` message and
     extends the headers list directly.  Avoids Starlette's
     ``BaseHTTPMiddleware`` threadpool dispatch, which adds latency for
@@ -260,6 +264,8 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        no_store = _resolve_policy_cached(scope).role is not RouteRole.ANONYMOUS
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
@@ -268,6 +274,9 @@ class SecurityHeadersMiddleware:
                 # to override are silently corrected, not duplicated).
                 headers = [(n, v) for n, v in headers if n not in _FORCED_SECURITY_HEADER_NAMES]
                 headers.extend(_SECURITY_HEADERS)
+                if no_store:
+                    headers = [(n, v) for n, v in headers if n.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"no-store"))
                 message["headers"] = headers
             await send(message)
 

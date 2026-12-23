@@ -18,7 +18,7 @@ from sec_generative_search.api.middleware import CorrelationIdMiddleware
 from sec_generative_search.core.correlation import get_correlation_id
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.logging import get_logger
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # A shape-valid inbound X-Request-ID so the middleware adopts it verbatim
 # rather than minting a fresh one — that lets the tests assert against a
@@ -123,7 +123,7 @@ def test_converted_search_route_audit_carries_correlation_id(
     _capture_audit: _CorrelationCapture,
 ) -> None:
     """The converted ``/api/search`` audit line carries the bound ID."""
-    client = TestClient(_search_app, base_url="https://testserver")
+    client = signed_in(_search_app)
     resp = client.post(
         "/api/search",
         json={"query": "revenue growth"},

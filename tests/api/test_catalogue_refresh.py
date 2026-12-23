@@ -29,6 +29,8 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.core.exceptions import CatalogueRefreshError
 from sec_generative_search.core.types import CatalogueRefreshReport
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import sign_in
 
 _ROUTE = "/api/providers/catalogue/refresh"
 
@@ -68,13 +70,13 @@ pytestmark = pytest.mark.usefixtures("_reset_catalogue_after")
 
 class TestRefreshSuccess:
     def test_returns_content_free_report(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
         monkeypatch.setattr(route, "refresh_overlay", lambda **_: _report())
 
-        response = api_client.post(_ROUTE)
+        response = admin_client.post(_ROUTE)
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
         body = response.json()
@@ -86,7 +88,7 @@ class TestRefreshSuccess:
         }
 
     def test_forwards_configured_source_url_and_path(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
@@ -98,14 +100,14 @@ class TestRefreshSuccess:
 
         monkeypatch.setattr(route, "refresh_overlay", _spy)
 
-        api_client.post(_ROUTE)
+        admin_client.post(_ROUTE)
         # Defaults from ``ProviderSettings``.
         assert captured["source"] == "models_dev"
         assert captured["url"] is None
         assert captured["overlay_path"] == "./data/model_catalogue_overlay.json"
 
     def test_success_resets_active_catalogue(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
         from sec_generative_search.providers import catalogue as catmod
@@ -121,7 +123,7 @@ class TestRefreshSuccess:
 
         monkeypatch.setattr(route, "reset_catalogue", _spy_reset)
 
-        response = api_client.post(_ROUTE)
+        response = admin_client.post(_ROUTE)
         assert response.status_code == 200
         assert reset_calls["n"] == 1
 
@@ -133,7 +135,7 @@ class TestRefreshSuccess:
 
 class TestRefreshFailClosed:
     def test_catalogue_refresh_error_maps_to_502(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
@@ -142,12 +144,12 @@ class TestRefreshFailClosed:
 
         monkeypatch.setattr(route, "refresh_overlay", _boom)
 
-        response = api_client.post(_ROUTE)
+        response = admin_client.post(_ROUTE)
         assert response.status_code == 502
         assert response.json()["error"] == "catalogue_refresh_failed"
 
     def test_refresh_error_does_not_reset_catalogue(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
@@ -158,12 +160,12 @@ class TestRefreshFailClosed:
         monkeypatch.setattr(route, "refresh_overlay", _boom)
         monkeypatch.setattr(route, "reset_catalogue", lambda: reset_calls.__setitem__("n", 1))
 
-        api_client.post(_ROUTE)
+        admin_client.post(_ROUTE)
         # Fail-closed: a failed refresh never touches the live catalogue.
         assert reset_calls["n"] == 0
 
     def test_os_error_maps_to_500_without_path(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
@@ -172,7 +174,7 @@ class TestRefreshFailClosed:
 
         monkeypatch.setattr(route, "refresh_overlay", _disk)
 
-        response = api_client.post(_ROUTE)
+        response = admin_client.post(_ROUTE)
         assert response.status_code == 500
         assert response.json()["error"] == "catalogue_write_failed"
         assert _SECRET_PATH not in response.text
@@ -186,13 +188,13 @@ class TestRefreshFailClosed:
 @pytest.mark.security
 class TestRefreshPrivacy:
     def test_overlay_path_never_on_the_wire(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
         monkeypatch.setattr(route, "refresh_overlay", lambda **_: _report())
 
-        response = api_client.post(_ROUTE)
+        response = admin_client.post(_ROUTE)
         assert _SECRET_PATH not in response.text
         assert set(response.json().keys()) == {
             "source",
@@ -228,6 +230,7 @@ class TestRefreshAuthGate:
         assert response.json()["error"] == "unauthorised"
 
     def test_api_key_only_is_forbidden(self, client: TestClient) -> None:
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.post(_ROUTE, headers={"X-API-Key": self._API_KEY})
         assert response.status_code == 403
         assert response.json()["error"] == "admin_required"
@@ -238,6 +241,7 @@ class TestRefreshAuthGate:
         assert response.json()["error"] == "unauthorised"
 
     def test_both_keys_pass(self, client: TestClient) -> None:
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.post(
             _ROUTE,
             headers={"X-API-Key": self._API_KEY, "X-Admin-Key": self._ADMIN_KEY},
@@ -245,9 +249,15 @@ class TestRefreshAuthGate:
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
 
-    def test_open_when_no_keys_configured(self, api_client: TestClient, monkeypatch) -> None:
+    @pytest.mark.decision("D28")
+    def test_without_shared_keys_the_role_still_decides(
+        self, api_client: TestClient, user_client: TestClient, admin_client: TestClient, monkeypatch
+    ) -> None:
         import sec_generative_search.api.routes.catalogue as route
 
         monkeypatch.setattr(route, "refresh_overlay", lambda **_: _report())
-        response = api_client.post(_ROUTE)
-        assert response.status_code == 200
+        assert [c.post(_ROUTE).status_code for c in (api_client, user_client, admin_client)] == [
+            401,
+            403,
+            200,
+        ]

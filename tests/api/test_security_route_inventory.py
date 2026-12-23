@@ -1,34 +1,12 @@
-"""Auth-boundary and admin-operation route sweep.
+"""The route inventory: who may call each route (rule A; D28, D3).
 
-The per-surface auth tests already exercise the *helpers*:
+``_REVIEWED_ROLES`` repeats the route policy table by hand, one line per route, so
+opening a route takes two deliberate edits.  The sweeps then call every route the
+live app has, as nobody, as a user and as an admin, and judge by the HTTP answer,
+never by FastAPI's internals, which change between versions.
 
-    - :mod:`tests.api.test_auth_tiers` walks the ``API_KEY`` x
-      ``API_ADMIN_KEY`` matrix against ``admin_route_dependencies()`` on a
-      synthetic sentinel route.
-    - :mod:`tests.api.test_dependencies` walks the resolver chain.
-
-What no existing test does is assert the invariant **across the real,
-registered route surface of the live app**. This module closes that gap
-by catching a future route wired the wrong way:
-
-    1. A new business route accidentally shipped without
-       ``verify_api_key`` (silent unauthenticated surface).
-    2. A new destructive route wired with ``verify_admin_key`` *alone*
-       — the documented footgun.  Because ``verify_admin_key`` precedes
-       no API-key check, an ``X-Admin-Key``-only request would surface
-       ``403`` instead of ``401``, and (worse) an unauthenticated request
-       would pass the read tier it never had.
-    3. A known destructive route silently down-tiered out of the admin
-       gate.
-
-The sweep enumerates the live app's registered routes and classifies each
-one's auth tier by **observable HTTP behaviour**, not by introspecting
-FastAPI's internal dependency structures — the latter is not stable across
-FastAPI versions (where router-level ``dependencies=[...]`` surface moved
-between releases) and silently misclassified every route under CI's newer
-pin. Behaviour is the ground truth and what actually protects the route.
-A small probe (:class:`TestAdminKeyOnlyProbe`) cross-checks the same
-invariant on a curated set of routes.
+Until WI-2.9 the shared ``API_KEY`` and ``API_ADMIN_KEY`` are checked too; the probe at
+the end holds their order: API key, session, role, admin key.
 """
 
 from __future__ import annotations
@@ -36,257 +14,237 @@ from __future__ import annotations
 import re
 
 import pytest
-from starlette.routing import Route
+from fastapi.routing import iter_route_contexts
+from fastapi.testclient import TestClient
 
-# ---------------------------------------------------------------------------
-# Route-tier inventory
-# ---------------------------------------------------------------------------
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
+from sec_generative_search.api.policies import DEFAULT_POLICY, RouteRole, find_policy
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import sign_in, signed_in
 
-# The complete set of ``/api`` routes that are deliberately reachable
-# **without** an API key.  Each entry is justified — a new line here is a
-# security decision that must be made consciously, which is the whole
-# point of pinning the set exactly.
-#
-#   - /api/health                 liveness probe; tiny body; rate-exempt.
-#   - /api/session/edgar          needs a signed-in session, not the API key.
-#   - /api/auth/*                 user-tier auth. These carry their own
-#                                 ``auth_proof`` / enrolment-token /
-#                                 brute-force controls and are not part
-#                                 of the infrastructure ``API_KEY`` tier.
-_EXPECTED_OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("GET", "/api/health"),
-        ("POST", "/api/session/edgar"),
-        ("DELETE", "/api/session/edgar"),
-        ("POST", "/api/auth/login-params"),
-        ("POST", "/api/auth/login"),
-        ("POST", "/api/auth/enrol"),
-        ("POST", "/api/auth/password"),
-        ("DELETE", "/api/auth/session"),
-        ("DELETE", "/api/auth/sessions"),
-        ("POST", "/api/auth/vault"),
-    }
-)
+_ANYONE, _USER, _ADMIN = RouteRole.ANONYMOUS, RouteRole.USER, RouteRole.ADMIN
 
-# Destructive / privileged routes that must stay behind the admin tier.
-# A regression that down-tiers any of these is caught by the inventory.
-_EXPECTED_ADMIN_ROUTES: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("POST", "/api/admin/users"),
-        ("DELETE", "/api/admin/users/{user_id}"),
-        ("POST", "/api/admin/users/{user_id}/unlock"),
-        ("POST", "/api/admin/users/{user_id}/role"),
-        ("GET", "/api/providers/health"),
-        ("POST", "/api/providers/catalogue/refresh"),
-        ("DELETE", "/api/filings/{accession}"),
-        ("POST", "/api/filings/delete-by-ids"),
-        ("POST", "/api/filings/bulk-delete"),
-        ("DELETE", "/api/filings/"),
-        ("GET", "/api/metrics/"),
-    }
-)
+# A new line here, and above all an ``_ANYONE``, is a security decision.
+_REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
+    # The liveness probe.
+    ("GET", "/api/health"): _ANYONE,
+    # Signing in, and using a one-time link: each carries its own proof.
+    ("POST", "/api/auth/login-params"): _ANYONE,
+    ("POST", "/api/auth/login"): _ANYONE,
+    ("POST", "/api/auth/enrol"): _ANYONE,
+    # Signing out also clears the cookie of a session that has ended.
+    ("DELETE", "/api/auth/session"): _ANYONE,
+    # Its own token instead of an account, until WI-2.10 deletes it.
+    ("POST", "/api/admin/demo-reset"): _ANYONE,
+    # One's own account.
+    ("DELETE", "/api/auth/sessions"): _USER,
+    ("POST", "/api/auth/password"): _USER,
+    ("POST", "/api/auth/vault"): _USER,
+    ("POST", "/api/session/edgar"): _USER,
+    ("DELETE", "/api/session/edgar"): _USER,
+    # Search, ask, ingest, and following and cancelling one's own tasks.
+    ("GET", "/api/status/"): _USER,
+    ("GET", "/api/resources/gpu"): _USER,
+    ("GET", "/api/filings/"): _USER,
+    ("GET", "/api/filings/{accession}"): _USER,
+    ("POST", "/api/search"): _USER,
+    ("POST", "/api/rag/plan"): _USER,
+    ("POST", "/api/rag/query"): _USER,
+    ("POST", "/api/rag/stream"): _USER,
+    ("POST", "/api/ingest/add"): _USER,
+    ("POST", "/api/ingest/batch"): _USER,
+    ("GET", "/api/ingest/tasks"): _USER,
+    ("GET", "/api/ingest/tasks/{task_id}"): _USER,
+    ("DELETE", "/api/ingest/tasks/{task_id}"): _USER,
+    ("WEBSOCKET", "/ws/ingest/{task_id}"): _USER,
+    ("GET", "/api/providers/"): _USER,
+    ("GET", "/api/providers/{provider}/models"): _USER,
+    ("POST", "/api/providers/validate"): _USER,
+    # Installation-wide effect, or a view of the whole installation.
+    ("POST", "/api/admin/users"): _ADMIN,
+    ("DELETE", "/api/admin/users/{user_id}"): _ADMIN,
+    ("POST", "/api/admin/users/{user_id}/unlock"): _ADMIN,
+    ("POST", "/api/admin/users/{user_id}/role"): _ADMIN,
+    ("DELETE", "/api/filings/{accession}"): _ADMIN,
+    ("DELETE", "/api/filings/"): _ADMIN,
+    ("POST", "/api/filings/delete-by-ids"): _ADMIN,
+    ("POST", "/api/filings/bulk-delete"): _ADMIN,
+    ("GET", "/api/providers/health"): _ADMIN,
+    ("POST", "/api/providers/catalogue/refresh"): _ADMIN,
+    ("GET", "/api/metrics/"): _ADMIN,
+}
 
-# Routes gated by a dedicated shared-secret token instead of the API /
-# admin keys — a deliberate, reviewed exception to rule A. Adding one is a
-# security decision on the same footing as widening the open allow-list.
-#   - POST /api/admin/demo-reset: the scheduled demo reset (F27). Cloud
-#     Scheduler holds ``API_DEMO_RESET_TOKEN``, a secret that can do
-#     nothing else; the API / admin keys must NOT open it.
-_EXPECTED_TOKEN_ROUTES: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("POST", "/api/admin/demo-reset"),
-    }
-)
+# Routes that check a secret of their own instead of an account (WI-2.10 empties it).
+_TOKEN_ROUTES = (("POST", "/api/admin/demo-reset"),)
 
-
-# Generous per-category rate-limit ceilings so the multi-route sweep (≈2
-# requests per route) never trips a limiter and turns into a flaky 429.
+# So that sweeping every route never trips a limiter.
 _RELAXED_RATE_LIMITS = {
-    "API_RATE_LIMIT_SEARCH": "100000",
-    "API_RATE_LIMIT_INGEST": "100000",
-    "API_RATE_LIMIT_DELETE": "100000",
-    "API_RATE_LIMIT_GENERAL": "100000",
-    "API_RATE_LIMIT_RAG": "100000",
-    "API_RATE_LIMIT_VALIDATE": "100000",
-    "API_RATE_LIMIT_VALIDATE_PER_SESSION": "100000",
-    "API_RATE_LIMIT_SESSION": "100000",
-    "API_RATE_LIMIT_LOGIN": "100000",
-    "API_RATE_LIMIT_LOGIN_PER_USERNAME": "100000",
+    f"API_RATE_LIMIT_{bucket}": "0"
+    for bucket in (
+        "SEARCH",
+        "INGEST",
+        "DELETE",
+        "GENERAL",
+        "RAG",
+        "VALIDATE",
+        "VALIDATE_PER_SESSION",
+        "SESSION",
+        "LOGIN",
+        "LOGIN_PER_USERNAME",
+    )
 }
 
 _SWEEP_API_KEY = "sweep-shared-api-key"  # pragma: allowlist secret
 _SWEEP_ADMIN_KEY = "sweep-shared-admin-key"  # pragma: allowlist secret
 
 
-def _api_routes(app) -> list[Route]:
-    return [
-        r for r in app.routes if isinstance(r, Route) and r.path.startswith("/api") and r.methods
-    ]
-
-
 def _concrete_path(path: str) -> str:
-    """Fill path params with a benign placeholder.
-
-    The auth gate is a dependency that runs *before* path-parameter
-    validation, so the placeholder value is irrelevant to classification —
-    a gated route rejects with 401/403 long before the segment is parsed.
-    """
+    """The gate runs before path parameters are validated, so any value does."""
     return re.sub(r"\{[^}]+\}", "x", path)
 
 
+def _live_routes(app) -> set[tuple[str, str]]:
+    """Every route the app serves except FastAPI's own documentation pages.
+
+    ``iter_route_contexts`` and not ``app.routes``: FastAPI keeps an included router as
+    one entry there, so a sweep over it saw no route at all and passed (SV-F18).
+    """
+    found: set[tuple[str, str]] = set()
+    for route in iter_route_contexts(app.routes):
+        if route.path not in {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}:
+            found |= {(method, route.path) for method in route.methods or {"WEBSOCKET"}}
+    return found
+
+
+def _http_routes(*roles: RouteRole) -> list[tuple[str, str]]:
+    return [
+        route
+        for route, role in _REVIEWED_ROLES.items()
+        if role in roles and route[0] != "WEBSOCKET"
+    ]
+
+
 # ---------------------------------------------------------------------------
-# 1. Auth-tier inventory — behavioural
+# 1. Every route and its role
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.security
+@pytest.mark.decision("D28", "D3")
 class TestRouteAuthTierInventory:
-    """Every ``/api`` route sits in its intended auth tier.
-
-    Classification is by HTTP behaviour against the live app with both
-    ``API_KEY`` and ``API_ADMIN_KEY`` configured, so the sweep tracks the
-    app as it grows and is immune to FastAPI-internal restructuring.
-
-    Every assertion relies ONLY on the gate-level signals that fire inside
-    the auth dependencies *before* any route handler runs — a no-header
-    request to a gated route returns ``401`` and an api-key-only request to
-    an admin route returns ``403``, neither of which touches handler code
-    or ``app.state``. That keeps the sweep robust (no 500s from the test's
-    minimal app stubs) and lets it use the standard test client directly.
-
-    Route ENUMERATION reads the raw ``api_app`` FastAPI instance, never
-    ``TestClient.app`` — the latter does not reliably surface every router
-    under CI's newer Starlette/httpx, dropping the open routers from its
-    ``.routes`` view. HTTP REQUESTS go through ``sweep_client`` (both keys
-    configured). The two fixtures build the same route table, so mixing
-    them is sound.
-    """
-
     @pytest.fixture
-    def sweep_client(self, api_client_factory):
-        return api_client_factory(
-            API_KEY=_SWEEP_API_KEY,
-            API_ADMIN_KEY=_SWEEP_ADMIN_KEY,
-            **_RELAXED_RATE_LIMITS,
+    def sweep_app(self, api_client_factory, monkeypatch: pytest.MonkeyPatch):
+        import sec_generative_search.api.routes.catalogue as catalogue
+
+        def no_network(**_: object) -> None:
+            raise AssertionError("a sweep must not reach the network")
+
+        monkeypatch.setattr(catalogue, "refresh_overlay", no_network)
+        return api_client_factory(**_RELAXED_RATE_LIMITS).app
+
+    @staticmethod
+    def _client(app) -> TestClient:
+        # Past the gate a handler meets an app without its stores: any status but
+        # 401 and 403 means it was reached.
+        return TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+
+    def test_every_route_has_its_reviewed_role(self, api_app) -> None:
+        in_table = {}
+        for method, path in _live_routes(api_app):
+            policy = find_policy(_concrete_path(path), "" if method == "WEBSOCKET" else method)
+            in_table[method, path] = None if policy is None else policy.role
+        assert in_table == _REVIEWED_ROLES
+
+    def test_no_unlisted_route_is_unauthenticated(self, sweep_app) -> None:
+        """Nobody, or somebody with a made-up cookie, gets nothing but a refusal."""
+        for cookie in (None, "made-up"):
+            client = self._client(sweep_app)
+            if cookie:
+                client.cookies.set(SESSION_COOKIE_NAME, cookie)
+            for method, path in _http_routes(_USER, _ADMIN):
+                r = client.request(method, _concrete_path(path))
+                assert (r.status_code, r.json()["error"]) == (401, "session_required"), path
+                assert r.headers["cache-control"] == "no-store", path
+
+    def test_an_admin_route_refuses_a_user(self, sweep_app) -> None:
+        client = self._client(sweep_app)
+        sign_in(client)
+        for method, path in _http_routes(_ADMIN):
+            r = client.request(method, _concrete_path(path))
+            assert (r.status_code, r.json()["error"]) == (403, "admin_required"), path
+            assert r.headers["cache-control"] == "no-store", path
+
+    @pytest.mark.parametrize("role", list(AccountRole))
+    def test_an_account_reaches_the_routes_of_its_role(self, sweep_app, role) -> None:
+        """The other half: the gate is not simply closed.  Every answer is no-store."""
+        roles = (_USER, _ADMIN) if role is AccountRole.ADMIN else (_USER,)
+        for method, path in _http_routes(*roles):
+            client = self._client(sweep_app)
+            sign_in(client, role=role)
+            r = client.request(method, _concrete_path(path))
+            assert r.status_code not in {401, 403}, (method, path, r.text)
+            if r.status_code != 500:  # Starlette's outermost layer answers a crash
+                assert r.headers["cache-control"] == "no-store", path
+
+    def test_an_anonymous_route_asks_for_no_session(self, sweep_app) -> None:
+        for method, path in _http_routes(_ANYONE):
+            r = self._client(sweep_app).request(method, _concrete_path(path))
+            assert r.status_code not in {403, 404, 405}, path
+            assert "session_required" not in r.text, path
+
+    def test_a_route_missing_from_the_table_needs_an_admin(self, api_app) -> None:
+        @api_app.get("/api/forgotten")
+        def forgotten() -> dict[str, bool]:
+            return {"reached": True}
+
+        assert DEFAULT_POLICY.role is _ADMIN
+        clients = (
+            self._client(api_app),
+            signed_in(api_app),
+            signed_in(api_app, AccountRole.ADMIN),
         )
+        assert [c.get("/api/forgotten").status_code for c in clients] == [401, 403, 200]
 
-    def _route_keys(self, app) -> set[tuple[str, str]]:
-        keys: set[tuple[str, str]] = set()
-        for r in _api_routes(app):
-            for method in r.methods or set():
-                if method not in {"HEAD", "OPTIONS"}:
-                    keys.add((method, r.path))
-        return keys
+    def test_the_liveness_probe_never_asks_the_database(self, api_app) -> None:
+        class Unreachable:
+            def resolve(self, _raw: str) -> None:
+                raise AssertionError("the probe read a session")
 
-    def test_no_unlisted_route_is_unauthenticated(self, api_app, sweep_client) -> None:
-        """No ``/api`` route outside the reviewed open allow-list is anonymous.
+        api_app.state.session_store = Unreachable()
+        client = TestClient(api_app, base_url="https://testserver")
+        client.cookies.set(SESSION_COOKIE_NAME, "anything")
+        assert client.get("/api/health").status_code == 200
 
-        For every route NOT on the allow-list, a no-header request MUST be
-        rejected by the API-key gate (``401``). A new business route that
-        forgot ``verify_api_key`` would instead admit the anonymous request
-        (any non-401 status) and is surfaced here. This is the load-bearing
-        direction: a route silently becoming *open* is the regression we
-        must catch. (Auth gates reject before the handler, so no request in
-        this loop reaches route logic.)
-        """
-        offenders: dict[tuple[str, str], int] = {}
-        for method, path in self._route_keys(api_app):
-            if (method, path) in _EXPECTED_OPEN_ROUTES:
-                continue
-            status = sweep_client.request(method, _concrete_path(path)).status_code
-            # A gated route ALWAYS returns 401 to a no-header request (the
-            # gate runs before the handler). 404/405 mean the concretised
-            # path did not resolve to this route on this client/Starlette
-            # version — a routing artifact, not an unauthenticated surface —
-            # so they are ignored. Anything else (200/422/…) means the route
-            # admitted the anonymous caller: a real missing gate.
-            if status not in {401, 404, 405}:
-                offenders[(method, path)] = status
-        assert not offenders, (
-            "/api routes outside the reviewed unauthenticated allow-list that "
-            f"do not require an API key (no-header status not in 401/404/405): {offenders}"
+    def test_one_request_reads_the_session_once(self, api_app, monkeypatch) -> None:
+        client = signed_in(api_app)
+        store, asked = api_app.state.session_store, []
+        resolve = store.resolve
+        monkeypatch.setattr(store, "resolve", lambda raw: asked.append(1) or resolve(raw))
+        for expected in (1, 2):  # and the next request asks again
+            assert client.delete("/api/session/edgar").status_code == 200
+            assert len(asked) == expected
+
+    def test_token_routes_refuse_the_api_and_admin_keys(self, api_client_factory) -> None:
+        """A token-gated route is 401 with no header, with both keys and for an admin."""
+        client = api_client_factory(
+            API_KEY=_SWEEP_API_KEY, API_ADMIN_KEY=_SWEEP_ADMIN_KEY, **_RELAXED_RATE_LIMITS
         )
+        keys = {"X-API-Key": _SWEEP_API_KEY, "X-Admin-Key": _SWEEP_ADMIN_KEY}
+        for method, path in _TOKEN_ROUTES:
+            assert client.request(method, path).status_code == 401
+            assert client.request(method, path, headers=keys).status_code == 401
+            sign_in(client, role=AccountRole.ADMIN)
+            assert client.request(method, path, headers=keys).status_code == 401
 
-    def test_open_allowlist_routes_are_registered(self, sweep_client) -> None:
-        """Each open allow-list entry maps to a live route (no typos / removals).
-
-        Checked over HTTP rather than by enumerating ``.routes`` — a missing
-        or mistyped entry resolves to ``404`` (unknown path) or ``405``
-        (wrong method); a real route returns anything else (200/201/401/422
-        …). This keeps the hygiene check independent of route-enumeration
-        quirks across client/Starlette versions.
-        """
-        missing: dict[tuple[str, str], int] = {}
-        for method, path in _EXPECTED_OPEN_ROUTES:
-            status = sweep_client.request(method, _concrete_path(path)).status_code
-            if status in {404, 405}:
-                missing[(method, path)] = status
-        assert not missing, (
-            f"open allow-list entries that resolve to no live route (404/405): {missing}"
+    def test_every_admin_route_runs_api_key_before_admin_key(self, api_client_factory) -> None:
+        """Whoever lacks the API key learns nothing else: not that a session or the
+        admin role is missing."""
+        client = api_client_factory(
+            API_KEY=_SWEEP_API_KEY, API_ADMIN_KEY=_SWEEP_ADMIN_KEY, **_RELAXED_RATE_LIMITS
         )
-
-    def test_known_destructive_routes_are_admin_tier(self, sweep_client) -> None:
-        """Each reviewed destructive route sits behind the admin gate.
-
-        Gate-level signature: no-header → ``401`` (API tier first) AND
-        api-key-only → ``403`` (admin gate fires once the read tier clears).
-        Both fire inside the auth dependencies, before the handler.
-        """
-        misgated: dict[tuple[str, str], tuple[int, int]] = {}
-        for method, path in _EXPECTED_ADMIN_ROUTES:
-            cp = _concrete_path(path)
-            no_header = sweep_client.request(method, cp).status_code
-            api_only = sweep_client.request(
-                method, cp, headers={"X-API-Key": _SWEEP_API_KEY}
-            ).status_code
-            if not (no_header == 401 and api_only == 403):
-                misgated[(method, path)] = (no_header, api_only)
-        assert not misgated, (
-            "destructive routes not behind the admin gate "
-            f"(want no-header=401, api-key-only=403): {misgated}"
-        )
-
-    def test_token_routes_refuse_the_api_and_admin_keys(self, sweep_client) -> None:
-        """A token-gated route is 401 with no header AND with both keys — the
-        admin credentials are not a way in (least privilege both ways)."""
-        for method, path in _EXPECTED_TOKEN_ROUTES:
-            cp = _concrete_path(path)
-            no_header = sweep_client.request(method, cp).status_code
-            both_keys = sweep_client.request(
-                method,
-                cp,
-                headers={"X-API-Key": _SWEEP_API_KEY, "X-Admin-Key": _SWEEP_ADMIN_KEY},
-            ).status_code
-            assert (no_header, both_keys) == (401, 401), (
-                f"{method} {path}: token-gated route must refuse both no-header and "
-                f"admin-key requests with 401, got {(no_header, both_keys)}"
-            )
-
-    def test_every_admin_path_is_classified(self, api_app) -> None:
-        """Every ``/api/admin/*`` route is reviewed as admin-tier or token-gated."""
-        unclassified = {
-            (method, path)
-            for method, path in self._route_keys(api_app)
-            if path.startswith("/api/admin/")
-            and (method, path) not in _EXPECTED_ADMIN_ROUTES | _EXPECTED_TOKEN_ROUTES
-        }
-        assert not unclassified, f"unreviewed /api/admin routes: {sorted(unclassified)}"
-
-    def test_every_admin_route_runs_api_key_before_admin_key(self, sweep_client) -> None:
-        """The footgun guard, behaviourally.
-
-        For an admin route, a no-header request must surface ``401`` (the
-        API tier runs first), never ``403``. The status flips to ``403``
-        iff the admin gate is wired ahead of — or instead of — the
-        API-key gate, which is exactly the "never wire ``verify_admin_key``
-        alone" footgun.
-        """
-        for method, path in _EXPECTED_ADMIN_ROUTES:
-            status = sweep_client.request(method, _concrete_path(path)).status_code
-            assert status == 401, (
-                f"{method} {path}: no-header request must surface 401 (API tier "
-                f"first), got {status} — admin gate wired ahead of the API gate?"
-            )
+        for method, path in _http_routes(_USER, _ADMIN):
+            r = client.request(method, _concrete_path(path))
+            assert (r.status_code, r.json()["error"]) == (401, "unauthorised"), path
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +305,8 @@ class TestAdminKeyOnlyProbe:
 
     @pytest.mark.parametrize(("method", "path"), _PROBE_ROUTES)
     def test_api_key_only_returns_403_admin_required(self, client, method: str, path: str) -> None:
-        # X-API-Key supplied, X-Admin-Key omitted.
+        # X-API-Key supplied, X-Admin-Key omitted, by an admin account.
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.request(method, path, headers={"X-API-Key": self._API_KEY})
         assert response.status_code == 403, (
             f"{method} {path}: api-key-only must surface 403 admin_required, "
@@ -392,6 +351,7 @@ class TestConfiguredSecretNeverInResponseBody:
         bodies.append(client.get("/api/status/").text)
         # 401: wrong key on a read-tier route.
         bodies.append(client.get("/api/status/", headers={"X-API-Key": self._WRONG_KEY}).text)
+        sign_in(client, role=AccountRole.ADMIN)
         # 403: api-key valid, admin key missing on a destructive route.
         bodies.append(
             client.delete(

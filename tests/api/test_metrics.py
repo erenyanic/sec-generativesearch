@@ -23,6 +23,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sec_generative_search.core.metrics import get_metrics, reset_metrics
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import sign_in
 
 pytestmark = pytest.mark.usefixtures("_reset_metrics_singleton")
 
@@ -40,12 +42,12 @@ def _reset_metrics_singleton() -> Iterator[None]:
 
 
 class TestExposition:
-    def test_returns_openmetrics_body(self, api_client: TestClient) -> None:
+    def test_returns_openmetrics_body(self, admin_client: TestClient) -> None:
         pytest.importorskip("prometheus_client")
         # Record a sample so the body is non-trivial.
         get_metrics().observe_ingestion(2.5)
 
-        response = api_client.get("/api/metrics")
+        response = admin_client.get("/api/metrics")
         assert response.status_code == 200
         assert "text/plain" in response.headers["content-type"]
         # Operator-only snapshot — never cached by a shared proxy.
@@ -53,7 +55,7 @@ class TestExposition:
         assert "sec_ingestion_duration_seconds" in response.text
 
     def test_503_when_extra_absent(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # Simulate a deployment without ``prometheus-client``: the facade
         # renders ``None`` and the route MUST 503 with an install hint
@@ -67,7 +69,7 @@ class TestExposition:
             lambda: _InertMetrics(),
         )
 
-        response = api_client.get("/api/metrics")
+        response = admin_client.get("/api/metrics")
         assert response.status_code == 503
         body = response.json()
         assert body["error"] == "metrics_unavailable"
@@ -97,6 +99,7 @@ class TestMetricsAuthGate:
             API_KEY="shared-team-key",  # pragma: allowlist secret
             API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
         )
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.get(
             "/api/metrics",
             headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
@@ -125,6 +128,7 @@ class TestMetricsAuthGate:
             API_KEY="shared-team-key",  # pragma: allowlist secret
             API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
         )
+        sign_in(client, role=AccountRole.ADMIN)
         response = client.get(
             "/api/metrics",
             headers={
@@ -135,11 +139,18 @@ class TestMetricsAuthGate:
         assert response.status_code == 200
         assert "text/plain" in response.headers["content-type"]
 
-    def test_open_when_no_keys_configured(self, api_client: TestClient) -> None:
-        # Scenario A — no keys set: the endpoint is reachable (local dev).
+    @pytest.mark.decision("D28")
+    def test_without_shared_keys_the_role_still_decides(
+        self, api_client: TestClient, user_client: TestClient, admin_client: TestClient
+    ) -> None:
         pytest.importorskip("prometheus_client")
-        response = api_client.get("/api/metrics")
-        assert response.status_code == 200
+        assert [
+            c.get("/api/metrics").status_code for c in (api_client, user_client, admin_client)
+        ] == [
+            401,
+            403,
+            200,
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -149,12 +160,12 @@ class TestMetricsAuthGate:
 
 @pytest.mark.security
 class TestMetricsPrivacy:
-    def test_body_carries_no_request_input(self, api_client: TestClient) -> None:
+    def test_body_carries_no_request_input(self, admin_client: TestClient) -> None:
         pytest.importorskip("prometheus_client")
         # The route takes no input; a query string MUST NOT appear in the
         # exposition body (the endpoint never reflects request data).
         get_metrics().observe_retrieval(0.1)
-        response = api_client.get("/api/metrics?ticker=AAPL&q=secret-query")
+        response = admin_client.get("/api/metrics?ticker=AAPL&q=secret-query")
         assert response.status_code == 200
         assert "AAPL" not in response.text
         assert "secret-query" not in response.text

@@ -395,10 +395,14 @@ decisions = ["D001", "D002", "D028"]
 reason = "Cross-cutting auth properties of shared keys and in-memory sessions; rebuilt around accounts at step 2."
 
 [files."tests/api/test_security_route_inventory.py"]
-class = "rewrite"
-step = "2"
-decisions = ["D001", "D003", "D028"]
-reason = "Today's rule A locks; every one rewritten around roles at WI-2.3 (D28)."
+class = "keep"
+decisions = ["D003", "D028"]
+reason = "The route policy table's roles, checked route by route (WI-2.3); the shared-key probe goes at WI-2.9."
+
+[files."tests/api/test_account_isolation.py"]
+class = "keep"
+decisions = ["D003", "D028"]
+reason = "Rule ID: one account cannot reach another's rows (WI-2.3)."
 
 [files."tests/api/test_task_manager.py"]
 class = "retire"

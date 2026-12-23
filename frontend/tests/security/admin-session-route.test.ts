@@ -58,6 +58,31 @@ describe("POST /api/admin/session", () => {
     expect(res.headers.get("set-cookie")).toBeNull();
   });
 
+  it("[D28] takes session_required as a good key: nobody has signed in yet", async () => {
+    globalThis.fetch = vi.fn(
+      async () => new Response(JSON.stringify({ error: "session_required" }), { status: 401 }),
+    ) as unknown as typeof fetch;
+    const res = await sessionRoute.POST(
+      jsonRequest({ api_key: "good-api", admin_key: "good-admin" }), // pragma: allowlist secret
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.getSetCookie()).toHaveLength(1);
+  });
+
+  it.each(["unauthorised", 7, null])(
+    "[D28] takes no other 401 as a good key (%s)",
+    async (error) => {
+      globalThis.fetch = vi.fn(
+        async () => new Response(JSON.stringify({ error }), { status: 401 }),
+      ) as unknown as typeof fetch;
+      const res = await sessionRoute.POST(
+        jsonRequest({ api_key: "wrong", admin_key: "any" }), // pragma: allowlist secret
+      );
+      expect(res.status).toBe(401);
+      expect(res.headers.get("set-cookie")).toBeNull();
+    },
+  );
+
   it("mints a session cookie with full security attributes on success", async () => {
     globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
     const res = await sessionRoute.POST(

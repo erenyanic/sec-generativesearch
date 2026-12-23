@@ -21,6 +21,11 @@ const config: NextConfig = {
           ]
         : [],
     ),
+  // The proxy under `/api/admin/` keeps a trailing slash (LR361). Next would
+  // redirect it away first, and the backend then sent the browser to its own
+  // internal address: the dashboard, filings and providers pages stayed empty.
+  // Goes with the proxy at WI-2.9.
+  skipTrailingSlashRedirect: true,
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,

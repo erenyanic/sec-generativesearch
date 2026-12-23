@@ -14,14 +14,20 @@ from fastapi import FastAPI, Request
 
 from sec_generative_search.api.dependencies import (
     ADMIN_USER_ID,
+    SESSION_COOKIE_NAME,
     is_admin_request,
     parse_provider_key_headers,
     request_scoped_resolver,
 )
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import MemorySessions
 
 
-def _request(*, headers: dict[str, str] | None = None, cookies: dict[str, str] | None = None):
-    """Build a minimal FastAPI Request with the given headers + cookies."""
+def _request(*, headers: dict[str, str] | None = None, role: AccountRole | None = None):
+    """Build a minimal FastAPI Request, signed in to an account if *role* is given."""
+    app = FastAPI()
+    app.state.session_store = MemorySessions()
+    cookies = role and {SESSION_COOKIE_NAME: app.state.session_store.create(1, role=role)}
     raw_headers: list[tuple[bytes, bytes]] = []
     for name, value in (headers or {}).items():
         raw_headers.append((name.lower().encode(), value.encode()))
@@ -35,19 +41,22 @@ def _request(*, headers: dict[str, str] | None = None, cookies: dict[str, str] |
         "raw_path": b"/",
         "query_string": b"",
         "headers": raw_headers,
+        "app": app,
     }
     return Request(scope)
 
 
 @pytest.mark.security
 class TestIsAdminRequest:
-    def test_no_admin_key_configured_returns_true(self, monkeypatch) -> None:
+    @pytest.mark.decision("D28")
+    def test_without_an_admin_key_the_accounts_role_decides(self, monkeypatch) -> None:
         monkeypatch.delenv("API_ADMIN_KEY", raising=False)
         from sec_generative_search.config.settings import reload_settings
 
         reload_settings()
-        request = _request()
-        assert is_admin_request(request) is True
+        assert is_admin_request(_request()) is False
+        assert is_admin_request(_request(role=AccountRole.USER)) is False
+        assert is_admin_request(_request(role=AccountRole.ADMIN)) is True
 
     def test_admin_key_required_and_provided(self, monkeypatch) -> None:
         admin_secret = "super-admin-key-1234"  # pragma: allowlist secret
@@ -55,15 +64,18 @@ class TestIsAdminRequest:
         from sec_generative_search.config.settings import reload_settings
 
         reload_settings()
-        request = _request(headers={"X-Admin-Key": admin_secret})
-        assert is_admin_request(request) is True
+        key = {"X-Admin-Key": admin_secret}
+        assert is_admin_request(_request(headers=key, role=AccountRole.ADMIN)) is True
+        # The shared key is not a role.
+        assert is_admin_request(_request(headers=key, role=AccountRole.USER)) is False
+        assert is_admin_request(_request(headers=key)) is False
 
     def test_admin_key_required_and_wrong(self, monkeypatch) -> None:
         monkeypatch.setenv("API_ADMIN_KEY", "real-admin-key")  # pragma: allowlist secret
         from sec_generative_search.config.settings import reload_settings
 
         reload_settings()
-        request = _request(headers={"X-Admin-Key": "wrong"})
+        request = _request(headers={"X-Admin-Key": "wrong"}, role=AccountRole.ADMIN)
         assert is_admin_request(request) is False
 
     def test_admin_key_required_and_missing(self, monkeypatch) -> None:
@@ -71,8 +83,7 @@ class TestIsAdminRequest:
         from sec_generative_search.config.settings import reload_settings
 
         reload_settings()
-        request = _request()
-        assert is_admin_request(request) is False
+        assert is_admin_request(_request(role=AccountRole.ADMIN)) is False
 
 
 @pytest.mark.security
@@ -117,11 +128,7 @@ class TestRequestScopedResolverChain:
         admin_key: str | None = None,
     ) -> None:
         """Wire a tiny stand-in app onto the request for the resolver."""
-        app = FastAPI()
-        app.state.encrypted_credential_store = encrypted_store
-        # The resolver reads ``request.app.state``; Starlette's Request
-        # discovers ``app`` via ``scope['app']``.
-        request.scope["app"] = app
+        request.app.state.encrypted_credential_store = encrypted_store
         if admin_key is not None:
             import os
 
@@ -179,7 +186,7 @@ class TestRequestScopedResolverChain:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
         # Non-admin request — encrypted tier MUST be skipped.
-        non_admin = _request()
+        non_admin = _request(headers={"X-Admin-Key": admin_secret}, role=AccountRole.USER)
         self._attach_state(
             non_admin,
             encrypted_store=StubEncrypted(),
@@ -189,7 +196,7 @@ class TestRequestScopedResolverChain:
         assert resolver("openai") is None  # encrypted tier was skipped
 
         # Admin request — encrypted tier MUST be consulted.
-        admin = _request(headers={"X-Admin-Key": admin_secret})
+        admin = _request(headers={"X-Admin-Key": admin_secret}, role=AccountRole.ADMIN)
         self._attach_state(
             admin,
             encrypted_store=StubEncrypted(),

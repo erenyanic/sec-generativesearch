@@ -348,6 +348,7 @@ class TestEnrolmentRoute:
         }
         response = auth_client.post("/api/auth/enrol", json=body)
         assert response.status_code == 201
+        assert response.headers["Cache-Control"] == "no-store"
         assert response.json()["enrolled"] is True
 
     def test_tampered_token_rejected(self, auth_client: TestClient) -> None:

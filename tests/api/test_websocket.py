@@ -55,7 +55,8 @@ from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import LOGGER_NAME
-from tests.conftest import MemorySessions, sign_in
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Stub TaskManager (route-surface only)
@@ -89,7 +90,7 @@ _ALLOWED_ORIGIN = "https://example.test"
 def _build_task(
     *,
     task_id: str = "a" * 32,
-    owner_id: int | None = None,
+    owner_id: int | None = 1,
     state: TaskState = TaskState.RUNNING,
     queue: asyncio.Queue | None = None,
 ) -> TaskInfo:
@@ -179,7 +180,7 @@ def _connect(client: TestClient, task_id: str, *, origin: str = _ALLOWED_ORIGIN,
 class TestPreAcceptRejection:
     def test_invalid_task_id_shape_closes_4400(self, ws_app_factory) -> None:
         app, _ = ws_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with (
             pytest.raises(WebSocketDisconnect) as exc,
             client.websocket_connect(
@@ -193,7 +194,7 @@ class TestPreAcceptRejection:
     def test_missing_origin_closes_4003(self, ws_app_factory) -> None:
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         # ``TestClient`` does not auto-populate an ``Origin`` header for
         # ``websocket_connect`` — pass an empty value explicitly to
         # exercise the "no origin" branch.
@@ -210,7 +211,7 @@ class TestPreAcceptRejection:
     def test_unknown_origin_closes_4003(self, ws_app_factory) -> None:
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with (
             pytest.raises(WebSocketDisconnect) as exc,
             _connect(client, "a" * 32, origin="https://attacker.example"),
@@ -229,7 +230,7 @@ class TestApiKeyHandshake:
     def test_no_api_key_configured_passes_through(self, ws_app_factory) -> None:
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             snapshot = ws.receive_json()
             assert snapshot["type"] == "snapshot"
@@ -239,7 +240,7 @@ class TestApiKeyHandshake:
     def test_header_key_accepted(self, ws_app_factory) -> None:
         app, manager = ws_app_factory(env={"API_KEY": "secret"})
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(
             client,
             "a" * 32,
@@ -250,7 +251,7 @@ class TestApiKeyHandshake:
 
     def test_wrong_header_falls_through_to_message_then_closes(self, ws_app_factory) -> None:
         app, _ = ws_app_factory(env={"API_KEY": "secret"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with (
             pytest.raises(WebSocketDisconnect) as exc,
             _connect(
@@ -269,7 +270,7 @@ class TestApiKeyHandshake:
         key — a bare ``compare_digest`` on ``str`` raised ``TypeError`` here."""
         app, manager = ws_app_factory(env={"API_KEY": "secret"})
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32, headers={"X-API-Key": b"\xe9" * 24}) as ws:
             ws.send_json({"type": "auth", "api_key": "secret"})  # pragma:allowlist secret
             assert ws.receive_json()["type"] == "snapshot"
@@ -278,7 +279,7 @@ class TestApiKeyHandshake:
         """A JSON ``auth`` frame carries any Unicode trivially; it must close
         with the auth code, not crash the handler."""
         app, _ = ws_app_factory(env={"API_KEY": "secret"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
             ws.send_json({"type": "auth", "api_key": "éécrêt\U0001f511"})  # pragma:allowlist secret
             ws.receive_json()
@@ -300,7 +301,7 @@ class TestApiKeyHandshake:
         monkeypatch.setattr(ws_module, "secure_compare", _spy)
         app, manager = ws_app_factory(env={"API_KEY": "secret"})
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32, headers={"X-API-Key": "header-guess"}) as ws:
             ws.send_json({"type": "auth", "api_key": "secret"})  # pragma:allowlist secret
             assert ws.receive_json()["type"] == "snapshot"
@@ -309,7 +310,7 @@ class TestApiKeyHandshake:
     def test_first_message_auth_accepted(self, ws_app_factory) -> None:
         app, manager = ws_app_factory(env={"API_KEY": "secret"})
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             ws.send_json({"type": "auth", "api_key": "secret"})  # pragma:allowlist secret
             snapshot = ws.receive_json()
@@ -317,7 +318,7 @@ class TestApiKeyHandshake:
 
     def test_malformed_first_message_closes_4001(self, ws_app_factory) -> None:
         app, _ = ws_app_factory(env={"API_KEY": "secret"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
             ws.send_json({"hello": "world"})
             ws.receive_json()
@@ -329,7 +330,7 @@ class TestApiKeyHandshake:
         """A correctly-presented key must not appear in any SECURITY_AUDIT line."""
         app, manager = ws_app_factory(env={"API_KEY": "topsecret123"})
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
             logger = logging.getLogger(LOGGER_NAME)
@@ -361,9 +362,7 @@ class TestApiKeyHandshake:
 class TestSessionOwnership:
     def test_missing_task_surfaces_4404(self, ws_app_factory) -> None:
         app, _ = ws_app_factory()
-        client = TestClient(app, base_url="https://testserver")
-        # Pre-populate a session cookie so the cookie check is exercised.
-        sign_in(client)
+        client = signed_in(app)
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "b" * 32) as ws:
             frame = ws.receive_json()
             assert frame["type"] == "error"
@@ -381,7 +380,7 @@ class TestSessionOwnership:
             raise DatabaseUnavailableError("Failed to retrieve task history", "SQLSTATE none")
 
         monkeypatch.setattr(manager, "get_task", unreachable)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "b" * 32) as ws:
             frame = ws.receive_json()
             assert (frame["type"], frame["error"]) == ("error", "database_unavailable")
@@ -397,8 +396,7 @@ class TestSessionOwnership:
             task_id="a" * 32,
             owner_id=99,
         )
-        client = TestClient(app, base_url="https://testserver")
-        sign_in(client)  # caller has their own session cookie
+        client = signed_in(app)  # caller has their own session cookie
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
             frame = ws.receive_json()
             assert frame["error"] == "not_found"
@@ -406,7 +404,7 @@ class TestSessionOwnership:
         assert exc.value.code == 4404
 
     def test_no_cookie_caller_cannot_reach_owned_task(self, ws_app_factory) -> None:
-        """A task with a real owner is invisible to a cookieless caller."""
+        """Without a session the socket closes before any task is looked up."""
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task(
             task_id="a" * 32,
@@ -416,9 +414,9 @@ class TestSessionOwnership:
         # No session mint.
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
             frame = ws.receive_json()
-            assert frame["error"] == "not_found"
+            assert frame["error"] == "session_required"
             ws.receive_json()
-        assert exc.value.code == 4404
+        assert exc.value.code == 4001
 
     def test_forged_cookie_shape_rejected(self, ws_app_factory) -> None:
         """A browser-supplied bogus cookie must not authenticate."""
@@ -436,9 +434,16 @@ class TestSessionOwnership:
         )
         with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
             frame = ws.receive_json()
-            assert frame["error"] == "not_found"
+            assert frame["error"] == "session_required"
             ws.receive_json()
-        assert exc.value.code == 4404
+        assert exc.value.code == 4001
+
+    @pytest.mark.decision("D3")
+    def test_an_admin_follows_anyones_task(self, ws_app_factory) -> None:
+        app, manager = ws_app_factory()
+        manager.tasks["a" * 32] = _build_task(owner_id=99, state=TaskState.COMPLETED)
+        with _connect(signed_in(app, AccountRole.ADMIN), "a" * 32) as ws:
+            assert ws.receive_json()["type"] == "snapshot"
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +462,7 @@ class TestSnapshotAndTerminal:
         queue.put_nowait({"type": "completed", "results": [], "summary": {}})
         manager.tasks["a" * 32] = _build_task(queue=queue)
 
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             snapshot = ws.receive_json()
             assert snapshot["type"] == "snapshot"
@@ -480,7 +485,7 @@ class TestSnapshotAndTerminal:
             state=TaskState.COMPLETED,
             queue=queue,
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             terminal = ws.receive_json()
@@ -494,7 +499,7 @@ class TestSnapshotAndTerminal:
             state=TaskState.COMPLETED,
             queue=None,  # never built — same as already-drained
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             terminal = ws.receive_json()
@@ -508,7 +513,7 @@ class TestSnapshotAndTerminal:
             state=TaskState.FAILED,
             queue=None,
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             terminal = ws.receive_json()
@@ -521,7 +526,7 @@ class TestSnapshotAndTerminal:
             state=TaskState.CANCELLED,
             queue=None,
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             terminal = ws.receive_json()
@@ -563,7 +568,7 @@ class TestBoundedQueueReconnect:
         assert info._message_queue.qsize() == _MESSAGE_QUEUE_MAXSIZE
         manager.tasks["a" * 32] = info
 
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with _connect(client, "a" * 32) as ws:
             assert ws.receive_json()["type"] == "snapshot"
             terminal = ws.receive_json()
@@ -605,7 +610,7 @@ class TestAuditLog:
     ) -> None:
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
             logger = logging.getLogger(LOGGER_NAME)

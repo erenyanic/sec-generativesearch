@@ -26,14 +26,14 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.core.logging import LOGGER_NAME
+from sec_generative_search.core.user_auth import AccountRole
 from sec_generative_search.database import FilingRecord
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # In-process stubs for the storage seam
@@ -217,7 +217,7 @@ def _clean_filings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 class TestListFilings:
     def test_returns_empty_when_registry_empty(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/")
         assert response.status_code == 200
         assert response.json() == {"filings": [], "total": 0}
@@ -241,7 +241,7 @@ class TestListFilings:
             ),
         ]
         app, _registry, _store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/")
         assert response.status_code == 200
         body = response.json()
@@ -258,7 +258,7 @@ class TestListFilings:
             _record(ticker="MSFT", accession="0000000002-23-000002"),
         ]
         app, _registry, _store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/?ticker=aapl")
         assert response.status_code == 200
         tickers = [f["ticker"] for f in response.json()["filings"]]
@@ -266,7 +266,7 @@ class TestListFilings:
 
     def test_unknown_sort_is_rejected(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/?sort_by=invalid")
         assert response.status_code == 422
 
@@ -284,7 +284,7 @@ class TestListFilings:
 
     def test_limit_returns_single_page(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory(records=self._paging_records())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/?limit=2")
         assert response.status_code == 200
         body = response.json()
@@ -296,7 +296,7 @@ class TestListFilings:
 
     def test_offset_returns_next_page(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory(records=self._paging_records())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         page1 = client.get("/api/filings/?limit=2&offset=0").json()["filings"]
         page2 = client.get("/api/filings/?limit=2&offset=2").json()["filings"]
         # Non-overlapping windows.
@@ -309,29 +309,29 @@ class TestListFilings:
         # Backward-compatibility guard: the pre-pagination SPA sends no
         # ``limit`` and must still receive every row.
         app, _registry, _store = filings_app_factory(records=self._paging_records())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         body = client.get("/api/filings/").json()
         assert body["total"] == 5
         assert len(body["filings"]) == 5
 
     def test_limit_zero_is_rejected(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         assert client.get("/api/filings/?limit=0").status_code == 422
 
     def test_negative_offset_is_rejected(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         assert client.get("/api/filings/?offset=-1").status_code == 422
 
     def test_oversize_limit_is_rejected(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         assert client.get("/api/filings/?limit=10001").status_code == 422
 
     def test_database_error_returns_500_envelope(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory(raise_on_list=True)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/")
         assert response.status_code == 500
         body = response.json()
@@ -345,14 +345,14 @@ class TestGetFiling:
     def test_returns_record_when_found(self, filings_app_factory) -> None:
         records = [_record(accession="0000320193-23-000077")]
         app, _registry, _store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/0000320193-23-000077")
         assert response.status_code == 200
         assert response.json()["accession_number"] == "0000320193-23-000077"
 
     def test_returns_404_envelope_when_missing(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.get("/api/filings/0000000001-23-000001")
         assert response.status_code == 404
         body = response.json()
@@ -361,7 +361,7 @@ class TestGetFiling:
 
     def test_rejects_malformed_accession(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         # Path-bound regex catches malformed accession numbers as 422.
         response = client.get("/api/filings/not-an-accession")
         assert response.status_code == 422
@@ -385,7 +385,7 @@ class TestDeleteFilingAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
 
         # No headers — read tier rejects first (401, not 403).
         response = client.delete("/api/filings/0000320193-23-000077")
@@ -411,7 +411,7 @@ class TestDeleteFilingAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         # X-Admin-Key alone surfaces 401 (not 403) — order is load-bearing.
         response = client.delete(
             "/api/filings/0000320193-23-000077",
@@ -431,7 +431,7 @@ class TestDeleteFilingAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete(
             "/api/filings/0000320193-23-000077",
             headers={
@@ -446,7 +446,7 @@ class TestDeleteFilingAuthGate:
 class TestDeleteFiling:
     def test_returns_404_when_not_in_registry(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete("/api/filings/0000000001-23-000001")
         assert response.status_code == 404
         # The store MUST NOT be touched on a 404 — pre-check pays off.
@@ -455,7 +455,7 @@ class TestDeleteFiling:
     def test_deletes_through_filing_store(self, filings_app_factory) -> None:
         records = [_record(accession="0000320193-23-000077", chunks=42)]
         app, _registry, store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete("/api/filings/0000320193-23-000077")
         assert response.status_code == 200
         assert response.json() == {
@@ -472,7 +472,7 @@ class TestDeleteFiling:
             records=records,
             raise_on_delete=True,
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete("/api/filings/0000320193-23-000077")
         assert response.status_code == 500
         assert response.json()["error"] == "database_error"
@@ -492,7 +492,7 @@ class TestDeleteFiling:
             )
         ]
         app, _registry, _store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -518,7 +518,7 @@ class TestDeleteByIds:
             _record(accession="0000000002-23-000002", chunks=20),
         ]
         app, _registry, store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post(
             "/api/filings/delete-by-ids",
             json={
@@ -543,7 +543,7 @@ class TestDeleteByIds:
 
     def test_no_matches_short_circuits_without_store_call(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post(
             "/api/filings/delete-by-ids",
             json={"accession_numbers": ["0000000001-23-000001"]},
@@ -554,7 +554,7 @@ class TestDeleteByIds:
 
     def test_malformed_accession_rejected_by_schema(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post(
             "/api/filings/delete-by-ids",
             json={"accession_numbers": ["nope"]},
@@ -563,7 +563,7 @@ class TestDeleteByIds:
 
     def test_oversize_batch_rejected(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         # 501 well-formed accessions (> 500 cap).
         accessions = [f"{n:010d}-23-000001" for n in range(501)]
         response = client.post(
@@ -574,7 +574,7 @@ class TestDeleteByIds:
 
     def test_empty_batch_rejected(self, filings_app_factory) -> None:
         app, _registry, _store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post(
             "/api/filings/delete-by-ids",
             json={"accession_numbers": []},
@@ -584,7 +584,7 @@ class TestDeleteByIds:
     def test_duplicates_collapsed(self, filings_app_factory) -> None:
         records = [_record(accession="0000000001-23-000001", chunks=5)]
         app, _registry, store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post(
             "/api/filings/delete-by-ids",
             json={
@@ -603,7 +603,7 @@ class TestDeleteByIds:
 class TestBulkDelete:
     def test_requires_at_least_one_filter(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post("/api/filings/bulk-delete", json={})
         assert response.status_code == 400
         body = response.json()
@@ -614,7 +614,7 @@ class TestBulkDelete:
 
     def test_no_matches_returns_zeros(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.post(
             "/api/filings/bulk-delete",
             json={"ticker": "AAPL"},
@@ -639,7 +639,7 @@ class TestBulkDelete:
             _record(ticker="MSFT", accession="0000000003-23-000003", chunks=11),
         ]
         app, _registry, store = filings_app_factory(records=records)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -671,7 +671,7 @@ class TestBulkDelete:
 class TestClearAll:
     def test_requires_confirm_flag(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete("/api/filings/")
         assert response.status_code == 400
         body = response.json()
@@ -690,7 +690,7 @@ class TestClearAll:
         a leaked admin key cannot wipe the shared demo corpus out of band.
         """
         app, _registry, store = filings_app_factory(env={"API_DEMO_MODE": "true"})
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete("/api/filings/?confirm=true")
         assert response.status_code == 403
         body = response.json()
@@ -700,7 +700,7 @@ class TestClearAll:
 
     def test_clears_through_filing_store(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory(cleared_chunks=99, cleared_filings=7)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
         response = client.delete("/api/filings/?confirm=true")
         assert response.status_code == 200
         assert response.json() == {"filings_deleted": 7, "chunks_deleted": 99}
@@ -713,7 +713,7 @@ class TestClearAll:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         app, _registry, _store = filings_app_factory(cleared_chunks=12, cleared_filings=3)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -785,7 +785,7 @@ class TestFilingsRateLimitClassification:
             records=records,
             env={"API_RATE_LIMIT_DELETE": "2"},
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app, AccountRole.ADMIN)
 
         statuses: list[int] = []
         for _ in range(5):

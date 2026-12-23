@@ -1373,7 +1373,7 @@ async def stream_answer(
 
     # SSE-required headers:
     #
-    #   - ``Cache-Control: no-cache`` keeps caching proxies from
+    #   - ``Cache-Control: no-store`` keeps caching proxies from
     #     buffering the half-open stream.
     #   - ``X-Accel-Buffering: no`` is the nginx-specific directive that
     #     disables response buffering; without it, the heartbeat would
@@ -1385,7 +1385,7 @@ async def stream_answer(
         event_stream(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
             "X-Accel-Buffering": "no",
             "Connection": "keep-alive",
         },

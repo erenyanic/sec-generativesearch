@@ -28,6 +28,7 @@ import psycopg
 from sec_generative_search.config.settings import ApiSettings, get_settings
 from sec_generative_search.core.logging import audit_log
 from sec_generative_search.core.security import session_key, session_reference
+from sec_generative_search.core.user_auth import AccountRole
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
 
@@ -51,6 +52,12 @@ class Session:
     key: str
     user_id: int
     username: str
+    #: The account's role as PostgreSQL had it when this request asked (rule A).
+    role: AccountRole
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role is AccountRole.ADMIN
 
     @property
     def reference(self) -> str:
@@ -129,7 +136,7 @@ class SessionStore:
         try:
             with self._pool.connection() as conn:
                 row = conn.execute(
-                    "SELECT s.user_id, u.username, s.created_at, s.last_seen_at "
+                    "SELECT s.user_id, u.username, s.created_at, s.last_seen_at, u.role "
                     "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = %s "
                     "AND (s.idle_expires_at IS NULL OR s.idle_expires_at > %s) "
                     "AND (s.absolute_expires_at IS NULL OR s.absolute_expires_at > %s)",
@@ -146,7 +153,7 @@ class SessionStore:
                     )
         except psycopg.Error as exc:
             raise database_error("Failed to read the session", exc) from None
-        return Session(key=key, user_id=int(row[0]), username=str(row[1]))
+        return Session(key=key, user_id=int(row[0]), username=str(row[1]), role=AccountRole(row[4]))
 
     def _renew_every(self) -> timedelta:
         """A minute, or less when the idle limit is so short that a minute matters."""

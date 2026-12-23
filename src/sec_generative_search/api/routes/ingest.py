@@ -56,7 +56,8 @@ from sec_generative_search.api.dependencies import (
     client_ip,
     get_edgar_identity,
     get_task_manager,
-    get_task_owner,
+    may_reach_task,
+    require_session,
     verify_api_key,
 )
 from sec_generative_search.api.errors import http_error
@@ -79,6 +80,7 @@ from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.edgar_identity import EdgarIdentity
 from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret
+from sec_generative_search.database.sessions import Session
 
 if TYPE_CHECKING:
     pass
@@ -140,7 +142,7 @@ def _create_task(
     body: IngestRequest,
     manager: TaskManager,
     identity: EdgarIdentity,
-    owner_id: int | None,
+    session: Session,
 ) -> IngestTaskResponse:
     """Shared create-path for ``/add`` and ``/batch``.
 
@@ -167,7 +169,7 @@ def _create_task(
             year=body.year,
             start_date=body.start_date,
             end_date=body.end_date,
-            owner_id=owner_id,
+            owner_id=session.user_id,
             edgar_identity_resolver=_identity_resolver,
         )
     except TaskQueueFullError as exc:
@@ -249,26 +251,18 @@ def _task_info_to_schema(info: TaskInfo) -> TaskStatusResponse:
 
 
 def _resolve_owned_task(
-    owner_id: int | None,
+    session: Session,
     task_id: str,
     manager: TaskManager,
 ) -> TaskInfo:
-    """Return the task only when the caller owns it.
+    """Return the task only when the caller owns it or is an admin (D3).
 
     Another account's task surfaces as ``404 not_found`` rather than
     ``403`` so the route never confirms a task's existence to a
     non-owner.
     """
     info = manager.get_task(task_id)
-    if info is None:
-        raise http_error(
-            status_code=404,
-            error="not_found",
-            message=f"Task '{task_id}' not found.",
-            hint="The task may have been evicted from memory after completion.",
-        )
-
-    if info.owner_id != owner_id:
+    if info is None or not may_reach_task(session, info.owner_id):
         raise http_error(
             status_code=404,
             error="not_found",
@@ -294,7 +288,7 @@ def ingest_add(
     body: IngestRequest,
     manager: TaskManager = Depends(get_task_manager),
     identity: EdgarIdentity = Depends(get_edgar_identity),
-    owner_id: int | None = Depends(get_task_owner),
+    session: Session = Depends(require_session),
 ) -> IngestTaskResponse:
     """Start a single-ticker ingestion task.
 
@@ -311,7 +305,7 @@ def ingest_add(
             details={"received": len(body.tickers)},
             hint="Use POST /api/ingest/batch for multi-ticker ingestion.",
         )
-    return _create_task(request, body, manager, identity, owner_id)
+    return _create_task(request, body, manager, identity, session)
 
 
 @router.post(
@@ -325,23 +319,28 @@ def ingest_batch(
     body: IngestRequest,
     manager: TaskManager = Depends(get_task_manager),
     identity: EdgarIdentity = Depends(get_edgar_identity),
-    owner_id: int | None = Depends(get_task_owner),
+    session: Session = Depends(require_session),
 ) -> IngestTaskResponse:
     """Start a multi-ticker ingestion task."""
-    return _create_task(request, body, manager, identity, owner_id)
+    return _create_task(request, body, manager, identity, session)
 
 
 @router.get(
     "/tasks",
     response_model=TaskListResponse,
-    summary="List the ingestion tasks the signed-in account started",
+    summary="List the signed-in account's ingestion tasks; every task for an admin",
 )
 def list_tasks(
     manager: TaskManager = Depends(get_task_manager),
-    owner_id: int | None = Depends(get_task_owner),
+    session: Session = Depends(require_session),
 ) -> TaskListResponse:
-    """List the tasks the signed-in account started, from any browser."""
-    tasks = manager.list_tasks_for_owner(owner_id)
+    """List the tasks the signed-in account started, from any browser.
+
+    An admin sees everyone's (D3).
+    """
+    tasks = (
+        manager.list_tasks() if session.is_admin else manager.list_tasks_for_owner(session.user_id)
+    )
     statuses = [_task_info_to_schema(t) for t in tasks]
     return TaskListResponse(tasks=statuses, total=len(statuses))
 
@@ -355,33 +354,33 @@ def get_task(
     request: Request,
     task_id: str = Path(pattern=_TASK_ID_PATH_PATTERN),
     manager: TaskManager = Depends(get_task_manager),
-    owner_id: int | None = Depends(get_task_owner),
+    session: Session = Depends(require_session),
 ) -> TaskStatusResponse:
-    """Return the live progress + result set for a task the caller owns."""
-    info = _resolve_owned_task(owner_id, task_id, manager)
+    """Return the live progress + result set for a task the caller may see."""
+    info = _resolve_owned_task(session, task_id, manager)
     return _task_info_to_schema(info)
 
 
 @router.delete(
     "/tasks/{task_id}",
     response_model=IngestCancelResponse,
-    summary="Cancel a running task the caller owns",
+    summary="Cancel a running task: one's own, or any for an admin",
 )
 def cancel_task(
     request: Request,
     task_id: str = Path(pattern=_TASK_ID_PATH_PATTERN),
     manager: TaskManager = Depends(get_task_manager),
-    owner_id: int | None = Depends(get_task_owner),
+    session: Session = Depends(require_session),
 ) -> IngestCancelResponse:
     """Cancel a pending or running task.
 
-    Returns ``404 not_found`` for tasks the caller does not own, the
+    Returns ``404 not_found`` for tasks the caller may not see, the
     same shape as a genuinely missing task — that keeps the route from
     confirming the existence of someone else's work. Already-terminal
     tasks surface as ``409 conflict`` so the UI can distinguish "you
     were too late" from "it never existed".
     """
-    info = _resolve_owned_task(owner_id, task_id, manager)
+    info = _resolve_owned_task(session, task_id, manager)
     cancelled = manager.cancel_task(task_id)
     if not cancelled:
         raise http_error(
@@ -396,6 +395,7 @@ def cancel_task(
         detail=(
             f"client_ip={client_ip(request)} "
             f"task_id_tail={mask_secret(task_id)} "
+            f"user_id={session.user_id} owner_id={info.owner_id} "
             f"state_before={info.state.value}"
         ),
     )

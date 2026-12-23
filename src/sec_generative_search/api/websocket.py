@@ -24,8 +24,9 @@ Auth ordering on the upgrade (when ``API_KEY`` is set):
     custom headers.  The window is bounded by ``_AUTH_TIMEOUT_SECONDS``;
     silence rounds to a 4001 close.
 
-After the API-key gate, **session ownership is enforced** against the
-account behind the session cookie, like the HTTP routes.  Another account's task
+After the API-key gate the **session cookie** must name a live session, as on
+the HTTP routes; without one the connection closes with 4001.  **Ownership is
+enforced** against that account; an admin may follow anyone's task (D3).  Another account's task
 surfaces with the same 4404 ``not_found`` envelope as a genuinely
 missing one, so the route never confirms a task's existence to a
 non-owner — the same information-leak discipline the ingest HTTP routes
@@ -68,8 +69,8 @@ We use the application-layer range (4000-4999) per RFC 6455 §7.4.2:
 
 - ``4400`` — invalid task-id shape (rejected pre-accept).
 - ``4003`` — origin not on the allow-list.
-- ``4001`` — unauthenticated (missing / invalid API key).
-- ``4404`` — task not found, or owned by a different session.
+- ``4001`` — unauthenticated (missing / invalid API key, or not signed in).
+- ``4404`` — task not found, or started by another account.
 - ``4503`` — PostgreSQL cannot be reached; connect again later (D74).
 
 Disconnect handling: the worker thread is decoupled from the consumer
@@ -92,6 +93,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from sec_generative_search.api.dependencies import (
     client_ip,
+    may_reach_task,
     read_session_cookie,
 )
 from sec_generative_search.api.tasks import TaskInfo, TaskManager, TaskState, new_message_queue
@@ -99,7 +101,7 @@ from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret, secure_compare
-from sec_generative_search.database.sessions import SessionStore
+from sec_generative_search.database.sessions import Session, SessionStore
 
 __all__ = ["router"]
 
@@ -155,7 +157,7 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
     """Stream live ingestion progress for a task the caller owns.
 
     Lifecycle: validate task-id shape → origin allow-list → ``accept``
-    → API-key handshake → session-ownership check → snapshot frame →
+    → API-key handshake → session → ownership → snapshot frame →
     queue forward / heartbeat loop until terminal or disconnect.
 
     Errors before ``accept`` close with a code in the 4000-4999 range and
@@ -180,7 +182,12 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
 
     try:
         # In a thread: the session and a finished task are read from PostgreSQL.
-        info = await asyncio.to_thread(_find_task, websocket, task_id)
+        session = await asyncio.to_thread(_read_session, websocket)
+        info = (
+            None
+            if session is None
+            else await asyncio.to_thread(_find_task, websocket, task_id, session)
+        )
     except DatabaseUnavailableError:
         await _send_safe(
             websocket,
@@ -191,6 +198,18 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
             },
         )
         await websocket.close(code=_CLOSE_DATABASE_UNAVAILABLE, reason="Database unavailable")
+        return
+
+    if session is None:
+        await _send_safe(
+            websocket,
+            {
+                "type": "error",
+                "error": "session_required",
+                "message": "No active session.",
+            },
+        )
+        await _close_unauth(websocket, "No active session")
         return
 
     if info is None:
@@ -272,23 +291,18 @@ def _is_origin_allowed(origin: str | None, allowed: list[str]) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _find_task(websocket: WebSocket, task_id: str) -> TaskInfo | None:
-    """The task, if the signed-in account started it.  Queries PostgreSQL.
-
-    The rule is :func:`api.dependencies.get_task_owner`'s: a cookie whose
-    session has ended finds nothing.
-    """
+def _read_session(websocket: WebSocket) -> Session | None:
+    """Who is signed in, or ``None``.  Queries PostgreSQL."""
     raw_id = read_session_cookie(websocket)
-    owner_id: int | None = None
-    if raw_id is not None:
-        store: SessionStore | None = getattr(websocket.app.state, "session_store", None)
-        session = None if store is None else store.resolve(raw_id)
-        if session is None:
-            return None
-        owner_id = session.user_id
+    store: SessionStore | None = getattr(websocket.app.state, "session_store", None)
+    return None if raw_id is None or store is None else store.resolve(raw_id)
+
+
+def _find_task(websocket: WebSocket, task_id: str, session: Session) -> TaskInfo | None:
+    """The task, if this account may see it.  Queries PostgreSQL."""
     manager: TaskManager = websocket.app.state.task_manager
     info = manager.get_task(task_id)
-    return info if info is not None and info.owner_id == owner_id else None
+    return info if info is not None and may_reach_task(session, info.owner_id) else None
 
 
 # ---------------------------------------------------------------------------

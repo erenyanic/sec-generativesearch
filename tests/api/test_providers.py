@@ -91,28 +91,28 @@ def stub_provider(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.security
 class TestValidateRouteSchemaGuards:
-    def test_missing_body_rejected(self, api_client: TestClient) -> None:
-        response = api_client.post("/api/providers/validate")
+    def test_missing_body_rejected(self, user_client: TestClient) -> None:
+        response = user_client.post("/api/providers/validate")
         assert response.status_code == 422
         assert response.json()["error"] == "validation_failed"
 
-    def test_empty_api_key_rejected(self, api_client: TestClient) -> None:
-        response = api_client.post(
+    def test_empty_api_key_rejected(self, user_client: TestClient) -> None:
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": ""},
         )
         assert response.status_code == 422
 
-    def test_uppercase_provider_rejected(self, api_client: TestClient) -> None:
-        response = api_client.post(
+    def test_uppercase_provider_rejected(self, user_client: TestClient) -> None:
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "OPENAI", "api_key": "sk-x" * 8},  # pragma: allowlist secret
         )
         # Slug pattern is lower-case only.
         assert response.status_code == 422
 
-    def test_oversize_api_key_rejected(self, api_client: TestClient) -> None:
-        response = api_client.post(
+    def test_oversize_api_key_rejected(self, user_client: TestClient) -> None:
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": "x" * 5000},
         )
@@ -121,9 +121,9 @@ class TestValidateRouteSchemaGuards:
 
 @pytest.mark.security
 class TestValidateRouteVerdicts:
-    def test_valid_key(self, api_client: TestClient, stub_provider) -> None:
+    def test_valid_key(self, user_client: TestClient, stub_provider) -> None:
         stub_provider("ok")
-        response = api_client.post(
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": "sk-good-key-1234"},  # pragma: allowlist secret
         )
@@ -131,9 +131,9 @@ class TestValidateRouteVerdicts:
         body = response.json()
         assert body == {"valid": True, "provider": "openai", "surface": "llm"}
 
-    def test_auth_error_collapses_to_invalid(self, api_client: TestClient, stub_provider) -> None:
+    def test_auth_error_collapses_to_invalid(self, user_client: TestClient, stub_provider) -> None:
         stub_provider("auth_error")
-        response = api_client.post(
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": "sk-bad-key-1234"},  # pragma: allowlist secret
         )
@@ -141,10 +141,10 @@ class TestValidateRouteVerdicts:
         assert response.json()["valid"] is False
 
     def test_rate_limit_does_not_become_verdict(
-        self, api_client: TestClient, stub_provider
+        self, user_client: TestClient, stub_provider
     ) -> None:
         stub_provider("rate_limit")
-        response = api_client.post(
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": "sk-key-1234"},  # pragma: allowlist secret
         )
@@ -154,9 +154,9 @@ class TestValidateRouteVerdicts:
         # Hint MUST steer the caller away from rotating a working key.
         assert "do not rotate" in body["hint"].lower()
 
-    def test_generic_provider_error_is_502(self, api_client: TestClient, stub_provider) -> None:
+    def test_generic_provider_error_is_502(self, user_client: TestClient, stub_provider) -> None:
         stub_provider("generic")
-        response = api_client.post(
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": "sk-key-1234"},  # pragma: allowlist secret
         )
@@ -167,10 +167,10 @@ class TestValidateRouteVerdicts:
 
 @pytest.mark.security
 class TestValidateRouteNoKeyLeak:
-    def test_response_body_does_not_echo_key(self, api_client: TestClient, stub_provider) -> None:
+    def test_response_body_does_not_echo_key(self, user_client: TestClient, stub_provider) -> None:
         stub_provider("ok")
         secret = "sk-NEVER-ECHO-ME-1234-abcd"  # pragma: allowlist secret
-        response = api_client.post(
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "openai", "api_key": secret},  # pragma: allowlist secret
         )
@@ -180,9 +180,9 @@ class TestValidateRouteNoKeyLeak:
 
 @pytest.mark.security
 class TestValidateRouteUnknownProvider:
-    def test_unknown_provider_400(self, api_client: TestClient) -> None:
+    def test_unknown_provider_400(self, user_client: TestClient) -> None:
         # No fixture: real registry lookup is exercised.
-        response = api_client.post(
+        response = user_client.post(
             "/api/providers/validate",
             json={"provider": "definitely-not-real", "api_key": "x" * 16},
         )
@@ -246,8 +246,8 @@ class TestListProvidersShape:
     :class:`ProviderEntry`.
     """
 
-    def test_returns_200_with_entries(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/")
+    def test_returns_200_with_entries(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/")
         assert response.status_code == 200
         body = response.json()
         assert isinstance(body, dict)
@@ -256,8 +256,8 @@ class TestListProvidersShape:
         # Registry ships at least one LLM provider (openai).
         assert body["total"] >= 1
 
-    def test_entry_fields_are_exactly_three(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/")
+    def test_entry_fields_are_exactly_three(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/")
         assert response.status_code == 200
         providers = response.json()["providers"]
         assert providers, "registry must surface at least one provider"
@@ -272,8 +272,8 @@ class TestListProvidersShape:
                 "supports_upstream_routing",
             }
 
-    def test_known_providers_present(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/")
+    def test_known_providers_present(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/")
         body = response.json()
         names = {(p["name"], p["surface"]) for p in body["providers"]}
         # Spot-check a few entries that ship unconditionally — every
@@ -284,8 +284,8 @@ class TestListProvidersShape:
         assert ("openrouter", "llm") in names
         assert ("openai", "embedding") in names
 
-    def test_openrouter_advertises_upstream_routing(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/")
+    def test_openrouter_advertises_upstream_routing(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/")
         providers = response.json()["providers"]
         by_key = {(p["name"], p["surface"]): p for p in providers}
         # OpenRouter is the only provider that supports upstream-routing
@@ -299,20 +299,20 @@ class TestListProvidersShape:
                 continue
             assert entry["supports_upstream_routing"] is False, entry
 
-    def test_local_llm_present_and_non_routing(self, api_client: TestClient) -> None:
+    def test_local_llm_present_and_non_routing(self, user_client: TestClient) -> None:
         # The self-hosted ``local_llm`` provider is a curated LLM-surface
         # entry, so it rides this list onto the SPA model-picker dropdown
         # like every other vendor. It drops upstream-routing hints
         # (``supports_upstream_routing`` False), so the picker hides the
         # routing UI for it — same as every non-OpenRouter vendor.
-        response = api_client.get("/api/providers/")
+        response = user_client.get("/api/providers/")
         by_key = {(p["name"], p["surface"]): p for p in response.json()["providers"]}
         assert ("local_llm", "llm") in by_key
         assert by_key[("local_llm", "llm")]["supports_upstream_routing"] is False
 
 
 class TestListProvidersOrdering:
-    def test_curated_order_preserved(self, api_client: TestClient) -> None:
+    def test_curated_order_preserved(self, user_client: TestClient) -> None:
         # The web UI is allowed to render the tuple verbatim; the
         # backend's curated order is the presentation contract.
         from sec_generative_search.providers.registry import ProviderRegistry
@@ -320,7 +320,7 @@ class TestListProvidersOrdering:
         expected = [(entry.name, entry.surface.value) for entry in ProviderRegistry.all_entries()]
         actual = [
             (entry["name"], entry["surface"])
-            for entry in api_client.get("/api/providers/").json()["providers"]
+            for entry in user_client.get("/api/providers/").json()["providers"]
         ]
         assert actual == expected
 
@@ -346,20 +346,20 @@ class TestListProvidersNoSecrets:
         "***",
     )
 
-    def test_response_body_carries_no_credential_marker(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/")
+    def test_response_body_carries_no_credential_marker(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/")
         assert response.status_code == 200
         text = response.text.lower()
         for needle in self._FORBIDDEN_SUBSTRINGS:
             assert needle not in text, f"forbidden substring {needle!r} leaked into list response"
 
-    def test_response_carries_no_model_catalogue(self, api_client: TestClient) -> None:
+    def test_response_carries_no_model_catalogue(self, user_client: TestClient) -> None:
         # The per-model catalogue is internal backend data. The ``GET
         # /api/providers/`` list route deliberately does NOT surface it —
         # listing models there would couple the UI to backend slug
         # renames. (The dedicated ``GET /api/providers/{name}/models``
         # route is the right shape for that.)
-        response = api_client.get("/api/providers/")
+        response = user_client.get("/api/providers/")
         providers = response.json()["providers"]
         for entry in providers:
             assert "models" not in entry
@@ -384,6 +384,7 @@ class TestListProvidersAuthGate:
             API_KEY="read-key",  # pragma: allowlist secret
             API_ADMIN_KEY="admin-key",  # pragma: allowlist secret
         )
+        sign_in(client)
         response = client.get(
             "/api/providers/",
             headers={"X-API-Key": "read-key"},  # pragma: allowlist secret
@@ -403,7 +404,7 @@ class TestListProvidersDoesNotInstantiate:
     """
 
     def test_handler_never_constructs_a_provider(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, user_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from sec_generative_search.providers import registry as registry_module
 
@@ -418,16 +419,16 @@ class TestListProvidersDoesNotInstantiate:
             "_construct",
             classmethod(_boom),
         )
-        response = api_client.get("/api/providers/")
+        response = user_client.get("/api/providers/")
         assert response.status_code == 200
 
 
 class TestListProvidersBodyCap:
-    def test_post_to_get_only_route_is_rejected(self, api_client: TestClient) -> None:
+    def test_post_to_get_only_route_is_rejected(self, user_client: TestClient) -> None:
         # FastAPI returns 405 Method Not Allowed for verbs the router
         # does not bind. Defensive: a future POST handler at the same
         # path would need its own ROUTE_POLICIES entry.
-        response = api_client.post("/api/providers/", json={})
+        response = user_client.post("/api/providers/", json={})
         assert response.status_code in (405, 422)
 
 
@@ -445,8 +446,8 @@ class TestProviderModelsShape:
     every other field on the capability matrix.
     """
 
-    def test_returns_200_with_models(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/openai/models")
+    def test_returns_200_with_models(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/openai/models")
         assert response.status_code == 200
         body = response.json()
         assert set(body.keys()) == {
@@ -462,8 +463,8 @@ class TestProviderModelsShape:
         assert body["total"] == len(body["models"])
         assert body["total"] >= 1
 
-    def test_each_row_is_exactly_four_fields(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/openai/models")
+    def test_each_row_is_exactly_four_fields(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/openai/models")
         models = response.json()["models"]
         assert models, "openai must surface at least one catalogued model"
         for row in models:
@@ -480,7 +481,7 @@ class TestProviderModelsShape:
                 "output_cost_per_mtok",
             }
 
-    def test_rows_match_registry_catalogue(self, api_client: TestClient) -> None:
+    def test_rows_match_registry_catalogue(self, user_client: TestClient) -> None:
         # The wire is the registry's single source of truth, in
         # declaration order, with the same tier the metrics facade reads and
         # the exact per-MTok cost the tier was derived from.
@@ -501,28 +502,28 @@ class TestProviderModelsShape:
                 row["input_cost_per_mtok"],
                 row["output_cost_per_mtok"],
             )
-            for row in api_client.get("/api/providers/openai/models").json()["models"]
+            for row in user_client.get("/api/providers/openai/models").json()["models"]
         ]
         assert actual == expected
 
-    def test_baseline_cost_is_known_and_non_negative(self, api_client: TestClient) -> None:
+    def test_baseline_cost_is_known_and_non_negative(self, user_client: TestClient) -> None:
         # Every vendored OpenAI row carries exact cost (the baseline is
         # fully priced) and the derived tier is never UNKNOWN. Cost on the
         # wire keeps that invariant visible end to end.
         from sec_generative_search.core.types import PricingTier
 
-        for row in api_client.get("/api/providers/openai/models").json()["models"]:
+        for row in user_client.get("/api/providers/openai/models").json()["models"]:
             assert row["input_cost_per_mtok"] is not None
             assert row["output_cost_per_mtok"] is not None
             assert row["input_cost_per_mtok"] >= 0.0
             assert row["output_cost_per_mtok"] >= 0.0
             assert row["pricing_tier"] != PricingTier.UNKNOWN.value
 
-    def test_tier_values_are_valid_pricing_tiers(self, api_client: TestClient) -> None:
+    def test_tier_values_are_valid_pricing_tiers(self, user_client: TestClient) -> None:
         from sec_generative_search.core.types import PricingTier
 
         valid = {tier.value for tier in PricingTier}
-        for row in api_client.get("/api/providers/openai/models").json()["models"]:
+        for row in user_client.get("/api/providers/openai/models").json()["models"]:
             assert row["pricing_tier"] in valid
             # The vendored baseline must never surface UNKNOWN — that would
             # defeat the single-source-of-truth contract.
@@ -530,24 +531,24 @@ class TestProviderModelsShape:
 
 
 class TestProviderModelsArbitraryProvider:
-    def test_openrouter_returns_empty_catalogue(self, api_client: TestClient) -> None:
+    def test_openrouter_returns_empty_catalogue(self, user_client: TestClient) -> None:
         # OpenRouter's catalogue is intentionally empty — the UI renders
         # a free-text slug input and treats any slug as UNKNOWN pricing.
-        response = api_client.get("/api/providers/openrouter/models")
+        response = user_client.get("/api/providers/openrouter/models")
         assert response.status_code == 200
         body = response.json()
         assert body["models"] == []
         assert body["total"] == 0
         assert body["supports_arbitrary_models"] is True
 
-    def test_local_llm_returns_empty_catalogue(self, api_client: TestClient) -> None:
+    def test_local_llm_returns_empty_catalogue(self, user_client: TestClient) -> None:
         # The self-hosted ``local_llm`` provider surfaces OpenRouter-style
         # — an empty vendored catalogue with ``supports_arbitrary_models``
         # set — so the SPA renders a free-text slug input for whatever the
         # local server has pulled. This route is the model-picker's data
         # source; no new route was added for it (the handler is generic over
         # :class:`ProviderRegistry`).
-        response = api_client.get("/api/providers/local_llm/models")
+        response = user_client.get("/api/providers/local_llm/models")
         assert response.status_code == 200
         body = response.json()
         assert body["provider"] == "local_llm"
@@ -569,7 +570,7 @@ class TestProviderModelsOverlayUnknown:
     """
 
     def test_overlay_only_model_surfaces_with_unknown_tier_and_null_cost(
-        self, api_client: TestClient
+        self, user_client: TestClient
     ) -> None:
         from sec_generative_search.core.types import PricingTier, ProviderCapability
         from sec_generative_search.providers.catalogue import (
@@ -582,7 +583,7 @@ class TestProviderModelsOverlayUnknown:
         assert unpriced.pricing_tier is PricingTier.UNKNOWN
         set_catalogue(model_catalogue().with_provider("openai", {"gpt-overlay-x": unpriced}))
         try:
-            rows = api_client.get("/api/providers/openai/models").json()["models"]
+            rows = user_client.get("/api/providers/openai/models").json()["models"]
         finally:
             reset_catalogue()
 
@@ -598,38 +599,38 @@ class TestProviderModelsOverlayUnknown:
 
 @pytest.mark.security
 class TestProviderModelsUnknownProvider:
-    def test_unknown_provider_404(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/definitely-not-real/models")
+    def test_unknown_provider_404(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/definitely-not-real/models")
         assert response.status_code == 404
         assert response.json()["error"] == "unknown_provider"
 
-    def test_embedding_only_provider_is_404_on_llm_surface(self, api_client: TestClient) -> None:
+    def test_embedding_only_provider_is_404_on_llm_surface(self, user_client: TestClient) -> None:
         # ``local`` ships only an embedding adapter. The models route is
         # LLM-surface only — an embedding-only provider is "not
         # registered" here, exactly like an unknown name.
-        response = api_client.get("/api/providers/local/models")
+        response = user_client.get("/api/providers/local/models")
         assert response.status_code == 404
         assert response.json()["error"] == "unknown_provider"
 
 
 @pytest.mark.security
 class TestProviderModelsSlugGuard:
-    def test_uppercase_slug_rejected(self, api_client: TestClient) -> None:
+    def test_uppercase_slug_rejected(self, user_client: TestClient) -> None:
         # The path validator mirrors the lower-case provider-slug shape.
-        response = api_client.get("/api/providers/OpenAI/models")
+        response = user_client.get("/api/providers/OpenAI/models")
         assert response.status_code == 422
 
-    def test_control_character_slug_rejected(self, api_client: TestClient) -> None:
+    def test_control_character_slug_rejected(self, user_client: TestClient) -> None:
         # A slug carrying a path/control character must never reach the
         # registry lookup — the anchored pattern rejects it.
-        response = api_client.get("/api/providers/open%0aai/models")
+        response = user_client.get("/api/providers/open%0aai/models")
         assert response.status_code in (404, 422)
 
 
 @pytest.mark.security
 class TestProviderModelsNoSecrets:
-    def test_response_body_carries_no_credential_marker(self, api_client: TestClient) -> None:
-        response = api_client.get("/api/providers/openai/models")
+    def test_response_body_carries_no_credential_marker(self, user_client: TestClient) -> None:
+        response = user_client.get("/api/providers/openai/models")
         assert response.status_code == 200
         text = response.text.lower()
         for needle in ("api_key", "api-key", "secret", "bearer", "authorization", "***"):
@@ -649,6 +650,7 @@ class TestProviderModelsAuthGate:
             API_KEY="read-key",  # pragma: allowlist secret
             API_ADMIN_KEY="admin-key",  # pragma: allowlist secret
         )
+        sign_in(client)
         response = client.get(
             "/api/providers/openai/models",
             headers={"X-API-Key": "read-key"},  # pragma: allowlist secret
@@ -664,7 +666,7 @@ class TestProviderModelsDoesNotInstantiate:
     """
 
     def test_handler_never_constructs_a_provider(
-        self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
+        self, user_client: TestClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from sec_generative_search.providers import registry as registry_module
 
@@ -676,5 +678,5 @@ class TestProviderModelsDoesNotInstantiate:
             "_construct",
             classmethod(_boom),
         )
-        response = api_client.get("/api/providers/openai/models")
+        response = user_client.get("/api/providers/openai/models")
         assert response.status_code == 200

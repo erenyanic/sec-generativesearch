@@ -126,7 +126,8 @@ Every command that reads or writes filings needs PostgreSQL at this release's sc
 | `DB_DEPLOYMENT_PROFILE`       | `local` | `local`, `team`, or `cloud` — fills in hardened per-profile defaults                                    |
 | `DB_COLUMN_MASTER_KEY_FILE`   | unset   | The column master key's file; the API refuses to start without it                                       |
 | `DB_MAX_FILINGS`              | `2500`  | Corpus ceiling                                                                                          |
-| `API_KEY` / `API_ADMIN_KEY`   | unset   | Read-tier and admin-tier API keys; unset = auth disabled (local only)                                   |
+| `API_AUTH_PEPPER_FILE`        | unset   | A secret file; signing in needs it, and the API refuses every request without an account                |
+| `API_KEY` / `API_ADMIN_KEY`   | unset   | Shared keys asked for on top of the account when set; they open nothing by themselves                   |
 | `API_EDGAR_SESSION_REQUIRED`  | `false` | Require per-session EDGAR identity (recommended for shared servers)                                     |
 | `LOG_REDACT_QUERIES`          | `false` | Hash query text, tickers and accession numbers before they reach the logs                               |
 
@@ -152,6 +153,12 @@ See [`.env.example`](.env.example) for every variable with descriptions.
 uvicorn sec_generative_search.api.app:create_app --factory --reload --host 127.0.0.1 --port 8000
 ```
 
+Every route except the health check and signing in needs an account. Create the first one, an admin, on the server; the command prints a one-time link to choose a password (it needs the web UI, step 3):
+
+```bash
+sec-rag account first-admin <username> --url http://localhost:3000
+```
+
 ### 2. Ingest a filing and ask a question (CLI)
 
 ```bash
@@ -159,7 +166,7 @@ sec-rag ingest add AAPL --form 10-K --count 1
 sec-rag rag query "What were Apple's main risk factors?"
 ```
 
-### 3. (Optional) Start the web UI
+### 3. Start the web UI
 
 ```bash
 cd frontend
@@ -168,7 +175,7 @@ pnpm install
 pnpm dev                                          # webpack dev server on :3000
 ```
 
-Open `http://localhost:3000`. The SPA prompts for your API/admin keys via `WelcomeGate`.
+Open the link from step 1, choose a password, then sign in at `http://localhost:3000`. Before the sign-in, `WelcomeGate` asks for the API and admin keys; when none is set, any two values pass.
 
 ---
 
@@ -288,7 +295,9 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 
 | Control                                                                       | What it closes                                                                                       |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Two-tier API key (`API_KEY` + `API_ADMIN_KEY`)                                | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
+| A role for every route, read from the database on every request               | No account, no data; deleting filings and managing users need an admin, and a demotion counts at once. |
+| Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault; admins see all tasks. |
+| Two-tier API key (`API_KEY` + `API_ADMIN_KEY`), on top of the account          | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
 | Per-user vault (PBKDF2 → HKDF → AES-GCM)                                      | The server never holds your password or key-encryption key; provider keys are encrypted client-side. |
 | Stored provider keys column-encrypted (AES-256-GCM, envelope keys)            | A database dump, backup or SQL read without the master-key file yields no stored provider key.       |
 | Queries and chat never persisted                                              | No on-disk record of which companies you researched or what you asked.                               |
@@ -357,7 +366,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3145 tests, of which 1428 are security-regression locks (`@pytest.mark.security`), and 420 more that need PostgreSQL, 307 of them security locks. **Frontend:** 353 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3152 tests, of which 1435 are security-regression locks (`@pytest.mark.security`), and 427 more that need PostgreSQL, 314 of them security locks. **Frontend:** 357 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

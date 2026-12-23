@@ -1,10 +1,15 @@
-"""Per-route rate-limit + request-size policy table.
+"""The route policy table: who may call each route, its rate bucket, its body cap.
 
-Single source of truth consulted by both
-:class:`~sec_generative_search.api.middleware.RateLimitMiddleware`
-(via ``_rate_category_for_scope``) and
-:class:`~sec_generative_search.api.middleware.ContentSizeLimitMiddleware`
-(per-route body cap).
+Single source of truth consulted by
+
+- :func:`~sec_generative_search.api.dependencies.enforce_route_role`
+  (the role; rule A, D28),
+- :class:`~sec_generative_search.api.middleware.RateLimitMiddleware`
+  (via ``_rate_category_for_scope``),
+- :class:`~sec_generative_search.api.middleware.ContentSizeLimitMiddleware`
+  (per-route body cap), and
+- :class:`~sec_generative_search.api.middleware.SecurityHeadersMiddleware`
+  (``Cache-Control: no-store`` on every route that needs an account).
 
 Design notes
 ------------
@@ -15,6 +20,9 @@ Design notes
   deployments under no-one's audit.  The schema-layer bounds in
   ``api/schemas.py`` defend content semantics; this defends memory
   before any handler runs.
+- **Every route has an entry.** A route without one needs an admin
+  (:data:`DEFAULT_POLICY`), so forgetting an entry closes the route instead
+  of opening it; ``tests/api/test_security_route_inventory.py`` fails too.
 - Per-route caps are **upper bounds**, not the operator-facing rate
   limits — those still live in ``ApiSettings.rate_limit_*``.  The
   table maps each route to a category name, and the rate limiter
@@ -32,12 +40,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum
 
 __all__ = [
     "DEFAULT_POLICY",
     "ROUTE_POLICIES",
     "RoutePolicy",
+    "RouteRole",
     "all_rate_categories",
+    "find_policy",
     "resolve_policy",
 ]
 
@@ -47,9 +58,22 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
+class RouteRole(StrEnum):
+    """Who may call a route."""
+
+    #: No account needed.  Making a route anonymous is a security decision.
+    ANONYMOUS = "anonymous"
+    #: Any signed-in account, for its own rows.
+    USER = "user"
+    #: An account with the admin role, read from PostgreSQL on every request.
+    ADMIN = "admin"
+
+
 @dataclass(frozen=True, slots=True)
 class RoutePolicy:
     """Effective per-route policy.
+
+    ``role`` has no default: every entry states who may call its route.
 
     ``rate_category=None`` means the route is exempt from the rate
     limiter (currently only ``/api/health``).  ``max_body_bytes`` is
@@ -57,6 +81,7 @@ class RoutePolicy:
     running tally of streamed body bytes.
     """
 
+    role: RouteRole
     rate_category: str | None
     max_body_bytes: int
 
@@ -70,11 +95,10 @@ _KIB = 1024
 _MIB = 1024 * 1024
 
 
-# Fallback for any path not matched by the table.  The ``general``
-# rate bucket and the historical 1 MiB cap are deliberately preserved
-# so unmatched future routes inherit the same envelope today's code
-# enforces.
-DEFAULT_POLICY = RoutePolicy(rate_category="general", max_body_bytes=1 * _MIB)
+# Fallback for any path not matched by the table.  Admin only, so a route
+# that somebody forgot to list is closed.  The ``general`` rate
+# bucket and the historical 1 MiB cap are deliberately preserved.
+DEFAULT_POLICY = RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _MIB)
 
 
 # Each entry: ``(path_prefix, method or None, policy)``.
@@ -89,45 +113,60 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     # liveness probe storm cannot trigger 429 on the very signal that
     # tells the orchestrator the API is alive.  The body cap still
     # applies and rejects spurious large declared payloads.
-    ("/api/health", None, RoutePolicy(rate_category=None, max_body_bytes=1 * _KIB)),
+    (
+        "/api/health",
+        None,
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category=None, max_body_bytes=1 * _KIB),
+    ),
     # The session's EDGAR identity: a name and an address (rejected at the
     # schema layer for control characters).
     (
         "/api/session/edgar",
         None,
-        RoutePolicy(rate_category="session", max_body_bytes=4 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="session", max_body_bytes=4 * _KIB),
     ),
     # User-tier authentication. ``login`` + ``login-params`` are the
     # brute-force surface — kept under a tight per-IP bucket (default
     # 5 rpm) AND a per-username sliding window enforced inside the
     # route handler (default 3 rpm). Both must allow the request.
-    # ``password`` and ``session`` (DELETE / sign-out) are authenticated
-    # follow-ups and ride the ``session`` bucket — they are not the
-    # online-guess surface.
+    # ``password``, ``session`` (DELETE / sign-out) and ``sessions`` ride the
+    # ``session`` bucket — they are not the online-guess surface. Signing out
+    # needs no live session: it also clears the cookie of an ended one.
     (
         "/api/auth/login-params",
         "POST",
-        RoutePolicy(rate_category="login", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category="login", max_body_bytes=1 * _KIB),
     ),
     (
         "/api/auth/login",
         "POST",
-        RoutePolicy(rate_category="login", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category="login", max_body_bytes=1 * _KIB),
     ),
     (
         "/api/auth/password",
         "POST",
-        RoutePolicy(rate_category="session", max_body_bytes=4 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="session", max_body_bytes=4 * _KIB),
     ),
     (
         "/api/auth/session",
         "DELETE",
-        RoutePolicy(rate_category="session", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category="session", max_body_bytes=1 * _KIB),
     ),
     (
         "/api/auth/sessions",
         "DELETE",
-        RoutePolicy(rate_category="session", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="session", max_body_bytes=1 * _KIB),
+    ),
+    # Completing an enrolment: the signed one-time link is the proof.
+    (
+        "/api/auth/enrol",
+        "POST",
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category="general", max_body_bytes=1 * _MIB),
+    ),
+    (
+        "/api/auth/vault",
+        "POST",
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _MIB),
     ),
     # Admin user management. ``delete`` bucket reuses the
     # destructive-tier rate so a leaking admin key cannot churn user
@@ -135,22 +174,23 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/admin/users",
         None,
-        RoutePolicy(rate_category="delete", max_body_bytes=4 * _KIB),
+        RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=4 * _KIB),
     ),
-    # Scheduled demo reset (F27): token-gated POST with no body. Rides the
+    # Scheduled demo reset (F27): no account, because the route checks its own
+    # token (``verify_demo_reset_token``) until WI-2.10 deletes it. Rides the
     # destructive ``delete`` bucket like every other corpus-wide write; a
     # 1 KiB cap refuses a body the route never reads.
     (
         "/api/admin/demo-reset",
         "POST",
-        RoutePolicy(rate_category="delete", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category="delete", max_body_bytes=1 * _KIB),
     ),
     # Provider-key validation: bound generously above the worst-case
     # envelope (provider slug + bearer key + optional model name).
     (
         "/api/providers/validate",
         "POST",
-        RoutePolicy(rate_category="validate", max_body_bytes=16 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="validate", max_body_bytes=16 * _KIB),
     ),
     # Catalogue refresh trigger: admin-gated POST with no body. It drives an
     # outbound HTTPS fetch, so it rides the destructive ``delete`` bucket — a
@@ -161,7 +201,14 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/providers/catalogue",
         "POST",
-        RoutePolicy(rate_category="delete", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=1 * _KIB),
+    ),
+    # Provider health: what the installation's calls ran into. MUST precede the
+    # ``/api/providers`` GET entry.
+    (
+        "/api/providers/health",
+        "GET",
+        RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Provider catalogue: read-tier GET with no body. Tight cap defends
     # against declared-Content-Length probes against an authenticated
@@ -170,7 +217,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/providers",
         "GET",
-        RoutePolicy(rate_category="general", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Retrieval-only search.  Query is ≤ 1024 chars at the schema
     # layer; list filters are ≤ 50 entries.  32 KiB clears that with
@@ -178,30 +225,44 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/search",
         "POST",
-        RoutePolicy(rate_category="search", max_body_bytes=32 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="search", max_body_bytes=32 * _KIB),
     ),
     # RAG endpoints: ``/plan`` carries only the raw query envelope;
     # ``/query`` and ``/stream`` carry the full ``QueryPlanSchema``.
     (
         "/api/rag/plan",
         "POST",
-        RoutePolicy(rate_category="rag", max_body_bytes=16 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="rag", max_body_bytes=16 * _KIB),
     ),
     (
         "/api/rag/query",
         "POST",
-        RoutePolicy(rate_category="rag", max_body_bytes=64 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="rag", max_body_bytes=64 * _KIB),
     ),
     (
         "/api/rag/stream",
         "POST",
-        RoutePolicy(rate_category="rag", max_body_bytes=64 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="rag", max_body_bytes=64 * _KIB),
+    ),
+    # Following and cancelling ingest tasks. Whose tasks is the route's check
+    # (``may_reach_task``): one's own, or anyone's for an admin (D3).
+    (
+        "/api/ingest/tasks",
+        None,
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
+    ),
+    # The WebSocket for live progress. The HTTP gate and limits do not see it;
+    # the route itself asks for the session and the task's owner.
+    (
+        "/ws/ingest",
+        None,
+        RoutePolicy(RouteRole.USER, rate_category=None, max_body_bytes=1 * _KIB),
     ),
     # Ingestion surface; rate bucket preserved.
     (
         "/api/ingest",
         "POST",
-        RoutePolicy(rate_category="ingest", max_body_bytes=64 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="ingest", max_body_bytes=64 * _KIB),
     ),
     # Filings: destructive POSTs (longer prefix MUST come before
     # ``/api/filings``).  Bulk-delete carries a filter envelope only;
@@ -210,30 +271,30 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/filings/delete-by-ids",
         "POST",
-        RoutePolicy(rate_category="delete", max_body_bytes=64 * _KIB),
+        RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=64 * _KIB),
     ),
     (
         "/api/filings/bulk-delete",
         "POST",
-        RoutePolicy(rate_category="delete", max_body_bytes=16 * _KIB),
+        RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=16 * _KIB),
     ),
     # Filings: DELETE verb on any sub-path (single delete + clear-all).
     (
         "/api/filings",
         "DELETE",
-        RoutePolicy(rate_category="delete", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=1 * _KIB),
     ),
     # Filings: read tier (list + detail).
     (
         "/api/filings",
         "GET",
-        RoutePolicy(rate_category="general", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Status snapshot.
     (
         "/api/status",
         None,
-        RoutePolicy(rate_category="general", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Embedder resource introspection.  Read-tier GET with no body —
     # the 1 KiB cap defends against declared-Content-Length probes
@@ -241,7 +302,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/resources",
         None,
-        RoutePolicy(rate_category="general", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Metrics exposition (admin-gated GET, no body). 1 KiB cap defends
     # against declared-Content-Length probes; the route auth is the real
@@ -250,7 +311,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/metrics",
         None,
-        RoutePolicy(rate_category="general", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _KIB),
     ),
 )
 
@@ -263,18 +324,22 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
 def resolve_policy(path: str, method: str) -> RoutePolicy:
     """Return the effective policy for a request.
 
-    First-hit-wins over :data:`ROUTE_POLICIES`.  Unmatched paths
-    inherit :data:`DEFAULT_POLICY` (``general`` rate bucket, 1 MiB
-    body cap) — that includes Swagger / OpenAPI artefacts and any
-    future route added before its policy entry lands.
+    Unmatched paths inherit :data:`DEFAULT_POLICY` (admin only, ``general``
+    rate bucket, 1 MiB body cap) — that includes Swagger / OpenAPI artefacts
+    and any future route added before its policy entry lands.
     """
+    return find_policy(path, method) or DEFAULT_POLICY
+
+
+def find_policy(path: str, method: str) -> RoutePolicy | None:
+    """The table's entry for a request, first hit wins; ``None`` if there is none."""
     for prefix, allowed_method, policy in ROUTE_POLICIES:
         if not _path_matches(path, prefix):
             continue
         if allowed_method is not None and method != allowed_method:
             continue
         return policy
-    return DEFAULT_POLICY
+    return None
 
 
 def _path_matches(path: str, prefix: str) -> bool:

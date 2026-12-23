@@ -40,6 +40,7 @@ from sec_generative_search.core.edgar_identity import (
     InMemorySessionEdgarIdentityStore,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
+from sec_generative_search.core.user_auth import AccountRole
 from tests.conftest import sign_in
 
 # A module-level Depends() handle so test routes can use it as a default
@@ -196,8 +197,8 @@ class TestRegisterEdgarIdentityRoute:
 
 @pytest.mark.security
 class TestClearEdgarIdentityRoute:
-    def test_clear_with_no_cookie_is_idempotent(self, api_client: TestClient) -> None:
-        response = api_client.delete("/api/session/edgar")
+    def test_clear_without_an_identity_is_idempotent(self, user_client: TestClient) -> None:
+        response = user_client.delete("/api/session/edgar")
         assert response.status_code == 200
         assert response.json() == {"cleared": False}
 
@@ -243,7 +244,10 @@ class TestSessionLifecycleClearsEdgarIdentity:
 
 
 def _resolve(client: TestClient, app: FastAPI) -> EdgarIdentity:
-    """Trigger ``get_edgar_identity`` indirectly via a one-off route."""
+    """Trigger ``get_edgar_identity`` indirectly via a one-off route.
+
+    The route is not in the policy table, so only an admin may call it.
+    """
 
     @app.get("/_test/edgar")
     def _peek(identity: EdgarIdentity = _GET_EDGAR_IDENTITY) -> dict[str, str]:
@@ -260,7 +264,7 @@ def _resolve(client: TestClient, app: FastAPI) -> EdgarIdentity:
 class TestEdgarIdentityResolverChain:
     def test_header_tier_wins(self, api_client: TestClient, api_app: FastAPI) -> None:
         # Even with a session-stored identity, the header takes priority.
-        sign_in(api_client)
+        sign_in(api_client, role=AccountRole.ADMIN)
         api_client.post(
             "/api/session/edgar",
             json={"name": "Session", "email": "session@example.com"},
@@ -280,7 +284,7 @@ class TestEdgarIdentityResolverChain:
             assert identity.json()["name"] == "Header"
 
     def test_session_tier_when_no_header(self, api_client: TestClient, api_app: FastAPI) -> None:
-        sign_in(api_client)
+        sign_in(api_client, role=AccountRole.ADMIN)
         api_client.post(
             "/api/session/edgar",
             json={"name": "Session", "email": "session@example.com"},
@@ -296,7 +300,8 @@ class TestEdgarIdentityResolverChain:
         monkeypatch.setenv("EDGAR_IDENTITY_NAME", "AdminEnv")
         monkeypatch.setenv("EDGAR_IDENTITY_EMAIL", "admin@example.com")
         client = api_client_factory(API_EDGAR_SESSION_REQUIRED="false")
-        # No session, no headers — admin env wins.
+        sign_in(client, role=AccountRole.ADMIN)
+        # No registered identity, no headers — admin env wins.
         resolved = _resolve(client, client.app)
         assert resolved == EdgarIdentity(name="AdminEnv", email="admin@example.com")
 
@@ -308,6 +313,7 @@ class TestEdgarIdentityResolverChain:
         monkeypatch.setenv("EDGAR_IDENTITY_NAME", "AdminEnv")
         monkeypatch.setenv("EDGAR_IDENTITY_EMAIL", "admin@example.com")
         client = api_client_factory(API_EDGAR_SESSION_REQUIRED="true")
+        sign_in(client, role=AccountRole.ADMIN)
 
         # Stand up the helper route on this fresh app.
         @client.app.get("/_test/edgar")
@@ -330,6 +336,7 @@ class TestEdgarIdentityResolverChain:
         monkeypatch.delenv("EDGAR_IDENTITY_NAME", raising=False)
         monkeypatch.delenv("EDGAR_IDENTITY_EMAIL", raising=False)
         client = api_client_factory(API_EDGAR_SESSION_REQUIRED="false")
+        sign_in(client, role=AccountRole.ADMIN)
 
         @client.app.get("/_test/edgar")
         def _peek(
@@ -362,7 +369,7 @@ class TestEdgarIdentityNeverLogged:
         package_logger.propagate = True
         try:
             with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
-                sign_in(api_client)
+                sign_in(api_client, role=AccountRole.ADMIN)
                 api_client.post(
                     "/api/session/edgar",
                     json={"name": sentinel_name, "email": sentinel_email},

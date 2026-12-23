@@ -2,9 +2,8 @@
 //
 // What this test file pins:
 //
-//   1. Probe semantics — a 503 `user_tier_disabled` envelope MUST pass
-//      through to children (Scenario A operator-only). A 200 from
-//      `loginParamsRequest` puts the gate into the "locked" state.
+//   1. Probe semantics — whatever the probe answers, the app stays closed
+//      until somebody signs in; a failure shows its message.
 //   2. The form derives material client-side (via `loginUser`), POSTs
 //      to /api/auth/login, and unlocks the vault. The PASSWORD MUST
 //      NEVER appear in any captured fetch payload.
@@ -52,7 +51,7 @@ beforeEach(() => {
 });
 
 describe("LoginGate — probe", () => {
-  it("renders children when the backend reports user_tier_disabled (503)", async () => {
+  it("[D28] keeps the app closed when accounts are not set up (503)", async () => {
     vi.spyOn(apiModule, "loginParamsRequest").mockRejectedValue(
       new apiModule.ApiError(503, "user_tier_disabled", "feature unavailable"),
     );
@@ -62,10 +61,9 @@ describe("LoginGate — probe", () => {
       </LoginGate>,
     );
     await waitFor(() => {
-      expect(screen.getByText("dashboard-content")).toBeInTheDocument();
+      expect(screen.getByRole("alert")).toHaveTextContent("feature unavailable");
     });
-    // Form is NOT shown when the user tier is disabled.
-    expect(screen.queryByLabelText(/User sign-in/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("dashboard-content")).not.toBeInTheDocument();
   });
 
   it("renders the sign-in form when probe succeeds (user tier enabled)", async () => {

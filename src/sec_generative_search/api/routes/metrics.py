@@ -8,10 +8,8 @@ and provider-failure counters.
 
 Security contract:
 
-    - **Admin-gated.** Wired with :func:`admin_route_dependencies` —
-      both ``X-API-Key`` and ``X-Admin-Key`` are required (read tier
-      rejects first, so an admin-key-only probe surfaces ``401`` not
-      ``403``). Observability is an operator surface, never public.
+    - **Admin only** (the route policy table), and until WI-2.9 both shared
+      keys as well, where they are set. Machines get a token at WI-2.5.
     - **Content-free body.** The exposition only ever contains the
       content-free, cardinality-bounded labels the metrics facade
       admits (provider / model / kind / pricing_tier / error_type).

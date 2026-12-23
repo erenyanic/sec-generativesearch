@@ -36,14 +36,13 @@ from typing import Any
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.providers.base import BaseEmbeddingProvider
 from sec_generative_search.providers.local import LocalEmbeddingProvider
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Stubs
@@ -159,7 +158,7 @@ def resources_app_factory(monkeypatch: pytest.MonkeyPatch):
 class TestHostedEmbedderShape:
     def test_hosted_collapses_to_no_op_shape(self, resources_app_factory) -> None:
         app = resources_app_factory(embedder=_HostedEmbedderStub())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.get("/api/resources/gpu")
         assert response.status_code == 200
@@ -176,7 +175,7 @@ class TestHostedEmbedderShape:
 
     def test_response_field_set_is_pinned(self, resources_app_factory) -> None:
         app = resources_app_factory(embedder=_HostedEmbedderStub())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         body = client.get("/api/resources/gpu").json()
 
         # A future field addition on :class:`GpuStatusResponse` should
@@ -209,7 +208,7 @@ class TestLocalEmbedderShape:
             loader=_fake_st_loader,
         )
         app = resources_app_factory(embedder=local)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         body = client.get("/api/resources/gpu").json()
         assert body["is_local"] is True
@@ -242,7 +241,7 @@ class TestLocalEmbedderShape:
         local._mark_used()
 
         app = resources_app_factory(embedder=local)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         body = client.get("/api/resources/gpu").json()
         assert body["is_local"] is True
@@ -270,7 +269,7 @@ class TestLocalEmbedderShape:
             loader=_counting_loader,
         )
         app = resources_app_factory(embedder=local)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         assert load_calls == 0
         for _ in range(5):
@@ -292,7 +291,7 @@ class TestResourcesAuthGate:
             embedder=_HostedEmbedderStub(),
             env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         unauthed = client.get("/api/resources/gpu")
         assert unauthed.status_code == 401
@@ -317,7 +316,7 @@ class TestResourcesAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         admin_only = client.get(
             "/api/resources/gpu",
@@ -347,7 +346,7 @@ class TestResourcesPrivacy:
         local._mark_used()
 
         app = resources_app_factory(embedder=local)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         raw = client.get("/api/resources/gpu").text
 
         # No HF token / API key value reaches the wire.
@@ -376,7 +375,7 @@ class TestResourcesPrivacy:
         time.sleep(0.02)
 
         app = resources_app_factory(embedder=local)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         body = client.get("/api/resources/gpu").json()
 
         # Elapsed must be small and non-negative; the raw monotonic

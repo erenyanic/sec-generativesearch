@@ -17,7 +17,7 @@ Coverage focuses on:
       ``final``;
     - heartbeat emission on inter-event gaps (forced via a tiny
       monkey-patched heartbeat interval);
-    - response headers (``text/event-stream``, ``Cache-Control: no-cache``,
+    - response headers (``text/event-stream``, ``Cache-Control: no-store``,
       ``X-Accel-Buffering: no``);
     - pre-stream errors map to HTTP envelopes (unknown provider,
       missing key) — they MUST NOT open the SSE response;
@@ -40,10 +40,10 @@ from datetime import date
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
 from sec_generative_search.api.app import create_app
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
@@ -64,7 +64,7 @@ from sec_generative_search.core.types import (
 from sec_generative_search.rag.modes import AnswerMode
 from sec_generative_search.rag.orchestrator import StreamEvent
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # In-process stubs
@@ -302,7 +302,7 @@ class TestRagStreamHappyPath:
             StreamEvent(final=_default_final_result()),
         ]
         app, _build, _orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/rag/stream",
@@ -312,7 +312,7 @@ class TestRagStreamHappyPath:
 
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
-        assert response.headers["cache-control"] == "no-cache"
+        assert response.headers["cache-control"] == "no-store"
         assert response.headers["x-accel-buffering"] == "no"
 
         frames = _parse_sse_frames(response.text)
@@ -347,7 +347,7 @@ class TestRagStreamHappyPath:
     def test_orchestrator_receives_lifted_plan(self, rag_stream_app_factory) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         client.post(
             "/api/rag/stream",
@@ -366,7 +366,7 @@ class TestRagStreamHappyPath:
         # the worker-thread helper into generate_stream.
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         client.post(
             "/api/rag/stream",
             json={
@@ -385,7 +385,7 @@ class TestRagStreamHappyPath:
     def test_body_mode_overrides_plan(self, rag_stream_app_factory) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload(), "mode": "extractive"},
@@ -396,7 +396,7 @@ class TestRagStreamHappyPath:
     def test_header_resolver_forwards_user_key(self, rag_stream_app_factory) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, build, _orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         secret = "sk-USER-PROVIDED-KEY-1234"  # pragma: allowlist secret
         client.post(
             "/api/rag/stream",
@@ -431,7 +431,7 @@ class TestRagStreamRefusal:
             StreamEvent(final=refusal_result),
         ]
         app, _build, _orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/rag/stream",
@@ -493,7 +493,7 @@ class TestRagStreamHeartbeat:
             lambda **kwargs: slow_orch,
         )
 
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -516,7 +516,7 @@ class TestRagStreamHeartbeat:
 class TestRagStreamPreStreamErrors:
     def test_unknown_provider_400_http(self, rag_stream_app_factory) -> None:
         app, _build, _orch = rag_stream_app_factory(events=[])
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload(), "provider": "definitely-not-real"},
@@ -530,7 +530,7 @@ class TestRagStreamPreStreamErrors:
         app, _build, _orch = rag_stream_app_factory(
             build_raise=ConfigurationError("no key resolved"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -553,7 +553,7 @@ class TestRagStreamInStreamErrors:
             events=events,
             raise_after=ProviderAuthError("rejected mid-stream"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -572,7 +572,7 @@ class TestRagStreamInStreamErrors:
             events=[],
             raise_after=ProviderRateLimitError("upstream limited"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -594,7 +594,7 @@ class TestRagStreamInStreamErrors:
             events=[],
             raise_after=ProviderConnectionError("could not reach endpoint"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -613,7 +613,7 @@ class TestRagStreamInStreamErrors:
             events=[],
             raise_after=ProviderError("transport blew up"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -628,7 +628,7 @@ class TestRagStreamInStreamErrors:
             events=[],
             raise_after=GenerationError("citation parse failed"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -643,7 +643,7 @@ class TestRagStreamInStreamErrors:
             events=[],
             raise_after=RuntimeError("unmapped"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -662,13 +662,13 @@ class TestRagStreamInStreamErrors:
 class TestRagStreamSchemaGuards:
     def test_missing_plan_rejected(self, rag_stream_app_factory) -> None:
         app, _build, _orch = rag_stream_app_factory(events=[])
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/rag/stream", json={})
         assert response.status_code == 422
 
     def test_bad_mode_rejected(self, rag_stream_app_factory) -> None:
         app, _build, _orch = rag_stream_app_factory(events=[])
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload(), "mode": "creative"},
@@ -693,7 +693,7 @@ class TestRagStreamPrivacyContract:
             StreamEvent(final=_default_final_result(citations=[])),
         ]
         app, _build, _orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -726,7 +726,7 @@ class TestRagStreamPrivacyContract:
             events=[],
             raise_after=ProviderError("kaboom"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         secret = "sk-NEVER-ECHO-ME-1234"  # pragma: allowlist secret
         response = client.post(
             "/api/rag/stream",
@@ -750,7 +750,7 @@ class TestRagStreamAuthGate:
             events=events,
             env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         unauthed = client.post(
             "/api/rag/stream",
@@ -779,7 +779,7 @@ class TestRagStreamAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -832,7 +832,7 @@ class TestRagStreamHistory:
             StreamEvent(final=_default_final_result(citations=[])),
         ]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         with client.stream(
             "POST",
@@ -862,7 +862,7 @@ class TestRagStreamHistory:
     def test_history_omitted_becomes_none(self, rag_stream_app_factory) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         with client.stream(
             "POST",
@@ -880,7 +880,7 @@ class TestRagStreamHistory:
         rag_stream_app_factory,
     ) -> None:
         app, _build, _orch = rag_stream_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         body = {
             "plan": _sample_plan_payload(),
             "history": [{"query": f"q{i}", "answer": f"a{i}"} for i in range(11)],
@@ -899,7 +899,7 @@ class TestRagStreamHistoryPrivacyContract:
     ) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, _orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -949,7 +949,7 @@ class TestRagStreamRoutingHints:
     def test_hints_forwarded_for_openrouter(self, rag_stream_app_factory) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with client.stream(
             "POST",
             "/api/rag/stream",
@@ -981,7 +981,7 @@ class TestRagStreamRoutingHints:
         # SSE response body so the client can treat the failure as
         # do-not-retry (the SSE path is reserved for in-stream errors).
         app, _build, orch = rag_stream_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={
@@ -1003,7 +1003,7 @@ class TestRagStreamRoutingHints:
     ) -> None:
         events = [StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, _orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
         package_logger.propagate = True
@@ -1059,7 +1059,7 @@ class TestRagStreamClientLifecycle:
     def test_client_closed_after_stream_completes(self, rag_stream_app_factory) -> None:
         events = [StreamEvent(delta="Hello "), StreamEvent(final=_default_final_result())]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -1074,7 +1074,7 @@ class TestRagStreamClientLifecycle:
             events=[StreamEvent(delta="partial ")],
             raise_after=ProviderRateLimitError("upstream limited"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={"plan": _sample_plan_payload()},
@@ -1093,7 +1093,7 @@ class TestRagStreamClientLifecycle:
         # before the producer thread starts; the route's ``except`` guard must
         # still close the client.
         app, _build, orch = rag_stream_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/stream",
             json={
@@ -1157,7 +1157,7 @@ class _LongStreamOrch:
             self.teardown.record("generator.finally")
 
 
-def _stream_scope(body: bytes, *, spec_version: str) -> dict[str, Any]:
+def _stream_scope(body: bytes, *, spec_version: str, session_id: str) -> dict[str, Any]:
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": spec_version},
@@ -1173,6 +1173,7 @@ def _stream_scope(body: bytes, *, spec_version: str) -> dict[str, Any]:
             (b"content-type", b"application/json"),
             (b"content-length", str(len(body)).encode()),
             (b"x-provider-key-openai", b"sk-key-123"),  # pragma: allowlist secret
+            (b"cookie", f"{SESSION_COOKIE_NAME}={session_id}".encode()),
         ],
         "client": ("127.0.0.1", 50000),
         "server": ("testserver", 443),
@@ -1227,7 +1228,11 @@ async def _stream_then_disconnect(app: Any, *, how: str, teardown: _TeardownLog)
                 if how == "listener_mid_send":
                     await asyncio.sleep(0.2)
 
-    scope = _stream_scope(body, spec_version="2.4" if how == "send_raises" else "2.3")
+    scope = _stream_scope(
+        body,
+        spec_version="2.4" if how == "send_raises" else "2.3",
+        session_id=app.state.session_store.create(1),
+    )
     try:
         await asyncio.wait_for(app(scope, receive, send), timeout=5)
     except ClientDisconnect:
@@ -1302,7 +1307,7 @@ class TestRagStreamClientDisconnect:
     ) -> None:
         events = [StreamEvent(delta="x"), StreamEvent(final=_default_final_result(citations=[]))]
         app, _build, orch = rag_stream_app_factory(events=events)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
             response = client.post(
                 "/api/rag/stream",
@@ -1326,7 +1331,7 @@ class TestRagStreamClientDisconnect:
             events=[StreamEvent(delta="partial ")],
             raise_after=ProviderRateLimitError("upstream limited"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
             _ = client.post(
                 "/api/rag/stream",

@@ -35,10 +35,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from sec_generative_search import __version__
+from sec_generative_search.api.dependencies import enforce_route_role
 from sec_generative_search.api.errors import install_error_handlers
 from sec_generative_search.api.middleware import (
     ContentSizeLimitMiddleware,
@@ -355,6 +356,8 @@ def create_app() -> FastAPI:
         redoc_url=None if is_protected else "/redoc",
         openapi_url=None if is_protected else "/openapi.json",
         lifespan=lifespan,
+        # Rule A: every route's role, from the route policy table.
+        dependencies=[Depends(enforce_route_role)],
     )
 
     install_error_handlers(app)

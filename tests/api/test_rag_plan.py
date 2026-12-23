@@ -34,7 +34,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.config.settings import reload_settings
@@ -50,7 +49,7 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.rag.modes import AnswerMode
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Stubs for build_llm_provider + understand_query
@@ -210,7 +209,7 @@ def _sample_plan() -> QueryPlan:
 class TestRagPlanDelegation:
     def test_returns_plan_for_valid_query(self, rag_app_factory) -> None:
         app, _build, understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/rag/plan",
@@ -234,7 +233,7 @@ class TestRagPlanDelegation:
 
     def test_response_strips_internal_only_fields(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -259,7 +258,7 @@ class TestRagPlanDelegation:
     ) -> None:
         monkeypatch.setenv("LLM_DEFAULT_PROVIDER", "openai")
         app, build, _understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/rag/plan",
@@ -273,7 +272,7 @@ class TestRagPlanDelegation:
 
     def test_body_model_overrides_settings(self, rag_app_factory) -> None:
         app, _build, understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post(
             "/api/rag/plan",
@@ -287,7 +286,7 @@ class TestRagPlanDelegation:
 
     def test_header_resolver_forwards_user_key(self, rag_app_factory) -> None:
         app, build, _understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         secret = "sk-USER-PROVIDED-KEY-1234"  # pragma: allowlist secret
         client.post(
@@ -310,7 +309,7 @@ class TestRagPlanDelegation:
 class TestRagPlanSchemaGuards:
     def test_missing_query_rejected(self, rag_app_factory) -> None:
         app, _build, understand = rag_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/rag/plan", json={})
         assert response.status_code == 422
         # No LLM call must have occurred when the schema rejects the body.
@@ -318,19 +317,19 @@ class TestRagPlanSchemaGuards:
 
     def test_empty_query_rejected(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/rag/plan", json={"query": ""})
         assert response.status_code == 422
 
     def test_oversize_query_rejected(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/rag/plan", json={"query": "x" * 2000})
         assert response.status_code == 422
 
     def test_uppercase_provider_rejected(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any", "provider": "OPENAI"},
@@ -339,7 +338,7 @@ class TestRagPlanSchemaGuards:
 
     def test_unknown_field_rejected(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any", "depth": 7},
@@ -355,7 +354,7 @@ class TestRagPlanSchemaGuards:
 class TestRagPlanErrorMapping:
     def test_unknown_provider_400(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any", "provider": "definitely-not-real"},
@@ -367,7 +366,7 @@ class TestRagPlanErrorMapping:
         app, _build, _understand = rag_app_factory(
             build_raise=ConfigurationError("no key resolved"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -382,7 +381,7 @@ class TestRagPlanErrorMapping:
         app, _build, _understand = rag_app_factory(
             understand_raise=ProviderAuthError("rejected by upstream"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -395,7 +394,7 @@ class TestRagPlanErrorMapping:
         app, _build, _understand = rag_app_factory(
             understand_raise=ProviderRateLimitError("upstream limited"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -410,7 +409,7 @@ class TestRagPlanErrorMapping:
         app, _build, _understand = rag_app_factory(
             understand_raise=ProviderTimeoutError("timed out"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -424,7 +423,7 @@ class TestRagPlanErrorMapping:
         app, _build, _understand = rag_app_factory(
             understand_raise=ProviderConnectionError("could not reach endpoint"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -440,7 +439,7 @@ class TestRagPlanErrorMapping:
         app, _build, _understand = rag_app_factory(
             understand_raise=ProviderError("transport blew up"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -463,7 +462,7 @@ class TestRagPlanPrivacyContract:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         app, _build, _understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -490,7 +489,7 @@ class TestRagPlanPrivacyContract:
         app, _build, _understand = rag_app_factory(
             understand_raise=ProviderError("transport blew up"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         secret = "sk-NEVER-ECHO-ME-1234"  # pragma: allowlist secret
         response = client.post(
             "/api/rag/plan",
@@ -513,7 +512,7 @@ class TestRagPlanAuthGate:
             plan=_sample_plan(),
             env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         unauthed = client.post(
             "/api/rag/plan",
@@ -541,7 +540,7 @@ class TestRagPlanAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},
@@ -573,7 +572,7 @@ class TestRagPlanRateLimitClassification:
             plan=_sample_plan(),
             env={"API_RATE_LIMIT_RAG": "3"},
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         statuses: list[int] = []
         for _ in range(6):
             r = client.post(
@@ -592,7 +591,7 @@ class TestRagPlanClientLifecycle:
 
     def test_client_closed_after_success(self, rag_app_factory) -> None:
         app, _build, understand = rag_app_factory(plan=_sample_plan())
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "What are AAPL's iPhone segment risks?"},
@@ -605,7 +604,7 @@ class TestRagPlanClientLifecycle:
         app, _build, understand = rag_app_factory(
             understand_raise=ProviderRateLimitError("upstream limited"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/rag/plan",
             json={"query": "any"},

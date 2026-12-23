@@ -36,6 +36,7 @@ from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from sec_generative_search.api.app import create_app
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
@@ -46,7 +47,7 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.core.types import ContentType, RetrievalResult
 from sec_generative_search.search.retrieval import RetrievalService
-from tests.conftest import MemorySessions
+from tests.conftest import MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # In-process retrieval stub
@@ -157,7 +158,7 @@ class TestSearchDelegation:
     def test_returns_hits_for_valid_query(self, search_app_factory) -> None:
         results = [_result(chunk_id="chunk-A"), _result(chunk_id="chunk-B")]
         app, service = search_app_factory(results=results)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post("/api/search", json={"query": "revenue concentration risk"})
 
@@ -170,7 +171,7 @@ class TestSearchDelegation:
 
     def test_forwards_every_documented_filter(self, search_app_factory) -> None:
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         client.post(
             "/api/search",
@@ -206,7 +207,7 @@ class TestSearchDelegation:
 
     def test_omitted_optional_fields_pass_none(self, search_app_factory) -> None:
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         client.post("/api/search", json={"query": "minimum body"})
 
@@ -226,7 +227,7 @@ class TestSearchDelegation:
 
     def test_response_strips_internal_only_fields(self, search_app_factory) -> None:
         app, _service = search_app_factory(results=[_result(chunk_id="chunk-1", rerank_score=0.91)])
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         response = client.post("/api/search", json={"query": "any"})
         assert response.status_code == 200
@@ -260,7 +261,7 @@ class TestSearchDelegation:
 class TestSearchSchemaGuards:
     def test_missing_query_rejected(self, search_app_factory) -> None:
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={})
         assert response.status_code == 422
         # Service MUST NOT be touched on a schema-rejected request.
@@ -268,25 +269,25 @@ class TestSearchSchemaGuards:
 
     def test_empty_query_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": ""})
         assert response.status_code == 422
 
     def test_oversize_query_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "x" * 2000})
         assert response.status_code == 422
 
     def test_top_k_upper_bound_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "any", "top_k": 100})
         assert response.status_code == 422
 
     def test_top_k_zero_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "any", "top_k": 0})
         assert response.status_code == 422
 
@@ -295,7 +296,7 @@ class TestSearchSchemaGuards:
         # A cap above 50 is refused so a request cannot ask the service
         # to retain an unbounded slice per section/filing.
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         for cap_field in ("max_per_section", "max_per_filing"):
             response = client.post("/api/search", json={"query": "any", cap_field: 51})
             assert response.status_code == 422
@@ -303,7 +304,7 @@ class TestSearchSchemaGuards:
 
     def test_diversity_cap_negative_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "any", "max_per_section": -1})
         assert response.status_code == 422
 
@@ -313,7 +314,7 @@ class TestSearchSchemaGuards:
         # the candidate-explosion guard: top_k (<=50) * factor (<=10)
         # caps the fetch at 500, so a single request cannot pin Chroma.
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         for value in (0, 11):
             response = client.post(
                 "/api/search",
@@ -324,7 +325,7 @@ class TestSearchSchemaGuards:
 
     def test_min_similarity_out_of_range_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         for value in (-0.5, 1.5):
             response = client.post(
                 "/api/search",
@@ -334,7 +335,7 @@ class TestSearchSchemaGuards:
 
     def test_malformed_iso_date_rejected_at_schema(self, search_app_factory) -> None:
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         # Schema regex rejects "2024/01/01" before the route reaches the
         # service's ``date.fromisoformat`` semantic check.
         response = client.post(
@@ -346,7 +347,7 @@ class TestSearchSchemaGuards:
 
     def test_filter_list_too_long_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/search",
             json={"query": "any", "ticker": [f"T{i}" for i in range(60)]},
@@ -355,7 +356,7 @@ class TestSearchSchemaGuards:
 
     def test_empty_filter_list_rejected(self, search_app_factory) -> None:
         app, _service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/search",
             json={"query": "any", "ticker": []},
@@ -364,7 +365,7 @@ class TestSearchSchemaGuards:
 
     def test_unknown_field_rejected(self, search_app_factory) -> None:
         app, service = search_app_factory()
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         # ``extra="forbid"`` on the base schema catches typos and
         # client-side drift loudly.
         response = client.post(
@@ -385,7 +386,7 @@ class TestSearchErrorMapping:
         app, _service = search_app_factory(
             raise_with=SearchError("Empty retrieval query", details="should not leak to body"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "  whitespace  "})
         assert response.status_code == 400
         body = response.json()
@@ -398,7 +399,7 @@ class TestSearchErrorMapping:
         app, _service = search_app_factory(
             raise_with=ProviderError("upstream embedder broke"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "anything"})
         assert response.status_code == 502
         assert response.json()["error"] == "provider_error"
@@ -407,7 +408,7 @@ class TestSearchErrorMapping:
         app, _service = search_app_factory(
             raise_with=DatabaseError("disk gone", details="stub-detail"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "anything"})
         assert response.status_code == 500
         body = response.json()
@@ -425,7 +426,7 @@ class TestSearchErrorMapping:
 class TestSearchPrivacyContract:
     def test_response_body_does_not_echo_query(self, search_app_factory) -> None:
         app, _service = search_app_factory(results=[_result()])
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         secret_query = "PROPRIETARY-TICKER-WATCHLIST-MNEMONIC-AAA"  # pragma: allowlist secret
         response = client.post("/api/search", json={"query": secret_query})
         # The response MUST NOT carry the raw query — neither in hits
@@ -437,7 +438,7 @@ class TestSearchPrivacyContract:
         app, _service = search_app_factory(
             raise_with=SearchError("Invalid start_date", details="got '2024/13/99'"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         secret_query = "PROPRIETARY-TICKER-WATCHLIST-MNEMONIC-AAA"  # pragma: allowlist secret
         response = client.post("/api/search", json={"query": secret_query})
         assert response.status_code == 400
@@ -453,7 +454,7 @@ class TestSearchPrivacyContract:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         app, _service = search_app_factory(results=[_result()])
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -485,7 +486,7 @@ class TestSearchAuthGate:
             results=[_result()],
             env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
 
         unauthed = client.post("/api/search", json={"query": "any"})
         assert unauthed.status_code == 401
@@ -509,7 +510,7 @@ class TestSearchAuthGate:
                 "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
             },
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post(
             "/api/search",
             json={"query": "any"},
@@ -540,7 +541,7 @@ class TestSearchRateLimitClassification:
             results=[_result()],
             env={"API_RATE_LIMIT_SEARCH": "3"},
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         statuses: list[int] = []
         for _ in range(6):
             r = client.post("/api/search", json={"query": "any"})
@@ -621,7 +622,7 @@ class TestRealRetrievalServiceErrorMapping:
                 details="https://embed.internal.example/v1 returned 500",
             ),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "revenue concentration"})
 
         assert response.status_code == 502
@@ -638,7 +639,7 @@ class TestRealRetrievalServiceErrorMapping:
                 details="sqlite3.OperationalError: database is locked at /app/data/metadata.sqlite",
             ),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "revenue concentration"})
 
         assert response.status_code == 500
@@ -655,7 +656,7 @@ class TestRealRetrievalServiceErrorMapping:
             search_app_factory,
             chroma_raises=RuntimeError("unexpected driver state 0xdeadbeef"),
         )
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "revenue concentration"})
 
         assert response.status_code == 400
@@ -668,7 +669,7 @@ class TestRealRetrievalServiceErrorMapping:
         # is rejected by the service.  The 400 body carries a fixed
         # message — never ``SearchError.details``.
         app = self._app_with_real_service(search_app_factory)
-        client = TestClient(app, base_url="https://testserver")
+        client = signed_in(app)
         response = client.post("/api/search", json={"query": "   "})
 
         assert response.status_code == 400
@@ -727,7 +728,9 @@ class TestForwardedForRateLimitKeying:
         )
         # Wrap OUTSIDE the FastAPI stack, exactly where uvicorn puts it.
         wrapped = ProxyHeadersMiddleware(app, trusted_hosts=trusted_hosts)
-        return TestClient(wrapped, base_url="https://testserver", client=_NGINX_PEER)
+        client = TestClient(wrapped, base_url="https://testserver", client=_NGINX_PEER)
+        client.cookies.set(SESSION_COOKIE_NAME, app.state.session_store.create(1))
+        return client
 
     def _statuses(self, client: TestClient, *, rotate: bool) -> list[int]:
         out: list[int] = []

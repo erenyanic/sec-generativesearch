@@ -25,7 +25,8 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
-from tests.conftest import MemorySessions
+from sec_generative_search.core.user_auth import AccountRole
+from tests.conftest import MemorySessions, signed_in
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +80,18 @@ def api_client(api_app) -> Iterator[TestClient]:
     (the cookiejar refuses to send ``Secure`` cookies over plain HTTP).
     """
     yield TestClient(api_app, base_url="https://testserver")
+
+
+@pytest.fixture
+def user_client(api_app) -> TestClient:
+    """A signed-in ordinary account."""
+    return signed_in(api_app)
+
+
+@pytest.fixture
+def admin_client(api_app) -> TestClient:
+    """A signed-in admin."""
+    return signed_in(api_app, AccountRole.ADMIN)
 
 
 @pytest.fixture
