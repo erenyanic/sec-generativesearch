@@ -56,6 +56,7 @@ __all__ = [
     "envelope",
     "http_error",
     "install_error_handlers",
+    "internal_error",
 ]
 
 
@@ -209,7 +210,18 @@ async def _database_unavailable_handler(
 
 
 async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    """Catch-all: log the exception, return a generic 500 envelope.
+    """The last resort, for a crash outside :class:`CrashMiddleware`.
+
+    Starlette runs this outside every middleware, so its answer has no request
+    ID and no security header.
+    """
+    return internal_error(request.method, request.url.path, exc)
+
+
+def internal_error(method: str, path: str, exc: Exception) -> JSONResponse:
+    """Log an unexpected exception and build the generic 500 envelope.
+
+    Call it while *exc* is being handled: the log line carries its traceback.
 
     The exception text is intentionally NOT surfaced — internal error
     messages routinely include file paths, SQL fragments, and other
@@ -217,8 +229,8 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
     """
     logger.exception(
         "Unhandled exception on %s %s: %s",
-        request.method,
-        request.url.path,
+        method,
+        path,
         type(exc).__name__,
     )
     return JSONResponse(

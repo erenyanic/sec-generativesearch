@@ -183,8 +183,7 @@ class TestRouteAuthTierInventory:
             sign_in(client, role=role)
             r = client.request(method, _concrete_path(path))
             assert r.status_code not in {401, 403}, (method, path, r.text)
-            if r.status_code != 500:  # Starlette's outermost layer answers a crash
-                assert r.headers["cache-control"] == "no-store", path
+            assert r.headers["cache-control"] == "no-store", path
 
     def test_an_anonymous_route_asks_for_no_session(self, sweep_app) -> None:
         for method, path in _http_routes(_ANYONE):

@@ -13,7 +13,10 @@ Covers:
 
 from __future__ import annotations
 
+import json
+
 import pytest
+from pydantic import BaseModel
 
 from sec_generative_search.api.policies import (
     DEFAULT_POLICY,
@@ -21,6 +24,11 @@ from sec_generative_search.api.policies import (
     RoutePolicy,
     all_rate_categories,
     resolve_policy,
+)
+from sec_generative_search.api.schemas import (
+    EnrolmentCompleteRequest,
+    PasswordChangeRequest,
+    VaultUpdateRequest,
 )
 from sec_generative_search.config.settings import ApiSettings
 
@@ -73,6 +81,37 @@ class TestResolvePolicyHappyPaths:
         self, path: str, method: str, min_bytes: int
     ) -> None:
         assert resolve_policy(path, method).max_body_bytes >= min_bytes
+
+
+def _largest(model: type[BaseModel]) -> int:
+    """Bytes of the largest JSON body *model* accepts, every text field at its limit."""
+    body: dict[str, object] = {}
+    for name, field in model.model_fields.items():
+        limits = {type(m).__name__: m for m in field.metadata}
+        body[name] = (
+            "A" * limits["MaxLen"].max_length if "MaxLen" in limits else "pbkdf2-sha256" + "0" * 20
+        )
+    return len(json.dumps(body).encode())
+
+
+class TestVaultBodies:
+    """A route that carries a vault takes the largest one its schema allows."""
+
+    @pytest.mark.decision("D28")
+    @pytest.mark.parametrize(
+        ("path", "model"),
+        [
+            ("/api/auth/enrol", EnrolmentCompleteRequest),
+            ("/api/auth/vault", VaultUpdateRequest),
+            ("/api/auth/password", PasswordChangeRequest),
+        ],
+    )
+    def test_the_cap_fits_the_largest_vault_and_little_more(
+        self, path: str, model: type[BaseModel]
+    ) -> None:
+        largest = _largest(model)
+        assert largest > 65536
+        assert largest <= resolve_policy(path, "POST").max_body_bytes <= 2 * largest
 
 
 class TestPathBoundary:

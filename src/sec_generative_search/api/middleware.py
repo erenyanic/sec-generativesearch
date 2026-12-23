@@ -11,6 +11,8 @@ Components in this module:
       correlation ID and echoes it as ``X-Request-ID``.
     - :class:`SecurityHeadersMiddleware` — pure ASGI; appends fixed
       response headers (CSP, X-Frame-Options, ...).
+    - :class:`CrashMiddleware` — pure ASGI; answers an unexpected
+      exception inside the two above, so a 500 carries their headers.
     - :class:`ContentSizeLimitMiddleware` — pure ASGI; rejects oversize
       bodies before they reach a handler, defends against chunked
       transfer encoding mid-stream.
@@ -59,7 +61,7 @@ from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from sec_generative_search.api.errors import envelope
+from sec_generative_search.api.errors import envelope, internal_error
 from sec_generative_search.api.policies import RoutePolicy, RouteRole, resolve_policy
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.correlation import (
@@ -96,6 +98,7 @@ __all__ = [
     "REQUEST_ID_HEADER",
     "ContentSizeLimitMiddleware",
     "CorrelationIdMiddleware",
+    "CrashMiddleware",
     "OriginCheckMiddleware",
     "RateLimitMiddleware",
     "SecurityHeadersMiddleware",
@@ -284,6 +287,45 @@ class SecurityHeadersMiddleware:
 
 
 # ---------------------------------------------------------------------------
+# Unexpected exceptions
+# ---------------------------------------------------------------------------
+
+
+class CrashMiddleware:
+    """Answer an unexpected exception with the generic 500, like any other answer.
+
+    Starlette's own catch-all runs outside every middleware: its 500 had no
+    request ID, no security header and no ``Cache-Control: no-store``, and its log
+    line no ID.  This layer sits just inside the two that add them.
+
+    Once the response has started there is nothing left to replace, so the
+    exception goes on and the server cuts the connection.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def watch(message: Message) -> None:
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, watch)
+        except Exception as exc:
+            if started:
+                raise
+            response = internal_error(scope.get("method", ""), scope.get("path", ""), exc)
+            await response(scope, receive, send)
+
+
+# ---------------------------------------------------------------------------
 # Content size limit
 # ---------------------------------------------------------------------------
 
@@ -313,7 +355,10 @@ class ContentSizeLimitMiddleware:
     2. *Stream-counting wrapper* — intercepts ``http.request`` messages
        and tallies the bytes received so far.  Rejects mid-stream when
        the tally exceeds the limit, which catches chunked transfer
-       encoding (no ``Content-Length`` header).
+       encoding (no ``Content-Length`` header).  The route never runs: it
+       sees a client that went away, not the end of a shorter body, or a
+       complete JSON document followed by padding would be acted on and
+       then answered 413.
 
     The mid-stream 413 is only substituted while the app has **not yet**
     sent ``http.response.start``.  Every current route reads its whole
@@ -377,12 +422,17 @@ class ContentSizeLimitMiddleware:
 
         async def receive_with_limit() -> Message:
             nonlocal bytes_received, rejected
+            if rejected:
+                return {"type": "http.disconnect"}
             message = await receive()
             if message["type"] == "http.request":
                 bytes_received += len(message.get("body", b""))
                 if bytes_received > effective_max:
                     rejected = True
+            if rejected:
+                if response_started:
                     return {"type": "http.request", "body": b"", "more_body": False}
+                return {"type": "http.disconnect"}
             return message
 
         async def send_with_guard(message: Message) -> None:
@@ -411,7 +461,12 @@ class ContentSizeLimitMiddleware:
                 response_started = True
             await send(message)
 
-        await self.app(scope, receive_with_limit, send_with_guard)
+        try:
+            await self.app(scope, receive_with_limit, send_with_guard)
+        except Exception:
+            # Reading a body that was cut off here may raise; the answer is 413.
+            if not rejected or response_started:
+                raise
 
         # Only issue the 413 when the app never began responding. If the
         # response already started, we cannot override it — the cap was

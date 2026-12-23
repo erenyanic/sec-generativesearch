@@ -8,12 +8,14 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.api.middleware import (
     _SECURITY_HEADERS,
     DEFAULT_MAX_CONTENT_LENGTH,
     ContentSizeLimitMiddleware,
+    CrashMiddleware,
 )
-from tests.conftest import sign_in
+from tests.conftest import sign_in, signed_in
 
 
 @pytest.mark.security
@@ -232,6 +234,54 @@ class TestContentSizeLimitStreamRejection:
         body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
         assert b"payload_too_large" in body
 
+    @pytest.mark.decision("D28")
+    def test_an_oversize_stream_never_reaches_the_route(self, api_app) -> None:
+        """A complete JSON document, then padding past the cap: refused, not acted on."""
+        searched: list[str] = []
+
+        class Service:
+            def retrieve(self, query: str, **_: object) -> list:
+                searched.append(query)
+                return []
+
+        api_app.state.retrieval_service = Service()
+        session_id = api_app.state.session_store.create(1)
+
+        def search(padding: int) -> tuple[int, bytes]:
+            # Message by message: ``TestClient`` would join the chunks into one.
+            chunks = [b'{"query": "revenue"}', *[b" " * 1024] * padding]
+            sent: list[Message] = []
+
+            async def receive() -> Message:
+                if not chunks:
+                    return {"type": "http.disconnect"}
+                return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+
+            async def send(message: Message) -> None:
+                sent.append(message)
+
+            scope: Scope = {
+                "type": "http",
+                "method": "POST",
+                "path": "/api/search",
+                "query_string": b"",
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"cookie", f"{SESSION_COOKIE_NAME}={session_id}".encode()),
+                ],
+                "client": ("test-client", 0),
+            }
+            asyncio.run(api_app(scope, receive, send))
+            (start,) = self._starts(sent)
+            return start["status"], b"".join(m.get("body", b"") for m in sent)
+
+        status, answer = search(padding=40)
+        assert status == 413 and b"payload_too_large" in answer
+        assert searched == []
+        # The control: the same body, padded to below the cap, runs.
+        assert search(padding=3)[0] == 200
+        assert searched == ["revenue"]
+
     def test_under_limit_stream_passes_through(self) -> None:
         # A body under the cap is forwarded untouched — the app's 200 and
         # its body reach the client, no 413.
@@ -332,6 +382,46 @@ class TestMiddlewareOrdering:
 
 
 @pytest.mark.security
+@pytest.mark.decision("D28")
+class TestCrashResponse:
+    """An unexpected exception gets the answer every other error gets."""
+
+    @pytest.fixture
+    def crash(self, api_app):
+        @api_app.get("/api/status/crash")
+        def _crash() -> None:
+            raise RuntimeError("internal detail")
+
+        return signed_in(api_app).get("/api/status/crash", headers={"X-Request-ID": "crash-1234"})
+
+    def test_it_carries_the_headers_of_any_answer(self, crash, api_client: TestClient) -> None:
+        assert (crash.status_code, crash.json()["error"]) == (500, "internal_error")
+        assert "internal detail" not in crash.text
+        assert crash.headers["cache-control"] == "no-store"
+        assert crash.headers["x-request-id"] == "crash-1234"
+        ordinary = api_client.get("/api/health").headers
+        for name in ("content-security-policy", "x-content-type-options", "x-frame-options"):
+            assert crash.headers[name] == ordinary[name]
+
+    def test_a_response_that_has_begun_is_not_answered_twice(self) -> None:
+        async def app(scope: Scope, receive: Receive, send: Send) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            raise RuntimeError("halfway")
+
+        sent: list[Message] = []
+
+        async def send(message: Message) -> None:
+            sent.append(message)
+
+        async def receive() -> Message:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        with pytest.raises(RuntimeError, match="halfway"):
+            asyncio.run(CrashMiddleware(app)({"type": "http"}, receive, send))
+        assert [m["type"] for m in sent] == ["http.response.start"]
+
+
+@pytest.mark.security
 class TestPureAsgiMiddlewareStack:
     """Every bespoke middleware is pure ASGI, and the standalone
     insecure-transport layer has been folded into RateLimitMiddleware."""
@@ -344,6 +434,7 @@ class TestPureAsgiMiddlewareStack:
         for cls in (
             mw.CorrelationIdMiddleware,
             mw.SecurityHeadersMiddleware,
+            mw.CrashMiddleware,
             mw.ContentSizeLimitMiddleware,
             mw.RateLimitMiddleware,
             mw.OriginCheckMiddleware,

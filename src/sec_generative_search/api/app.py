@@ -44,6 +44,7 @@ from sec_generative_search.api.errors import install_error_handlers
 from sec_generative_search.api.middleware import (
     ContentSizeLimitMiddleware,
     CorrelationIdMiddleware,
+    CrashMiddleware,
     OriginCheckMiddleware,
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
@@ -379,6 +380,9 @@ def create_app() -> FastAPI:
     #                                 it; echoes X-Request-ID on the way out.
     #   3. SecurityHeadersMiddleware — touches every response, including
     #                                  rate-limit and 413 responses.
+    #      CrashMiddleware           — an unexpected exception becomes the
+    #                                  generic 500 here, inside the two above,
+    #                                  so it carries their headers too.
     #   4. RateLimitMiddleware       — rejects abusive callers before we
     #                                  pay the cost of body parsing; also
     #                                  carries the one-shot insecure-transport
@@ -404,6 +408,7 @@ def create_app() -> FastAPI:
         session_rpm=settings.api.rate_limit_session,
         login_rpm=settings.api.rate_limit_login,
     )
+    app.add_middleware(CrashMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
     app.add_middleware(
