@@ -15,7 +15,7 @@ Security contract:
         - Every route's role comes from the route policy table and is enforced
             by one dependency on the whole app (:func:`enforce_route_role`).
         - The session cookie is worth only what the ``sessions`` table says of
-            it (:func:`get_current_session`); its raw value goes to the session
+            it (``api.limits.SessionLookupMiddleware``); its raw value goes to the session
             store and back into the cookie, never into a log line.
         - ``X-Provider-Key-{provider}`` header values are parsed into a
             per-request map and consulted as the outermost tier of the
@@ -64,6 +64,7 @@ if TYPE_CHECKING:
         FilingStore,
         MetadataRegistry,
     )
+    from sec_generative_search.database.rate_counters import RateCounterStore
     from sec_generative_search.database.users import UserStore
     from sec_generative_search.providers.base import BaseEmbeddingProvider
     from sec_generative_search.search import RetrievalService
@@ -74,6 +75,7 @@ __all__ = [
     "EDGAR_NAME_HEADER",
     "PROVIDER_KEY_HEADER_PREFIX",
     "SESSION_COOKIE_NAME",
+    "SESSION_SCOPE_KEY",
     "admin_route_dependencies",
     "clear_session_cookie",
     "client_ip",
@@ -86,7 +88,7 @@ __all__ = [
     "get_embedder",
     "get_encrypted_credential_store",
     "get_filing_store",
-    "get_login_username_window",
+    "get_rate_counters",
     "get_registry",
     "get_retrieval_service",
     "get_session_store",
@@ -168,8 +170,8 @@ def client_ip(connection: HTTPConnection) -> str:
     address (older test clients, certain proxies); ``"unknown"`` keeps the
     audit-line shape stable.  It is ``scope["client"]`` — the value
     uvicorn's ``ProxyHeadersMiddleware`` sets from a *trusted*
-    ``X-Forwarded-For`` only (D42), the same key the rate
-    limiter uses.
+    ``X-Forwarded-For`` only (D42), the same address the rate limits
+    count.
     """
     return connection.client.host if connection.client else "unknown"
 
@@ -294,7 +296,7 @@ def is_admin_request(request: Request) -> bool:
     factory to gate the installation's stored keys.  While ``API_ADMIN_KEY``
     exists (until WI-2.9) a configured one must match as well.
     """
-    session = get_current_session(request)
+    session = _session_of(request)
     if session is None or not session.is_admin:
         return False
     expected = get_settings().api.admin_key
@@ -372,24 +374,28 @@ def read_session_cookie(connection: HTTPConnection) -> str | None:
     return connection.cookies.get(SESSION_COOKIE_NAME) or None
 
 
-# Where a request keeps the answer to "who is signed in", so the role gate and
-# the route ask PostgreSQL once between them.  Never kept past the request.
-_SESSION_SCOPE_KEY = "sec_generative_search.session"
+# Where a request keeps the answer to "who is signed in".  Written by
+# ``SessionLookupMiddleware`` alone, once per request; never kept past it.
+SESSION_SCOPE_KEY = "sec_generative_search.session"
 
 
-def get_current_session(request: Request) -> Session | None:
-    """Who is signed in, or ``None``.  Queries PostgreSQL if there is a cookie.
+def _session_of(connection: HTTPConnection) -> Session | None:
+    """Who is signed in, or ``None``, as the session lookup found it.
 
-    A plain ``def``: FastAPI runs it in a thread.  One query per request.  An
-    outage reaches the caller as ``503``, never as ``None`` (D74).
+    A ``KeyError`` on an anonymous route: nobody looked there, and "nobody is
+    signed in" would be a guess.
     """
-    if _SESSION_SCOPE_KEY in request.scope:
-        return request.scope[_SESSION_SCOPE_KEY]
-    raw = read_session_cookie(request)
-    store = None if raw is None else get_session_store(request)
-    session = None if store is None else store.resolve(raw)
-    request.scope[_SESSION_SCOPE_KEY] = session
+    session: Session | None = connection.scope[SESSION_SCOPE_KEY]
     return session
+
+
+async def get_current_session(request: Request) -> Session | None:
+    """Who is signed in, or ``None``.  For routes that need an account.
+
+    ``async`` because it waits for nothing: the lookup is done, so it takes no
+    thread from the pool that runs the routes.
+    """
+    return _session_of(request)
 
 
 def _session_required() -> HTTPException:
@@ -401,7 +407,7 @@ def _session_required() -> HTTPException:
     )
 
 
-def require_session(
+async def require_session(
     session: Session | None = Depends(get_current_session),
 ) -> Session:
     """The live session, or ``401 session_required``."""
@@ -410,7 +416,7 @@ def require_session(
     return session
 
 
-def enforce_route_role(connection: HTTPConnection) -> None:
+async def enforce_route_role(connection: HTTPConnection) -> None:
     """Refuse a caller without the role the route policy table asks for (rule A).
 
     A dependency of the whole app (``create_app``), so no route can be left
@@ -431,7 +437,9 @@ def enforce_route_role(connection: HTTPConnection) -> None:
     if role is RouteRole.ANONYMOUS:
         return
     _check_api_key(request, request.headers.get("X-API-Key"))
-    session = require_session(get_current_session(request))
+    session = _session_of(request)
+    if session is None:
+        raise _session_required()
     if role is RouteRole.ADMIN and not session.is_admin:
         audit_log(
             "admin_role_denied",
@@ -486,14 +494,9 @@ def get_user_store(request: Request):
     return getattr(request.app.state, "user_store", None)
 
 
-def get_login_username_window(request: Request):
-    """Return the per-username sliding window for the login route.
-
-    ``None`` when ``API_RATE_LIMIT_LOGIN_PER_USERNAME=0`` disables the
-    per-username gate. The route handler treats ``None`` as "allow"
-    (the per-IP bucket in :class:`RateLimitMiddleware` still applies).
-    """
-    return getattr(request.app.state, "login_username_window", None)
+def get_rate_counters(request: Request) -> RateCounterStore:
+    """The rate-limit counters. No fallback: without them nothing may pass uncounted."""
+    return request.app.state.rate_counters
 
 
 # ---------------------------------------------------------------------------

@@ -56,7 +56,7 @@ from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdenti
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.core.user_auth import AccountRole
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Stub TaskManager (route-surface only)
@@ -157,6 +157,7 @@ def ws_app_factory(monkeypatch: pytest.MonkeyPatch):
         manager = _StubTaskManager()
         app.state.task_manager = manager
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, manager

@@ -21,7 +21,7 @@ from sec_generative_search.api.dependencies import (
 from sec_generative_search.api.errors import install_error_handlers
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.logging import LOGGER_NAME
-from tests.conftest import MemorySessions
+from tests.conftest import MemoryRateCounters, MemorySessions
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -39,6 +39,7 @@ def _build_app_with(dependencies: list, *, env: dict[str, str] | None = None) ->
     install_error_handlers(app)
     # Stand-in singletons for shared app state.
     app.state.session_store = MemorySessions()
+    app.state.rate_counters = MemoryRateCounters()
     app.state.encrypted_credential_store = None
 
     router = APIRouter()

@@ -355,7 +355,7 @@ class TestMiddlewareOrdering:
     def test_security_headers_added_to_rate_limited_response(self, api_client_factory) -> None:
         # Rate-limit the session bucket and assert the 429 still carries
         # the full security header set — proves SecurityHeadersMiddleware
-        # sits OUTSIDE RateLimitMiddleware.
+        # sits outside the rate limits.
         client = api_client_factory()
         last = None
         for _ in range(40):
@@ -367,7 +367,7 @@ class TestMiddlewareOrdering:
         assert last.headers.get("content-security-policy") is not None
 
     def test_correlation_id_present_on_rate_limited_response(self, api_client_factory) -> None:
-        # The pure-ASGI RateLimitMiddleware emits its 429 via a
+        # The pure-ASGI rate limits emit their 429 via a
         # JSONResponse whose http.response.start still flows back out
         # through the outermost CorrelationIdMiddleware. The rejection
         # MUST carry the bound X-Request-ID.
@@ -424,11 +424,12 @@ class TestCrashResponse:
 @pytest.mark.security
 class TestPureAsgiMiddlewareStack:
     """Every bespoke middleware is pure ASGI, and the standalone
-    insecure-transport layer has been folded into RateLimitMiddleware."""
+    insecure-transport layer has been folded into SecurityHeadersMiddleware."""
 
     def test_no_middleware_subclasses_basehttpmiddleware(self) -> None:
         from starlette.middleware.base import BaseHTTPMiddleware
 
+        from sec_generative_search.api import limits
         from sec_generative_search.api import middleware as mw
 
         for cls in (
@@ -436,8 +437,10 @@ class TestPureAsgiMiddlewareStack:
             mw.SecurityHeadersMiddleware,
             mw.CrashMiddleware,
             mw.ContentSizeLimitMiddleware,
-            mw.RateLimitMiddleware,
             mw.OriginCheckMiddleware,
+            limits.AddressLimitMiddleware,
+            limits.SessionLookupMiddleware,
+            limits.AccountLimitMiddleware,
         ):
             assert not issubclass(cls, BaseHTTPMiddleware), cls.__name__
             # A pure-ASGI middleware exposes the wrapped app and the
@@ -445,7 +448,7 @@ class TestPureAsgiMiddlewareStack:
             assert not hasattr(cls, "dispatch"), cls.__name__
 
     def test_standalone_insecure_transport_middleware_removed(self) -> None:
-        # The class was folded into RateLimitMiddleware; leaving a stale
+        # The class was folded into another layer; leaving a stale
         # export around would tempt a future re-wire of a dead layer.
         from sec_generative_search.api import middleware as mw
 
@@ -516,8 +519,7 @@ class TestOriginCheck:
 
 class TestSinglePolicyResolution:
     """The per-route policy table is scanned once per request and
-    shared between the rate limiter and the content-size limiter via the
-    scope cache."""
+    shared between the layers via the scope cache."""
 
     def test_resolve_policy_called_once_per_request(
         self, api_client: TestClient, monkeypatch: pytest.MonkeyPatch
@@ -541,9 +543,8 @@ class TestSinglePolicyResolution:
 
 @pytest.mark.security
 class TestInsecureTransportWarning:
-    """The one-shot insecure-transport warning, folded into the rate
-    limiter. It fires exactly once when authenticated traffic arrives
-    over plain HTTP, and stays silent otherwise."""
+    """The one-shot insecure-transport warning. It fires exactly once when
+    authenticated traffic arrives over plain HTTP, and stays silent otherwise."""
 
     @staticmethod
     def _spy_warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:

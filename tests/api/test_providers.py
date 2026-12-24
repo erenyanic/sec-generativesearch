@@ -206,31 +206,23 @@ class TestValidateRouteAuthGate:
 
 @pytest.mark.security
 class TestValidateRouteRateLimit:
-    def test_per_session_window_is_separate_from_per_ip(
+    @pytest.mark.decision("D4")
+    def test_the_limit_is_the_accounts_in_every_browser(
         self, api_client_factory, stub_provider
     ) -> None:
         stub_provider("ok")
-        # Tight limits so we hit the boundary fast.
-        client = api_client_factory(
-            API_RATE_LIMIT_VALIDATE="100",
-            API_RATE_LIMIT_VALIDATE_PER_SESSION="3",
-        )
-        # Sign in so the per-session bucket has a key.
-        sign_in(client)
+        client = api_client_factory(API_RATE_LIMIT_VALIDATE="3")
 
-        # Burn through the per-session budget on the validate route.
+        # A new session, and so a new cookie, for every request.
         statuses: list[int] = []
-        for _ in range(8):
+        for _ in range(5):
+            sign_in(client)
             r = client.post(
                 "/api/providers/validate",
                 json={"provider": "openai", "api_key": "sk-test-1234"},  # pragma: allowlist secret
             )
             statuses.append(r.status_code)
-        # Must include at least one 429 — the session bucket of 3 was
-        # exhausted before the IP bucket of 100.
-        assert 429 in statuses
-        # Must include at least some 200s before the limiter kicked in.
-        assert 200 in statuses
+        assert statuses == [200, 200, 200, 429, 429]
 
 
 # ---------------------------------------------------------------------------

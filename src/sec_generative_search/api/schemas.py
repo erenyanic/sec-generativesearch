@@ -19,6 +19,7 @@ from typing import Annotated
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from sec_generative_search.core.user_auth import (
+    PBKDF2_ITERATIONS,
     USERNAME_PATTERN,
     AccountRole,
     normalise_username,
@@ -1526,7 +1527,7 @@ class LoginParamsResponse(_BaseModel):
 
     salt_m: str = Field(min_length=22, max_length=24, pattern=_BASE64URL_PATTERN)
     kdf_algo: str = Field(pattern=_KDF_ALGO_PATTERN)
-    pbkdf2_iterations: int = Field(ge=100_000, le=10_000_000)
+    pbkdf2_iterations: int = Field(ge=PBKDF2_ITERATIONS, le=10_000_000)
 
 
 class LoginRequest(_BaseModel):
@@ -1576,7 +1577,7 @@ class EnrolmentCompleteRequest(_BaseModel):
     ciphertext_vault: str = Field(min_length=1, max_length=65536, pattern=_BASE64URL_PATTERN)
     vault_iv: str = Field(min_length=16, max_length=16, pattern=_BASE64URL_PATTERN)
     kdf_algo: str = Field(pattern=_KDF_ALGO_PATTERN)
-    pbkdf2_iterations: int = Field(ge=100_000, le=10_000_000)
+    pbkdf2_iterations: int = Field(ge=PBKDF2_ITERATIONS, le=10_000_000)
 
 
 class EnrolmentCompleteResponse(_BaseModel):
@@ -1609,7 +1610,7 @@ class PasswordChangeRequest(_BaseModel):
     ciphertext_vault: str = Field(min_length=1, max_length=65536, pattern=_BASE64URL_PATTERN)
     vault_iv: str = Field(min_length=16, max_length=16, pattern=_BASE64URL_PATTERN)
     kdf_algo: str = Field(pattern=_KDF_ALGO_PATTERN)
-    pbkdf2_iterations: int = Field(ge=100_000, le=10_000_000)
+    pbkdf2_iterations: int = Field(ge=PBKDF2_ITERATIONS, le=10_000_000)
 
 
 class PasswordChangeResponse(_BaseModel):

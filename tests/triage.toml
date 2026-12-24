@@ -327,7 +327,7 @@ reason = "Metrics route gated by the shared admin key; scoped token at WI-2.5, s
 class = "rewrite"
 step = "2"
 decisions = ["D025"]
-reason = "Middleware order and the per-IP limiter; the new order replaces it at WI-2.4."
+reason = "Middleware layers; the order of checks and the limits moved to test_rate_limits.py at WI-2.4."
 
 [files."tests/api/test_openapi_schema.py"]
 class = "keep"
@@ -375,6 +375,11 @@ class = "rewrite"
 step = "6a"
 decisions = ["D022", "D072", "D092"]
 reason = "RAG SSE stream; reworded at step 6a."
+
+[files."tests/api/test_rate_limits.py"]
+class = "keep"
+decisions = ["D004", "D025", "D074"]
+reason = "Limits per account and address, failed sign-ins, the order of checks, 503 in an outage (WI-2.4)."
 
 [files."tests/api/test_resources.py"]
 class = "rewrite"
@@ -632,6 +637,11 @@ class = "rewrite"
 step = "2, 4, 6"
 decisions = ["D055", "D074", "D126"]
 reason = "PostgreSQL slow or gone (WI-1.6): 503 and never 401, time limits, checked connections; sessions in PostgreSQL at step 2, the worker's limits at step 4, readiness and LISTEN at step 6."
+
+[files."tests/database/test_rate_counters.py"]
+class = "keep"
+decisions = ["D004", "D025", "D078"]
+reason = "The rate-limit counters on PostgreSQL (WI-2.4)."
 
 [files."tests/database/test_schema.py"]
 class = "keep"

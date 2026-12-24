@@ -193,7 +193,7 @@ def unlock_user(
     user_id: int = Path(..., ge=1),
     store: UserStore | None = Depends(get_user_store),
 ) -> AdminUserUnlockResponse:
-    """Clear ``failed_login_count`` + ``locked_until`` for ``user_id``.
+    """End a lock early: forget the account's failed sign-ins.
 
     Idempotent — a never-locked user returns ``unlocked=True``
     regardless. A non-existent user returns 404.

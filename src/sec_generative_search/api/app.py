@@ -5,8 +5,8 @@ What this file owns:
         - Build the FastAPI ``app`` instance via :func:`create_app`.
         - Initialise singletons in :func:`lifespan`: ``MetadataRegistry``,
             ``ChromaDBClient``, the embedder, ``FilingStore``,
-            ``RetrievalService``, the in-memory session store, and the
-            optional ``EncryptedCredentialStore``.
+            ``RetrievalService``, the session store, the rate-limit
+            counters, and the optional ``EncryptedCredentialStore``.
         - Wire the middleware stack and the structured-error handlers.
         - Mount the API routes exposed by this application module.
         - Toggle OpenAPI docs off when ``API_KEY`` is configured.
@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,12 +41,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from sec_generative_search import __version__
 from sec_generative_search.api.dependencies import enforce_route_role
 from sec_generative_search.api.errors import install_error_handlers
+from sec_generative_search.api.limits import (
+    AccountLimitMiddleware,
+    AddressLimitMiddleware,
+    SessionLookupMiddleware,
+    run_check,
+)
 from sec_generative_search.api.middleware import (
     ContentSizeLimitMiddleware,
     CorrelationIdMiddleware,
     CrashMiddleware,
     OriginCheckMiddleware,
-    RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
 from sec_generative_search.api.routes.auth import router as auth_router
@@ -68,7 +73,11 @@ from sec_generative_search.api.tasks import TaskManager, run_retention_eviction_
 from sec_generative_search.api.websocket import router as websocket_router
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
-from sec_generative_search.core.exceptions import ConfigurationError, DatabaseUnavailableError
+from sec_generative_search.core.exceptions import (
+    ConfigurationError,
+    DatabaseError,
+    DatabaseUnavailableError,
+)
 from sec_generative_search.core.logging import get_logger
 from sec_generative_search.core.types import EmbedderStamp
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
@@ -80,6 +89,7 @@ from sec_generative_search.database.postgres import (
     close_process_pool,
     process_pool,
 )
+from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from sec_generative_search.pipeline.fetch import FilingFetcher
@@ -138,6 +148,23 @@ async def _warm_embedder(embedder: object, model_name: str) -> None:
         ) from exc
 
 
+# How often old rate-limit windows are deleted.
+_CLEAN_UP_SECONDS = 60
+
+
+async def _clean_up_rate_counters(counters: RateCounterStore) -> None:
+    """Delete old rate-limit windows once a minute, for as long as the API runs (D25).
+
+    An outage skips a turn; the rows wait for the next one.
+    """
+    while True:
+        await asyncio.sleep(_CLEAN_UP_SECONDS)
+        try:
+            await run_check(counters.clean_up)
+        except DatabaseError as exc:
+            logger.warning("Old rate-limit counters were not deleted: %s", exc.details)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Boot every singleton, expose them on ``app.state``, and tear down.
@@ -156,7 +183,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     4. ``MetadataRegistry`` — on the pool.
     5. ``FilingStore`` — coordinator over ChromaDB and the registry.
     6. ``RetrievalService`` — pre-built single-query primitive.
-    7. ``SessionStore`` — server-side sessions, on the pool.
+    7. ``SessionStore`` — server-side sessions, on the pool — and
+       ``RateCounterStore``, the rate-limit counters.
     8. ``EncryptedCredentialStore`` — optional, gated by settings.
     9. ``UserStore`` — the user tier, on the pool.
     """
@@ -206,6 +234,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # 7. Server-side sessions, on the pool (D2).
     session_store = SessionStore(registry)
 
+    # 7a. The rate-limit counters, on the pool (D25).
+    rate_counters = RateCounterStore(registry)
+
     # 7b. The EDGAR identity of each session, in memory until step 4 (D128).
     edgar_identity_store = InMemorySessionEdgarIdentityStore()
 
@@ -241,17 +272,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         user_store = None
 
-    # Per-username login rate limiter. Sibling to the ``validate``
-    # per-session window in :class:`RateLimitMiddleware` — built here
-    # rather than in middleware because the username arrives in the
-    # JSON body, not the cookie header, and consuming the body in
-    # middleware would break Starlette's request flow.
-    login_username_window = None
-    if settings.api.rate_limit_login_per_username > 0:
-        from sec_generative_search.api.middleware import _SlidingWindow
-
-        login_username_window = _SlidingWindow(settings.api.rate_limit_login_per_username)
-
     # Background ingestion TaskManager. The fetcher / orchestrator chain
     # is built fresh per app — both are stateless apart from the
     # process-global ``edgar.set_identity`` mutation, which the manager
@@ -286,10 +306,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.filing_store = filing_store
     app.state.retrieval_service = retrieval_service
     app.state.session_store = session_store
+    app.state.rate_counters = rate_counters
     app.state.edgar_identity_store = edgar_identity_store
     app.state.encrypted_credential_store = encrypted_store
     app.state.user_store = user_store
-    app.state.login_username_window = login_username_window
     app.state.task_manager = task_manager
 
     logger.info(
@@ -311,10 +331,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         context_label="startup",
     )
 
+    clean_up = asyncio.create_task(_clean_up_rate_counters(rate_counters))
     try:
         yield
     finally:
         logger.info("SEC-GenerativeSearch API shutting down.")
+        clean_up.cancel()
+        with suppress(asyncio.CancelledError):
+            await clean_up
         # Stop accepting new tasks and cancel any in-flight duration
         # timers before the registry connection closes.  Existing
         # daemon worker threads will reach their own teardown when the
@@ -370,44 +394,40 @@ def create_app() -> FastAPI:
     # pure ASGI (no ``BaseHTTPMiddleware`` task-group / memory-stream
     # hop remains).
     #
-    # Order rationale (outer → inner):
+    # The order is D25's: cheap refusals first, and each check before what it
+    # protects (outer → inner):
     #
-    #   1. CORSMiddleware           — first to see preflight; emits
-    #                                 headers without invoking the app.
-    #   2. CorrelationIdMiddleware  — binds the per-request correlation ID
-    #                                 before any inner middleware logs, so
-    #                                 even rate-limit / 413 rejections carry
-    #                                 it; echoes X-Request-ID on the way out.
-    #   3. SecurityHeadersMiddleware — touches every response, including
-    #                                  rate-limit and 413 responses.
+    #   1. CORSMiddleware            — answers a preflight without the app.
+    #   2. CorrelationIdMiddleware   — binds the request ID before anything logs,
+    #                                  so every refusal below carries it.
+    #   3. SecurityHeadersMiddleware — on every response, refusals included; also
+    #                                  the one-shot plain-HTTP warning.
     #      CrashMiddleware           — an unexpected exception becomes the
-    #                                  generic 500 here, inside the two above,
-    #                                  so it carries their headers too.
-    #   4. RateLimitMiddleware       — rejects abusive callers before we
-    #                                  pay the cost of body parsing; also
-    #                                  carries the one-shot insecure-transport
-    #                                  warning (folded in from a former
-    #                                  standalone layer).
-    #   5. ContentSizeLimitMiddleware — cheap reject on the body stream;
-    #                                  shares the rate limiter's cached
-    #                                  per-route policy resolution.
-    #   6. OriginCheckMiddleware     — refuses another site's request that
-    #                                  changes data, before the route.
+    #                                  generic 500 here, inside the two above.
+    #   4. ContentSizeLimitMiddleware — costs nothing, so it comes first.
+    #   5. AddressLimitMiddleware    — routes used before sign-in only.
+    #   6. SessionLookupMiddleware   — who is signed in, from PostgreSQL.
+    #   7. OriginCheckMiddleware     — another site's request that changes data;
+    #                                  it uses up nothing of the account's limits.
+    #   8. AccountLimitMiddleware    — needs the account that 6 found.
+    #
+    # The role gate is a dependency of every route, after all of them.
     # ------------------------------------------------------------------
+    limits = {
+        "search": settings.api.rate_limit_search,
+        "ingest": settings.api.rate_limit_ingest,
+        "delete": settings.api.rate_limit_delete,
+        "general": settings.api.rate_limit_general,
+        "rag": settings.api.rate_limit_rag,
+        "validate": settings.api.rate_limit_validate,
+        "session": settings.api.rate_limit_session,
+        "login": settings.api.rate_limit_login,
+    }
+    app.add_middleware(AccountLimitMiddleware, limits=limits)
     app.add_middleware(OriginCheckMiddleware)
+    app.add_middleware(SessionLookupMiddleware)
+    app.add_middleware(AddressLimitMiddleware, limits=limits)
     app.add_middleware(ContentSizeLimitMiddleware)
-    app.add_middleware(
-        RateLimitMiddleware,
-        search_rpm=settings.api.rate_limit_search,
-        ingest_rpm=settings.api.rate_limit_ingest,
-        delete_rpm=settings.api.rate_limit_delete,
-        general_rpm=settings.api.rate_limit_general,
-        rag_rpm=settings.api.rate_limit_rag,
-        validate_rpm=settings.api.rate_limit_validate,
-        validate_per_session_rpm=settings.api.rate_limit_validate_per_session,
-        session_rpm=settings.api.rate_limit_session,
-        login_rpm=settings.api.rate_limit_login,
-    )
     app.add_middleware(CrashMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(CorrelationIdMiddleware)

@@ -221,6 +221,46 @@ describe("api client error contract", () => {
     expect(err.message).not.toContain("plain text body");
   });
 
+  it.each([
+    // The API's own answer, and nginx's, which is not JSON.
+    [JSON.stringify({ error: "rate_limited", message: "Rate limit exceeded for rag.", hint: "Maximum 60." }), "7", "in 7 seconds"],
+    ["<html>429</html>", null, "in a minute"],
+    ["<html>429</html>", "soon", "in a minute"],
+  ])("[D4] turns too many requests into a request to slow down (%#)", async (body, retryAfter, wait) => {
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(body, {
+        status: 429,
+        headers: retryAfter === null ? {} : { "Retry-After": retryAfter },
+      });
+    }) as unknown as typeof fetch;
+    for (const call of [
+      getStatus(),
+      streamRagAnswer({ plan: SAMPLE_PLAN }, {}),
+    ]) {
+      const err: unknown = await call.catch((exc: unknown) => exc);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({
+        status: 429,
+        code: "rate_limited",
+        message: `Too many requests. Please slow down and try again ${wait}.`,
+        hint: undefined,
+      });
+    }
+  });
+
+  it("[D4] keeps the message of a 429 that means something else", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({ error: "queue_full", message: "The queue is full." }),
+        { status: 429 },
+      );
+    }) as unknown as typeof fetch;
+    await expect(getStatus()).rejects.toMatchObject({
+      code: "queue_full",
+      message: "The queue is full.",
+    });
+  });
+
   it("preserves trailing slash on filings list and target path", async () => {
     const { calls } = recordingFetch(
       new Response(JSON.stringify({ filings: [], total: 0 }), { status: 200 }),

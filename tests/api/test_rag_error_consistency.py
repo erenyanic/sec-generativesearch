@@ -43,7 +43,7 @@ from sec_generative_search.core.exceptions import (
 )
 from sec_generative_search.rag.orchestrator import StreamEvent
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Expected envelope wording (the single source of truth these tests pin).
@@ -213,6 +213,7 @@ def rag_app_factory(monkeypatch: pytest.MonkeyPatch):
         app = create_app()
         app.state.retrieval_service = object()
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app

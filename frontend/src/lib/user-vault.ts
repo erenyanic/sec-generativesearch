@@ -464,7 +464,7 @@ export async function fetchLoginParams(username: string): Promise<{
  *   - `ApiError(401)` — login refused (unknown user / wrong password /
  *     locked account; the wire is intentionally opaque about which).
  *     The caller MUST surface a generic "login refused" notice.
- *   - `ApiError(429)` — rate-limited (per-IP or per-username).
+ *   - `ApiError(429)` — too many failed sign-ins (this username or address).
  *   - `InvalidPasswordError` — server accepted the proof but AES-GCM
  *     rejected the ciphertext. In practice this is unreachable (proof
  *     and KEK derive from the same password); it surfaces as a hard

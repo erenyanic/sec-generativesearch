@@ -54,6 +54,7 @@ from sec_generative_search.core.user_auth import (
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
+from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from tests.conftest import PostgresDatabase, enrol_account
@@ -78,8 +79,7 @@ def auth_env(
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("API_AUTH_PEPPER", _PEPPER)
     monkeypatch.setenv("DB_CHROMA_PATH", "./chroma")
-    # Relax per-IP login bucket so tests can hit the per-username gate
-    # without tripping the IP limiter first.
+    # No limit per address, so tests reach the one per username first.
     monkeypatch.setenv("API_RATE_LIMIT_LOGIN", "0")
     reload_settings()
     yield
@@ -95,20 +95,14 @@ def auth_app(auth_env: None, app_pool: PostgresPool, empty_tables: PostgresDatab
     # The registry on the module's PostgreSQL database, its tables emptied.
     registry = MetadataRegistry(app_pool)
 
-    # Build the real UserStore + per-username window.
     user_store = UserStore(registry)
-
-    from sec_generative_search.api.middleware import _SlidingWindow
-
-    # Window with a tiny limit so a couple of bursts exercise the gate.
-    username_window = _SlidingWindow(3)
 
     app.state.registry = registry
     app.state.session_store = SessionStore(registry)
+    app.state.rate_counters = RateCounterStore(registry)
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     app.state.user_store = user_store
-    app.state.login_username_window = username_window
 
     yield app
 
@@ -267,9 +261,9 @@ class TestLoginOpaqueFailure:
 class TestLoginPerUsernameRateLimit:
     def test_burst_per_username_returns_429(self, auth_app, auth_client: TestClient) -> None:
         """Three failed attempts in quick succession fit; the fourth must
-        be rate-limited by the per-username sliding window."""
+        be rate-limited by the per-username limit."""
         _enrol_user(auth_app, auth_proof=b"p" * 32)
-        # The fixture window is sized at 3 rpm.
+        # The default is 3 a minute.
         for _ in range(3):
             r = auth_client.post(
                 "/api/auth/login",
@@ -299,7 +293,6 @@ class TestLoginPerUsernameRateLimit:
         # The decoy too: a difference would show which names exist.
         assert salt("NoBody@Example.com") == salt("nobody@example.com")
         # One counter per account, however the name is typed.
-        auth_app.state.login_username_window.reset()
         body = {"auth_proof": _b64(b"w" * 32)}
         codes = [
             auth_client.post("/api/auth/login", json={"username": name, **body}).status_code
@@ -350,6 +343,31 @@ class TestEnrolmentRoute:
         assert response.status_code == 201
         assert response.headers["Cache-Control"] == "no-store"
         assert response.json()["enrolled"] is True
+
+    @pytest.mark.decision("D4")
+    def test_weaker_stretching_than_the_browsers_is_refused(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        """Only a modified client sends less than 600,000 rounds (G-1.8 b)."""
+        body = {
+            "token": auth_app.state.user_store.invite("alice", AccountRole.USER).token,
+            "salt_m": _b64(b"s" * SALT_BYTES),
+            "auth_proof": _b64(b"p" * 32),
+            "ciphertext_vault": _b64(b"ct"),
+            "vault_iv": _b64(b"i" * 12),
+            "kdf_algo": "pbkdf2-sha256",
+            "pbkdf2_iterations": 599_999,
+        }
+        assert auth_client.post("/api/auth/enrol", json=body).status_code == 422
+        body["pbkdf2_iterations"] = 600_000
+        assert auth_client.post("/api/auth/enrol", json=body).status_code == 201
+        body = {"auth_proof_old": body["auth_proof"], "auth_proof_new": _b64(b"n" * 32), **body}
+        del body["token"], body["auth_proof"]
+        login = {"username": "alice", "auth_proof": body["auth_proof_old"]}
+        assert auth_client.post("/api/auth/login", json=login).status_code == 200
+        weak = {**body, "pbkdf2_iterations": 599_999}
+        assert auth_client.post("/api/auth/password", json=weak).status_code == 422
+        assert auth_client.post("/api/auth/password", json=body).status_code == 200
 
     def test_tampered_token_rejected(self, auth_client: TestClient) -> None:
         token = mint_enrolment_token("alice", "different-pepper", role=AccountRole.USER)
@@ -889,7 +907,7 @@ class TestServerSideSessions:
                 ada = {"name": "Ada", "email": "ada@example.com"}
                 auth_client.post("/api/session/edgar", json=ada)
                 auth_client.delete("/api/session/edgar")
-                for _ in range(8):
+                for _ in range(12):
                     key = {"provider": "openai", "api_key": ""}
                     auth_client.post("/api/providers/validate", json=key)
                 auth_client.delete("/api/auth/session")
@@ -898,7 +916,9 @@ class TestServerSideSessions:
         logged = "\n".join(record.getMessage() for record in caplog.records)
         key = session_key(session_id)
         reference = session_reference(key)
-        for line in ("session_create", "session_end", "edgar_identity_set", "Rate limit exceeded"):
+        for line in ("session_create", "session_end", "edgar_identity_set"):
             assert any(line in x and reference in x for x in logged.splitlines()), line
+        # The limit is the account's, so its line names the account and no session.
+        assert "Rate limit exceeded: validate, user_id=1 on" in logged
         assert session_id[:6] not in logged and key[:8] not in logged
         assert mask_secret(session_id) not in logged

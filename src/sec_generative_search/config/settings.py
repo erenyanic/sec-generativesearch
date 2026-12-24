@@ -685,22 +685,17 @@ class ApiSettings(BaseSettings):
     cors_origins: list[str] = list(cat.API_CORS_ORIGINS.default)
     key: str | None = cat.API_KEY.default  # API key; None = auth disabled (local dev)
 
-    # Rate limiting (requests per minute; 0 = disabled)
+    # Rate limiting (requests per minute; 0 = disabled): per account once signed
+    # in, per address before (D4).  One bucket per name in ``ROUTE_POLICIES``.
     rate_limit_search: int = cat.API_RATE_LIMIT_SEARCH.default
     rate_limit_ingest: int = cat.API_RATE_LIMIT_INGEST.default
     rate_limit_delete: int = cat.API_RATE_LIMIT_DELETE.default
     rate_limit_general: int = cat.API_RATE_LIMIT_GENERAL.default
     rate_limit_rag: int = cat.API_RATE_LIMIT_RAG.default
-    # Provider-validation rate limits: per-IP and per-session_id are
-    # separate sliding windows, and both must allow.
     rate_limit_validate: int = cat.API_RATE_LIMIT_VALIDATE.default
-    rate_limit_validate_per_session: int = cat.API_RATE_LIMIT_VALIDATE_PER_SESSION.default
     rate_limit_session: int = cat.API_RATE_LIMIT_SESSION.default
-    # User-tier login rate limits. Same pattern as ``validate``:
-    # per-IP + per-username sliding windows; both must allow the
-    # request. ``login`` floors are aggressively low because the route
-    # is the brute-force surface; tune higher only in closed-network
-    # deployments. ``0`` disables (Scenario A).
+    # Failed sign-ins per minute, per address and per username; both must allow
+    # the attempt.  One that succeeds is not counted.
     rate_limit_login: int = cat.API_RATE_LIMIT_LOGIN.default
     rate_limit_login_per_username: int = cat.API_RATE_LIMIT_LOGIN_PER_USERNAME.default
 

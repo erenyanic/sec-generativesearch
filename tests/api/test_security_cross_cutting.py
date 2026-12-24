@@ -11,25 +11,20 @@ route-level tests already cover three of the six dimensions in depth:
     - Two-tier admin-key gating — :mod:`tests.api.test_auth_tiers`
       exercises the full ``API_KEY`` x ``API_ADMIN_KEY`` matrix with
       ``admin_route_dependencies()``.
-    - Validate-route per-session rate-limit shadow —
-      :class:`tests.api.test_providers.TestValidateRouteRateLimit`
-      asserts the per-session bucket fires independently of the per-IP
-      bucket.
+    - Rate limits — :mod:`tests.api.test_rate_limits`.
 
 This module fills the remaining gaps in a single file so the cross-
 cutting checks stay together:
 
-    1. Validate route: the **per-IP** bucket fires independently of the
-       per-session bucket, *and* both windows must allow the request.
-    2. Header redaction is honoured **across routes** at the audit-log
+    1. Header redaction is honoured **across routes** at the audit-log
        layer — secrets supplied via ``Authorization`` / ``X-API-Key`` /
        ``X-Admin-Key`` / ``X-Provider-Key-*`` / ``X-Edgar-Name`` /
        ``X-Edgar-Email`` never reach an audit-log record from any
        business surface.
-    3. SSE streaming generation never leaks a stored EDGAR identity
+    2. SSE streaming generation never leaks a stored EDGAR identity
        (name / email) — neither into the response body nor into the
        ``rag_stream`` / ``rag_stream_completed`` audit lines.
-    4. ``session_id`` only flows through the server-set cookie. The
+    3. ``session_id`` only flows through the server-set cookie. The
        resolver chain ignores attempts to plant the id via
        ``X-Session-Id`` header, query string, or ``Authorization``
        header.
@@ -73,14 +68,9 @@ from sec_generative_search.core.types import (
     TokenUsage,
 )
 from sec_generative_search.core.user_auth import AccountRole
-from sec_generative_search.providers.registry import (
-    ProviderEntry,
-    ProviderRegistry,
-    ProviderSurface,
-)
 from sec_generative_search.rag.orchestrator import StreamEvent
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions, sign_in, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, sign_in, signed_in
 
 # ---------------------------------------------------------------------------
 # Test-only credential / identity payloads
@@ -166,117 +156,7 @@ def _sample_plan_payload() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Stub validate-route provider registry
-# ---------------------------------------------------------------------------
-
-
-class _StubValidateProvider:
-    """Always-valid stand-in matching ``BaseLLMProvider.validate_key``."""
-
-    def __init__(self, *args, **kwargs) -> None: ...
-
-    def validate_key(self) -> bool:
-        return True
-
-    def close(self) -> None: ...
-
-
-@pytest.fixture
-def _patch_validate_registry(monkeypatch: pytest.MonkeyPatch):
-    """Point ``ProviderRegistry.get_entry`` at the always-valid stub.
-
-    Scoped to the validate-route tests so the rest of the file still
-    sees the real registry.
-    """
-    fake_entry = ProviderEntry(
-        name="openai",
-        surface=ProviderSurface.LLM,
-        provider=_StubValidateProvider,
-    )
-
-    def _get_entry(name, surface):
-        if name == "openai" and surface == ProviderSurface.LLM:
-            return fake_entry
-        raise KeyError(f"No provider registered for name='{name}', surface='{surface.value}'.")
-
-    monkeypatch.setattr(
-        ProviderRegistry,
-        "get_entry",
-        classmethod(lambda cls, n, s: _get_entry(n, s)),
-    )
-
-
-# ---------------------------------------------------------------------------
-# 1. Validate route — per-IP bucket fires independently of per-session
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-class TestValidateRoutePerIpRateLimit:
-    """The per-IP and per-session windows are independent buckets.
-
-    A previous regression hid the per-IP fire when the per-session
-    counter was permissive — both must allow the request.
-    """
-
-    def test_per_ip_bucket_fires_when_per_session_permissive(
-        self,
-        api_client_factory,
-        _patch_validate_registry,
-    ) -> None:
-        # Tight per-IP, generous per-session. The per-IP window must
-        # reject before the per-session bucket would even notice.
-        client = api_client_factory(
-            API_RATE_LIMIT_VALIDATE="3",
-            API_RATE_LIMIT_VALIDATE_PER_SESSION="100",
-        )
-        sign_in(client)
-
-        statuses: list[int] = []
-        for _ in range(8):
-            r = client.post(
-                "/api/providers/validate",
-                json={"provider": "openai", "api_key": "sk-test-1234"},  # pragma: allowlist secret
-            )
-            statuses.append(r.status_code)
-
-        # At least one 429 must appear — the per-IP bucket of 3 was the
-        # binding constraint, not the per-session bucket of 100.
-        assert 429 in statuses
-        # Some 200s must precede the limiter kicking in.
-        assert 200 in statuses
-
-    def test_both_windows_must_allow(
-        self,
-        api_client_factory,
-        _patch_validate_registry,
-    ) -> None:
-        # Both windows tight. Either can fire first; what matters is
-        # that the route never exceeds the *minimum* of the two budgets
-        # — never exceeds the per-IP limit, never the per-session limit.
-        client = api_client_factory(
-            API_RATE_LIMIT_VALIDATE="5",
-            API_RATE_LIMIT_VALIDATE_PER_SESSION="3",
-        )
-        # Sign in so the per-session bucket has a key.
-        sign_in(client)
-
-        success_count = 0
-        for _ in range(10):
-            r = client.post(
-                "/api/providers/validate",
-                json={"provider": "openai", "api_key": "sk-test-1234"},  # pragma: allowlist secret
-            )
-            if r.status_code == 200:
-                success_count += 1
-
-        # Effective budget is min(5, 3) = 3. The combined gate cannot
-        # let more requests through than the smaller bucket.
-        assert success_count <= 3
-
-
-# ---------------------------------------------------------------------------
-# 2. Cross-route header redaction at the audit-log layer
+# 1. Cross-route header redaction at the audit-log layer
 # ---------------------------------------------------------------------------
 
 
@@ -355,7 +235,7 @@ class TestCrossRouteAuditNoLeak:
 
 
 # ---------------------------------------------------------------------------
-# 3. SSE no-leak of stored EDGAR identity
+# 2. SSE no-leak of stored EDGAR identity
 # ---------------------------------------------------------------------------
 
 
@@ -397,6 +277,7 @@ def rag_stream_app(monkeypatch: pytest.MonkeyPatch):
     app = create_app()
     app.state.retrieval_service = object()
     app.state.session_store = MemorySessions()
+    app.state.rate_counters = MemoryRateCounters()
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
     app.state.encrypted_credential_store = None
     return app
@@ -469,7 +350,7 @@ class TestSseNoLeakOfEdgarIdentity:
 
 
 # ---------------------------------------------------------------------------
-# 4. session_id only flows via the cookie surface
+# 3. session_id only flows via the cookie surface
 # ---------------------------------------------------------------------------
 
 
@@ -657,6 +538,7 @@ class TestResearchIdentifierLogRedaction:
         app.state.filing_store = _LogProbeStore()
         app.state.task_manager = _LogProbeTaskManager()
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
 

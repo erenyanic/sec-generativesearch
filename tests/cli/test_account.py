@@ -14,10 +14,16 @@ from typer.testing import CliRunner, Result
 
 from sec_generative_search.cli.main import app
 from sec_generative_search.config.settings import reload_settings
+from sec_generative_search.core.exceptions import AuthError
 from sec_generative_search.core.logging import configure_logging
 from sec_generative_search.core.user_auth import AccountRole, verify_enrolment_token
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool, close_process_pool
+from sec_generative_search.database.rate_counters import (
+    LOGIN_BUCKET,
+    RateCounterStore,
+    Subject,
+)
 from sec_generative_search.database.users import UserStore
 from tests.conftest import PostgresDatabase, enrol_account, use_link
 
@@ -88,6 +94,36 @@ def test_recover_acts_on_the_named_account_only(store: UserStore) -> None:
     assert (payload.username, payload.role) == ("alice", AccountRole.USER)
     assert store.verify_login("bob", b"a" * 32).ciphertext_vault == b"ct-initial"
     assert store.verify_login("alice", b"a" * 32).user_id == alice
+
+
+@pytest.mark.decision("D4")
+def test_unlock_ends_the_lock_and_changes_nothing_else(store: UserStore) -> None:
+    root = enrol_account(store, username="root", role=AccountRole.ADMIN)
+    bob = enrol_account(store, username="bob")
+    counters = RateCounterStore(MetadataRegistry())
+    for name in ("root", "bob"):
+        for _ in range(10):
+            with pytest.raises(AuthError):
+                store.verify_login(name, b"w" * 32)
+        assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, name, 1) == 0
+    with pytest.raises(AuthError, match="locked"):
+        store.verify_login("root", b"a" * 32)
+
+    result = _run("unlock", "Root")
+    assert result.exit_code == 0, result.output
+    assert "token=" not in result.output
+    assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, "root", 1) == 0
+    payload = store.verify_login("root", b"a" * 32)
+    assert (payload.user_id, payload.ciphertext_vault) == (root, b"ct-initial")
+    record = store.get_by_id(root)
+    assert record is not None and record.role is AccountRole.ADMIN
+    # Nobody else's.
+    locked = store.get_password_credential(bob)
+    assert locked is not None and locked.locked_until is not None
+    assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, "bob", 1) > 0
+
+    unknown = _run("unlock", "nobody")
+    assert unknown.exit_code == 1 and "No account has this username." in unknown.output
 
 
 def test_the_link_goes_to_the_terminal_and_never_to_a_log(

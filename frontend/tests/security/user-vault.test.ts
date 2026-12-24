@@ -22,6 +22,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import openapi from "../../openapi.json";
 import * as apiModule from "@/lib/api";
 import { PasswordRefusedError } from "@/lib/password-policy";
 import {
@@ -307,7 +308,11 @@ describe("enrolUser", () => {
     const sent = enrolSpy.mock.calls[0]?.[0];
     expect(sent?.token).toBe("token-abc");
     expect(sent?.kdf_algo).toBe("pbkdf2-sha256");
-    expect(sent?.pbkdf2_iterations).toBeGreaterThanOrEqual(100_000);
+    // Exactly what the server demands at least: less is refused with 422 (D4).
+    expect(sent?.pbkdf2_iterations).toBe(
+      openapi.components.schemas.EnrolmentCompleteRequest.properties
+        .pbkdf2_iterations.minimum,
+    );
     // 16-byte salt → 22 base64url chars (no padding).
     expect(sent?.salt_m.length).toBe(22);
     expect(sent?.auth_proof.length).toBe(43);

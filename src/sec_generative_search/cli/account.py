@@ -5,6 +5,9 @@
 - ``sec-rag account recover <username>`` unlocks one existing account and
   prints a link to set its password again.  It acts on that account only and
   never changes its role.
+- ``sec-rag account unlock <username>`` ends a lock after too many failed
+  sign-ins and changes nothing else.  It is the way back for a locked-out admin,
+  who is not exempt from the limits (D4).
 
 The link goes to standard output and nowhere else: never to a log line, the
 audit trail included.  Run the commands with ``docker compose exec``, whose
@@ -38,7 +41,7 @@ __all__ = ["account_app"]
 
 account_app = typer.Typer(
     name="account",
-    help="Create the first admin and recover an account, on the server.",
+    help="Create the first admin, and unlock or recover an account, on the server.",
     no_args_is_help=True,
 )
 
@@ -85,7 +88,7 @@ _BaseUrl = Annotated[
 ]
 
 
-def _issue(label: str, action: Callable[[UserStore], EnrolmentLink]) -> EnrolmentLink:
+def _run[T](label: str, action: Callable[[UserStore], T]) -> T:
     # Imported here: no other command's start-up needs the user store.
     from sec_generative_search.database.metadata import MetadataRegistry
     from sec_generative_search.database.users import UserStore
@@ -119,7 +122,7 @@ def first_admin(username: _Username, url: _BaseUrl = None) -> None:
     Refuses once any admin exists. Running it again before the link is used
     replaces the earlier link.
     """
-    link = _issue("First admin refused", lambda store: store.invite_first_admin(username))
+    link = _run("First admin refused", lambda store: store.invite_first_admin(username))
     _print_link(link, url)
 
 
@@ -130,6 +133,23 @@ def recover(username: _Username, url: _BaseUrl = None) -> None:
     The old password and vault stay until the link is used. Using it empties
     the vault: only the old password could open it.
     """
-    link = _issue("Recovery refused", lambda store: store.recover(username))
+    link = _run("Recovery refused", lambda store: store.recover(username))
     _print_link(link, url)
     typer.echo("Using the link empties this account's vault (its stored provider keys).")
+
+
+@account_app.command("unlock")
+def unlock(username: _Username) -> None:
+    """End one account's lock after too many failed sign-ins.
+
+    The password, the vault and the role stay as they are.
+    """
+
+    def action(store: UserStore) -> None:
+        record = store.get_by_username(username)
+        if record is None:
+            raise AccountNotFoundError("No account has this username.")
+        store.unlock(record.id)
+
+    _run("Unlock refused", action)
+    typer.echo(f"{username} can sign in again, with the same password.")

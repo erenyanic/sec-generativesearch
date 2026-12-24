@@ -49,7 +49,7 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.rag.modes import AnswerMode
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # Stubs for build_llm_provider + understand_query
@@ -181,6 +181,7 @@ def rag_app_factory(monkeypatch: pytest.MonkeyPatch):
 
         app = create_app()
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, build_stub, understand_stub
@@ -560,12 +561,9 @@ class TestRagPlanAuthGate:
 @pytest.mark.security
 class TestRagPlanRateLimitClassification:
     def test_plan_path_classifies_as_rag(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
-        assert (
-            _rate_category_for_scope({"type": "http", "path": "/api/rag/plan", "method": "POST"})
-            == "rag"
-        )
+        assert resolve_policy("/api/rag/plan", "POST").rate_category == "rag"
 
     def test_plan_respects_per_ip_window(self, rag_app_factory) -> None:
         app, _build, _understand = rag_app_factory(

@@ -654,3 +654,18 @@ work_item = "WI-2.3"
 from = "tests/ops/test_test_lists.py::TestTrackedLists::test_rule_a_locks_are_rewritten_at_step_2"
 to = "tests/ops/test_test_lists.py::TestTrackedLists::test_rule_a_locks_were_rewritten_and_not_retired"
 work_item = "WI-2.3"
+
+[[moved]]
+from = "tests/api/test_providers.py::TestValidateRouteRateLimit::test_per_session_window_is_separate_from_per_ip"
+to = "tests/api/test_providers.py::TestValidateRouteRateLimit::test_the_limit_is_the_accounts_in_every_browser"
+work_item = "WI-2.4"
+
+[[moved]]
+from = "tests/api/test_security_cross_cutting.py::TestValidateRoutePerIpRateLimit::test_both_windows_must_allow"
+to = "tests/api/test_providers.py::TestValidateRouteRateLimit::test_the_limit_is_the_accounts_in_every_browser"
+work_item = "WI-2.4"
+
+[[moved]]
+from = "tests/api/test_security_cross_cutting.py::TestValidateRoutePerIpRateLimit::test_per_ip_bucket_fires_when_per_session_permissive"
+to = "tests/api/test_rate_limits.py::TestAccountLimit::test_the_address_does_not_matter"
+work_item = "WI-2.4"

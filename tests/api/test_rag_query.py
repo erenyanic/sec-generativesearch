@@ -65,7 +65,7 @@ from sec_generative_search.core.types import (
 )
 from sec_generative_search.rag.modes import AnswerMode
 from sec_generative_search.rag.query_understanding import QueryPlan
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # In-process stubs
@@ -213,6 +213,7 @@ def rag_query_app_factory(monkeypatch: pytest.MonkeyPatch):
         # Stub retrieval — the orchestrator stub never touches it.
         app.state.retrieval_service = object()
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, build_stub, _LATEST_STUB
@@ -869,12 +870,9 @@ class TestRagQueryAuthGate:
 @pytest.mark.security
 class TestRagQueryRateLimitClassification:
     def test_query_path_classifies_as_rag(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
-        assert (
-            _rate_category_for_scope({"type": "http", "path": "/api/rag/query", "method": "POST"})
-            == "rag"
-        )
+        assert resolve_policy("/api/rag/query", "POST").rate_category == "rag"
 
     def test_query_respects_per_ip_window(self, rag_query_app_factory) -> None:
         app, _build, _orch = rag_query_app_factory(

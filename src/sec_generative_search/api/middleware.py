@@ -10,23 +10,18 @@ Components in this module:
     - :class:`CorrelationIdMiddleware` — pure ASGI; binds a per-request
       correlation ID and echoes it as ``X-Request-ID``.
     - :class:`SecurityHeadersMiddleware` — pure ASGI; appends fixed
-      response headers (CSP, X-Frame-Options, ...).
+      response headers (CSP, X-Frame-Options, ...).  It also logs, once,
+      that authenticated traffic arrives over plain HTTP.
     - :class:`CrashMiddleware` — pure ASGI; answers an unexpected
       exception inside the two above, so a 500 carries their headers.
     - :class:`ContentSizeLimitMiddleware` — pure ASGI; rejects oversize
       bodies before they reach a handler, defends against chunked
       transfer encoding mid-stream.
-    - :class:`RateLimitMiddleware` — pure ASGI; per-IP sliding-window
-      limiter with a separate per-session window enforced on top
-      of the per-IP window for the provider-validation route (both must
-      allow; exhausting either returns 429).  It also carries the
-      one-shot **insecure-transport warning** (folded in from a former
-      standalone ``BaseHTTPMiddleware`` layer — a whole middleware for a
-      single log line was over-structure): it logs once when
-      authenticated traffic arrives over plain HTTP.
-
     - :class:`OriginCheckMiddleware` — pure ASGI; refuses a request that
       changes data when another site's page sent it.
+
+The rate limits and the session lookup are in
+:mod:`sec_generative_search.api.limits`.
 
 CORS is supplied by Starlette's :class:`CORSMiddleware` directly; we do
 not wrap it.
@@ -40,10 +35,10 @@ Security notes:
     - All bespoke middlewares are dependency-free outside the Python
       standard library, Starlette, and ``core.logging``.  Do not add
       provider, database, or chromadb imports here.
-    - The per-route rate-limit / body-cap policy is resolved **once per
-      request** and cached on the ASGI ``scope`` (:func:`_resolve_policy_cached`)
-      so the rate limiter and the content-size limiter share the single
-      :func:`~sec_generative_search.api.policies.resolve_policy` scan.
+    - The route's policy is resolved **once per request** and cached on the
+      ASGI ``scope`` (:func:`resolve_policy_cached`), so every layer shares
+      the single :func:`~sec_generative_search.api.policies.resolve_policy`
+      scan.
     - The error responses sent from middleware MUST carry the same
       :data:`~sec_generative_search.api.errors.ErrorEnvelope` shape as
       handler-raised errors so downstream consumers do not need to
@@ -53,11 +48,7 @@ Security notes:
 from __future__ import annotations
 
 import json
-import threading
-import time
-from collections import defaultdict, deque
 
-from starlette.requests import cookie_parser
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -71,27 +62,6 @@ from sec_generative_search.core.correlation import (
     validate_request_id,
 )
 from sec_generative_search.core.logging import get_logger
-from sec_generative_search.core.security import session_key, session_reference
-
-# Imported lazily inside the dispatch path so the middleware module
-# stays cheap at import time. The dependency is one-way.
-_SESSION_COOKIE_LAZY: str | None = None
-
-
-def _session_cookie_name() -> str:
-    """Return the session-cookie name without forcing an early import.
-
-    The cookie name lives in ``api.dependencies``, which itself does not
-    import middleware. Read it once and cache so the per-request rate
-    limit path stays O(1).
-    """
-    global _SESSION_COOKIE_LAZY
-    if _SESSION_COOKIE_LAZY is None:
-        from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
-
-        _SESSION_COOKIE_LAZY = SESSION_COOKIE_NAME
-    return _SESSION_COOKIE_LAZY
-
 
 __all__ = [
     "DEFAULT_MAX_CONTENT_LENGTH",
@@ -100,8 +70,8 @@ __all__ = [
     "CorrelationIdMiddleware",
     "CrashMiddleware",
     "OriginCheckMiddleware",
-    "RateLimitMiddleware",
     "SecurityHeadersMiddleware",
+    "resolve_policy_cached",
 ]
 
 
@@ -113,22 +83,16 @@ logger = get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 
-# Scope key under which the resolved :class:`RoutePolicy` is memoised so
-# the rate limiter and the content-size limiter share a single
-# :func:`~sec_generative_search.api.policies.resolve_policy` scan per
-# request instead of one each.  Namespaced to avoid colliding with any
-# ASGI-server or framework key on the scope.
+# Scope key under which the resolved :class:`RoutePolicy` is memoised, so the
+# layers share one scan of the table per request.  Namespaced to avoid colliding
+# with any ASGI-server or framework key on the scope.
 _POLICY_SCOPE_KEY = "sec_generative_search.route_policy"
 
 
-def _resolve_policy_cached(scope: Scope) -> RoutePolicy:
-    """Resolve — and memoise on ``scope`` — the per-route policy.
+def resolve_policy_cached(scope: Scope) -> RoutePolicy:
+    """Resolve — and memoise on ``scope`` — the route's policy.
 
-    Whichever bespoke middleware runs first (the rate limiter, outermost
-    of the two) populates the cache; the inner content-size limiter reads
-    it back.  Order-independent: if the cache is empty (e.g. a request
-    that reached the content-size limiter for a non-``/api/`` path the
-    rate limiter skipped without resolving) it resolves and caches here.
+    Whichever layer asks first fills the cache; the others read it.
     """
     cached = scope.get(_POLICY_SCOPE_KEY)
     if cached is not None:
@@ -261,13 +225,15 @@ class SecurityHeadersMiddleware:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+        self._insecure_warned = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
-        no_store = _resolve_policy_cached(scope).role is not RouteRole.ANONYMOUS
+        self._maybe_warn_insecure_transport(scope)
+        no_store = resolve_policy_cached(scope).role is not RouteRole.ANONYMOUS
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -284,6 +250,28 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+    def _maybe_warn_insecure_transport(self, scope: Scope) -> None:
+        """Log once that credentials travel over plain HTTP.
+
+        On every request, refused ones included, so a misconfigured deployment
+        is noticed whatever the outcome.
+        """
+        if self._insecure_warned:
+            return
+        api = get_settings().api
+        if not (api.key or api.admin_key or api.edgar_session_required):
+            return
+        forwarded_proto = _header(scope, b"x-forwarded-proto") or ""
+        if forwarded_proto.split(",", 1)[0].strip().lower() != "http":
+            return
+        self._insecure_warned = True
+        logger.warning(
+            "Insecure transport detected (X-Forwarded-Proto=http) while "
+            "authentication or per-session EDGAR credentials are enabled. "
+            "Scenarios B/C require TLS — terminate HTTPS at the reverse "
+            "proxy or launch uvicorn with --ssl-certfile/--ssl-keyfile."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -381,10 +369,9 @@ class ContentSizeLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # Resolve the per-route cap (once per request, shared with the
-        # rate limiter via the scope cache) and clamp by the global
+        # The route's own cap (the policy is resolved once per request), clamped by the global
         # ceiling so a tighter constructor-supplied bound always wins.
-        policy_max = _resolve_policy_cached(scope).max_body_bytes
+        policy_max = resolve_policy_cached(scope).max_body_bytes
         effective_max = min(policy_max, self._max_bytes)
 
         headers = dict(scope.get("headers", []))
@@ -508,90 +495,8 @@ class ContentSizeLimitMiddleware:
 
 
 # ---------------------------------------------------------------------------
-# Rate limiting (per-IP sliding window)
+# Origin check
 # ---------------------------------------------------------------------------
-
-
-# How often to prune stale buckets (seconds).
-_CLEANUP_INTERVAL = 300.0
-
-
-class _SlidingWindow:
-    """Per-key sliding-window counter with periodic cleanup."""
-
-    __slots__ = ("_last_cleanup", "_limit", "_lock", "_requests", "_window")
-
-    def __init__(self, requests_per_minute: int) -> None:
-        self._limit = requests_per_minute
-        self._window = 60.0
-        self._requests: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
-        self._last_cleanup = time.monotonic()
-
-    @property
-    def limit(self) -> int:
-        return self._limit
-
-    def is_allowed(self, key: str) -> tuple[bool, int]:
-        now = time.monotonic()
-        with self._lock:
-            if now - self._last_cleanup > _CLEANUP_INTERVAL:
-                self._prune(now)
-                self._last_cleanup = now
-
-            cutoff = now - self._window
-            timestamps = self._requests[key]
-            while timestamps and timestamps[0] <= cutoff:
-                timestamps.popleft()
-
-            if len(timestamps) >= self._limit:
-                retry_after = int(self._window - (now - timestamps[0])) + 1
-                return False, max(retry_after, 1)
-
-            timestamps.append(now)
-            return True, 0
-
-    def reset(self) -> None:
-        with self._lock:
-            self._requests.clear()
-
-    def _prune(self, now: float) -> None:
-        cutoff = now - self._window
-        stale = [k for k, ts in self._requests.items() if not ts or ts[-1] <= cutoff]
-        for k in stale:
-            del self._requests[k]
-
-
-def _rate_category_for_scope(scope: Scope) -> str | None:
-    """Map a request to its rate-limit category through the policy cache.
-
-    - ``None`` — the route is exempt from the rate limiter (e.g.
-      ``/api/health``) **or** the path falls outside ``/api/`` (Swagger /
-      Redoc / static — unauthenticated read surfaces gated by ``API_KEY``
-      presence in the FastAPI factory).
-    - any other string — the rate-limit bucket name.
-
-    Resolves through :func:`_resolve_policy_cached`, so the single
-    per-request table scan is shared with the content-size limiter.
-    Non-``/api/`` paths short-circuit *without* touching the cache — the
-    content-size limiter resolves its own policy for those.
-    """
-    path = scope.get("path", "")
-    if not path.startswith("/api/") and path != "/api":
-        return None
-    return _resolve_policy_cached(scope).rate_category
-
-
-def _client_ip_from_scope(scope: Scope) -> str:
-    """Return the peer host from the ASGI ``scope`` (``"unknown"`` if absent).
-
-    ``scope["client"]`` is a ``(host, port)`` tuple or ``None`` — the
-    pure-ASGI equivalent of ``request.client.host``.
-    """
-    client = scope.get("client")
-    if client:
-        return client[0]
-    return "unknown"
 
 
 def _header(scope: Scope, wanted: bytes) -> str | None:
@@ -600,16 +505,6 @@ def _header(scope: Scope, wanted: bytes) -> str | None:
         if name == wanted:
             return value.decode("latin-1")
     return None
-
-
-def _session_key_from_scope(scope: Scope) -> str | None:
-    """The hash of the session cookie, or ``None``.  Never the cookie itself.
-
-    Not checked against the database: the limiter only needs to tell one
-    browser from another.
-    """
-    raw = cookie_parser(_header(scope, b"cookie") or "").get(_session_cookie_name())
-    return session_key(raw) if raw else None
 
 
 # Requests with these methods change nothing (RFC 9110, section 9.2.1).
@@ -668,179 +563,3 @@ class OriginCheckMiddleware:
             return True
         _, separator, host = origin.partition("://")
         return bool(separator) and host.lower() == (_header(scope, b"host") or "").lower()
-
-
-class RateLimitMiddleware:
-    """Pure-ASGI per-IP sliding-window limiter with optional per-session keying.
-
-    Buckets are keyed by the peer host (``scope["client"]``).  A ``0``
-    limit disables that category.
-
-    The validate category additionally enforces a per-session
-    sliding window on top of the per-IP bucket: both must allow the
-    request. A shared NAT cannot consume the per-IP bucket on behalf of
-    one tenant, and a single session cannot brute-force key validation
-    across many origins. Requests without a session cookie skip
-    the per-session check and rely on the per-IP bucket alone.
-
-    This layer also carries the **one-shot insecure-transport warning**
-    (folded in from a former standalone ``BaseHTTPMiddleware``): it logs
-    once, before the rate-limit gate, when authentication or per-session
-    EDGAR credentials are configured and traffic arrives over plain HTTP
-    (``X-Forwarded-Proto: http``). The check is observational and runs on
-    every request — including exempt and 429-rejected ones — so a
-    misconfigured deployment is flagged regardless of the outcome.
-
-    Pure ASGI: no ``BaseHTTPMiddleware`` task-group / memory-stream hop.
-    A 429 is emitted with a :class:`~starlette.responses.JSONResponse`
-    whose ``http.response.start`` still flows back out through the
-    outer :class:`SecurityHeadersMiddleware` and
-    :class:`CorrelationIdMiddleware`, so the rejection carries the full
-    security-header set and the bound ``X-Request-ID``.
-    """
-
-    def __init__(
-        self,
-        app: ASGIApp,
-        *,
-        search_rpm: int = 60,
-        ingest_rpm: int = 10,
-        delete_rpm: int = 30,
-        general_rpm: int = 120,
-        rag_rpm: int = 60,
-        validate_rpm: int = 10,
-        validate_per_session_rpm: int = 5,
-        session_rpm: int = 20,
-        login_rpm: int = 5,
-    ) -> None:
-        self.app = app
-        self._buckets: dict[str, _SlidingWindow] = {}
-        for category, rpm in (
-            ("search", search_rpm),
-            ("ingest", ingest_rpm),
-            ("delete", delete_rpm),
-            ("general", general_rpm),
-            ("rag", rag_rpm),
-            ("validate", validate_rpm),
-            ("session", session_rpm),
-            ("login", login_rpm),
-        ):
-            if rpm > 0:
-                self._buckets[category] = _SlidingWindow(rpm)
-        # Separate bucket so the per-IP and per-session windows do not
-        # share a counter.
-        self._validate_session_bucket: _SlidingWindow | None = (
-            _SlidingWindow(validate_per_session_rpm) if validate_per_session_rpm > 0 else None
-        )
-        # One-shot insecure-transport warning state (folded in).
-        self._insecure_warned = False
-        self._insecure_lock = threading.Lock()
-
-    def reset(self) -> None:
-        for bucket in self._buckets.values():
-            bucket.reset()
-        if self._validate_session_bucket is not None:
-            self._validate_session_bucket.reset()
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        # Observational one-shot warning, before the gate so it fires
-        # even on exempt / rejected requests.
-        self._maybe_warn_insecure_transport(scope)
-
-        category = _rate_category_for_scope(scope)
-        if category is None or category not in self._buckets:
-            await self.app(scope, receive, send)
-            return
-
-        method = scope.get("method", "")
-        path = scope.get("path", "")
-        bucket = self._buckets[category]
-        client_ip = _client_ip_from_scope(scope)
-
-        allowed, retry_after = bucket.is_allowed(client_ip)
-        if not allowed:
-            await self._reject(category, method, path, client_ip, bucket.limit, retry_after)(
-                scope, receive, send
-            )
-            return
-
-        # Per-session check piggy-backs on the per-IP gate above for the
-        # validate route only. We do not log on success; rejection uses
-        # the same structured 429 envelope as every other rate-limit response.
-        if category == "validate" and self._validate_session_bucket is not None:
-            sid = _session_key_from_scope(scope)
-            if sid is not None:
-                allowed_s, retry_s = self._validate_session_bucket.is_allowed(sid)
-                if not allowed_s:
-                    await self._reject(
-                        "validate",
-                        method,
-                        path,
-                        f"session={session_reference(sid)}",
-                        self._validate_session_bucket.limit,
-                        retry_s,
-                    )(scope, receive, send)
-                    return
-
-        await self.app(scope, receive, send)
-
-    def _maybe_warn_insecure_transport(self, scope: Scope) -> None:
-        # Cheap fast-path before we read settings or take the lock.
-        if self._insecure_warned:
-            return
-        api = get_settings().api
-        if not (api.key or api.admin_key or api.edgar_session_required):
-            return
-
-        forwarded_proto: str | None = None
-        for name, value in scope.get("headers", []):
-            if name == b"x-forwarded-proto":
-                forwarded_proto = value.decode("latin-1")
-                break
-        if forwarded_proto is None:
-            return
-        if forwarded_proto.split(",", 1)[0].strip().lower() != "http":
-            return
-
-        with self._insecure_lock:
-            if self._insecure_warned:
-                return
-            self._insecure_warned = True
-            logger.warning(
-                "Insecure transport detected (X-Forwarded-Proto=http) while "
-                "authentication or per-session EDGAR credentials are enabled. "
-                "Scenarios B/C require TLS — terminate HTTPS at the reverse "
-                "proxy or launch uvicorn with --ssl-certfile/--ssl-keyfile."
-            )
-
-    def _reject(
-        self,
-        category: str,
-        method: str,
-        path: str,
-        key_label: str,
-        limit: int,
-        retry_after: int,
-    ) -> JSONResponse:
-        logger.warning(
-            "Rate limit exceeded: %s from %s on %s %s (limit=%d/min)",
-            category,
-            key_label,
-            method,
-            path,
-            limit,
-        )
-        return JSONResponse(
-            status_code=429,
-            content=envelope(
-                error="rate_limited",
-                message=(f"Rate limit exceeded for {category}. Retry in {retry_after}s."),
-                details={"category": category, "limit_per_minute": limit},
-                hint=f"Maximum {limit} {category} requests per minute.",
-            ),
-            headers={"Retry-After": str(retry_after)},
-        )

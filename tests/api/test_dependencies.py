@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request
 
 from sec_generative_search.api.dependencies import (
     ADMIN_USER_ID,
-    SESSION_COOKIE_NAME,
+    SESSION_SCOPE_KEY,
     is_admin_request,
     parse_provider_key_headers,
     request_scoped_resolver,
@@ -26,14 +26,10 @@ from tests.conftest import MemorySessions
 def _request(*, headers: dict[str, str] | None = None, role: AccountRole | None = None):
     """Build a minimal FastAPI Request, signed in to an account if *role* is given."""
     app = FastAPI()
-    app.state.session_store = MemorySessions()
-    cookies = role and {SESSION_COOKIE_NAME: app.state.session_store.create(1, role=role)}
+    store = MemorySessions()
     raw_headers: list[tuple[bytes, bytes]] = []
     for name, value in (headers or {}).items():
         raw_headers.append((name.lower().encode(), value.encode()))
-    if cookies:
-        cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items())
-        raw_headers.append((b"cookie", cookie_str.encode()))
     scope = {
         "type": "http",
         "method": "GET",
@@ -42,6 +38,8 @@ def _request(*, headers: dict[str, str] | None = None, role: AccountRole | None 
         "query_string": b"",
         "headers": raw_headers,
         "app": app,
+        # What the session lookup leaves on a request.
+        SESSION_SCOPE_KEY: store.resolve(store.create(1, role=role)) if role else None,
     }
     return Request(scope)
 

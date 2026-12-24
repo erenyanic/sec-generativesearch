@@ -277,7 +277,7 @@ def client(
     with migrated_database.connect(migrated_database.owner) as conn:
         conn.execute(
             "TRUNCATE filings, task_history, provider_credentials, users, "
-            "password_credentials, pending_accounts, sessions"
+            "password_credentials, pending_accounts, sessions, rate_counters"
         )
         conn.execute("TRUNCATE column_data_keys")
     (tmp_path / "master").write_text(secrets.token_hex(32), encoding="utf-8")
@@ -292,10 +292,6 @@ def client(
         "DB_CHROMA_PATH": str(tmp_path / "chroma"),
         "DB_PERSIST_PROVIDER_CREDENTIALS": "true",
         "API_AUTH_PEPPER": "pepper-not-a-secret",
-        **{
-            f"API_RATE_LIMIT_{bucket}": "0"
-            for bucket in ("GENERAL", "LOGIN", "LOGIN_PER_USERNAME", "SESSION", "DELETE", "RAG")
-        },
     }.items():
         clean_env.setenv(name, value)
     for name in ("OPENAI_API_KEY", "OPENAI_API_KEY_FILE"):

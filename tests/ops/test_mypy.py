@@ -35,6 +35,7 @@ STRICT_MODULES = {
     "sec_generative_search.database.credentials",
     "sec_generative_search.database.migrate",
     "sec_generative_search.database.postgres",
+    "sec_generative_search.database.rate_counters",
     "sec_generative_search.database.schema",
     "sec_generative_search.database.sessions",
     "sec_generative_search.database.users",

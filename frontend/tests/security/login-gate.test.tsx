@@ -100,6 +100,31 @@ describe("LoginGate — probe", () => {
     expect(screen.queryByText("blocked")).not.toBeInTheDocument();
   });
 
+  it("[D4] asks to slow down on 429 and never shows the sign-in form", async () => {
+    const probe = vi
+      .spyOn(apiModule, "loginParamsRequest")
+      .mockRejectedValueOnce(
+        new apiModule.ApiError(429, "rate_limited", "Please slow down."),
+      );
+    render(
+      <LoginGate>
+        <div>blocked</div>
+      </LoginGate>,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Please slow down.");
+    });
+    expect(screen.queryByLabelText("User sign-in")).not.toBeInTheDocument();
+    expect(screen.queryByText("blocked")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("User sign-in")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it("surfaces a backend error message on a non-503 probe failure", async () => {
     vi.spyOn(apiModule, "loginParamsRequest").mockRejectedValue(
       new apiModule.ApiError(502, "backend_unreachable", "backend not reachable"),

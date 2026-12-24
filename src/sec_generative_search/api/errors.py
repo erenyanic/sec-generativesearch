@@ -115,6 +115,31 @@ def http_error(
     )
 
 
+def as_response(exc: HTTPException) -> JSONResponse:
+    """An error built by :func:`http_error` as a response, for the middleware.
+
+    The exception handlers run inside every middleware, so a layer that refuses a
+    request answers it itself.
+    """
+    return JSONResponse(status_code=exc.status_code, content=exc.detail, headers=exc.headers)
+
+
+def rate_limited(category: str, limit: int, retry_after: int) -> HTTPException:
+    """The one ``429``, whichever limit was reached: account, address or username.
+
+    The body does not say which, so a wrong password's ``429`` tells nobody
+    whether the username exists.
+    """
+    return http_error(
+        status_code=429,
+        error="rate_limited",
+        message=f"Rate limit exceeded for {category}. Retry in {retry_after}s.",
+        details={"category": category, "limit_per_minute": limit},
+        hint=f"Maximum {limit} {category} requests per minute.",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 # What ``503 database_unavailable`` tells the caller to wait (D74).
 _DATABASE_RETRY_AFTER_SECONDS = 5
 

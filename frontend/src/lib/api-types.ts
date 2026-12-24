@@ -111,7 +111,7 @@ export interface paths {
         put?: never;
         /**
          * Clear the lockout state for a user
-         * @description Clear ``failed_login_count`` + ``locked_until`` for ``user_id``.
+         * @description End a lock early: forget the account's failed sign-ins.
          *
          *     Idempotent — a never-locked user returns ``unlocked=True``
          *     regardless. A non-existent user returns 404.

@@ -99,6 +99,42 @@ interface ErrorEnvelope {
   hint?: string;
 }
 
+/**
+ * The `ApiError` for a failed response.
+ *
+ * A "too many requests" answer becomes one plain sentence, whatever limit was
+ * reached and whoever sent it (the API or nginx). Another `429` with a code of
+ * its own, such as a full ingest queue, keeps its message.
+ */
+function toApiError(res: Response, body: unknown): ApiError {
+  const env =
+    body !== null && typeof body === "object" ? (body as ErrorEnvelope) : {};
+  const code = typeof env.error === "string" ? env.error : "request_failed";
+  if (
+    res.status === 429 &&
+    (code === "rate_limited" || code === "request_failed")
+  ) {
+    const seconds = Number(res.headers.get("Retry-After"));
+    const wait =
+      Number.isInteger(seconds) && seconds > 0
+        ? `in ${seconds} ${seconds === 1 ? "second" : "seconds"}`
+        : "in a minute";
+    return new ApiError(
+      429,
+      "rate_limited",
+      `Too many requests. Please slow down and try again ${wait}.`,
+    );
+  }
+  return new ApiError(
+    res.status,
+    code,
+    typeof env.message === "string"
+      ? env.message
+      : `Request failed with status ${res.status}`,
+    typeof env.hint === "string" ? env.hint : undefined,
+  );
+}
+
 const PROXY_PREFIX = "/api/admin/";
 
 function buildProxyUrl(path: string): string {
@@ -167,18 +203,7 @@ async function apiFetch<T>(
     }
   }
   if (!res.ok) {
-    const env =
-      body !== null && typeof body === "object"
-        ? (body as ErrorEnvelope)
-        : {};
-    throw new ApiError(
-      res.status,
-      typeof env.error === "string" ? env.error : "request_failed",
-      typeof env.message === "string"
-        ? env.message
-        : `Request failed with status ${res.status}`,
-      typeof env.hint === "string" ? env.hint : undefined,
-    );
+    throw toApiError(res, body);
   }
   return body as T;
 }
@@ -642,25 +667,15 @@ export async function streamRagAnswer(
   if (!res.ok) {
     // Pre-stream error — read the JSON envelope and raise as ApiError.
     const text = await res.text();
-    let env: ErrorEnvelope = {};
+    let parsed: unknown = null;
     if (text !== "") {
       try {
-        const parsed = JSON.parse(text) as unknown;
-        if (parsed !== null && typeof parsed === "object") {
-          env = parsed as ErrorEnvelope;
-        }
+        parsed = JSON.parse(text);
       } catch {
         // Body was not JSON — fall through to status-only envelope.
       }
     }
-    throw new ApiError(
-      res.status,
-      typeof env.error === "string" ? env.error : "request_failed",
-      typeof env.message === "string"
-        ? env.message
-        : `Request failed with status ${res.status}`,
-      typeof env.hint === "string" ? env.hint : undefined,
-    );
+    throw toApiError(res, parsed);
   }
 
   if (res.body === null) {

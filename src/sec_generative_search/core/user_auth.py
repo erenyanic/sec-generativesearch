@@ -71,6 +71,7 @@ __all__ = [
     "AUTH_HASH_BYTES",
     "DEFAULT_ENROLMENT_TTL_SECONDS",
     "INVITATION_TTL_SECONDS",
+    "PBKDF2_ITERATIONS",
     "SALT_BYTES",
     "USERNAME_PATTERN",
     "AccountRole",
@@ -100,6 +101,12 @@ AUTH_HASH_BYTES: int = hashlib.sha256().digest_size
 #: match the OWASP PBKDF2 baseline that the browser side runs against
 #: this salt.
 SALT_BYTES: int = 16
+
+#: The least password stretching the server accepts, and what a decoy claims.
+#: The browser uses the same number (``frontend/src/lib/user-vault.ts``): a
+#: smaller one would come from a modified client and make a stolen vault cheaper
+#: to open (G-1.8).
+PBKDF2_ITERATIONS: int = 600_000
 
 #: How long a link from the server's commands works: 30 minutes.  Such a link
 #: makes an admin or takes over an existing account, and the person who asked

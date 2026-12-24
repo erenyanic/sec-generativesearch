@@ -483,11 +483,10 @@ API_RATE_LIMIT_DELETE: Final = _terminal("API_RATE_LIMIT_DELETE", "api", Kind.IN
 API_RATE_LIMIT_GENERAL: Final = _terminal("API_RATE_LIMIT_GENERAL", "api", Kind.INT, 120)
 API_RATE_LIMIT_RAG: Final = _terminal("API_RATE_LIMIT_RAG", "api", Kind.INT, 60)
 API_RATE_LIMIT_VALIDATE: Final = _terminal("API_RATE_LIMIT_VALIDATE", "api", Kind.INT, 10)
-API_RATE_LIMIT_VALIDATE_PER_SESSION: Final = _terminal(
-    "API_RATE_LIMIT_VALIDATE_PER_SESSION", "api", Kind.INT, 5
-)
 API_RATE_LIMIT_SESSION: Final = _terminal("API_RATE_LIMIT_SESSION", "api", Kind.INT, 20)
-API_RATE_LIMIT_LOGIN: Final = _terminal("API_RATE_LIMIT_LOGIN", "api", Kind.INT, 5)
+# Failed sign-ins only, per address and per username; both must allow the attempt (D4).
+# An address can stand for a whole office, so its limit is the wider one.
+API_RATE_LIMIT_LOGIN: Final = _terminal("API_RATE_LIMIT_LOGIN", "api", Kind.INT, 20)
 API_RATE_LIMIT_LOGIN_PER_USERNAME: Final = _terminal(
     "API_RATE_LIMIT_LOGIN_PER_USERNAME", "api", Kind.INT, 3
 )

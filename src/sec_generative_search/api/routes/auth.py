@@ -27,15 +27,14 @@ Wire contract:
 - **No raw secrets in any response.** ``auth_proof`` and the vault
   ciphertext flow IN; only ``session`` cookies + the ciphertext blob
   flow OUT. The KEK + password never cross the wire.
-- **Per-username rate limit gate.** ``login`` consults a per-username
-  sliding window held on ``app.state`` (default 3 rpm). The per-IP
-  bucket lives in :class:`RateLimitMiddleware`; both must allow.
+- **Only failed sign-ins count (D4).** ``login`` counts them per username,
+  :class:`~sec_generative_search.api.limits.AddressLimitMiddleware` per
+  address; both must allow the attempt. The salt lookup is not counted.
 """
 
 from __future__ import annotations
 
 import base64
-from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -43,7 +42,7 @@ from sec_generative_search.api.dependencies import (
     clear_session_cookie,
     client_ip,
     get_edgar_identity_store,
-    get_login_username_window,
+    get_rate_counters,
     get_session_store,
     get_user_store,
     read_session_cookie,
@@ -52,7 +51,7 @@ from sec_generative_search.api.dependencies import (
     require_user_store,
     set_session_cookie,
 )
-from sec_generative_search.api.errors import database_error, http_error
+from sec_generative_search.api.errors import database_error, http_error, rate_limited
 from sec_generative_search.api.schemas import (
     EnrolmentCompleteRequest,
     EnrolmentCompleteResponse,
@@ -78,10 +77,16 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import audit_log, get_logger
 from sec_generative_search.core.security import mask_secret, session_key
 from sec_generative_search.core.user_auth import (
+    PBKDF2_ITERATIONS,
     SALT_BYTES,
     decoy_salt,
     normalise_username,
     verify_enrolment_token,
+)
+from sec_generative_search.database.rate_counters import (
+    LOGIN_BUCKET,
+    RateCounterStore,
+    Subject,
 )
 from sec_generative_search.database.sessions import Session, SessionStore
 from sec_generative_search.database.users import LoginPayload, UserStore
@@ -206,7 +211,7 @@ def login_params(
         return LoginParamsResponse(
             salt_m=_b64url_encode(decoy),
             kdf_algo="pbkdf2-sha256",
-            pbkdf2_iterations=600_000,
+            pbkdf2_iterations=PBKDF2_ITERATIONS,
         )
 
     record = user_store.get_by_username(username)
@@ -219,7 +224,7 @@ def login_params(
         return LoginParamsResponse(
             salt_m=_b64url_encode(decoy_salt(username, pepper)),
             kdf_algo="pbkdf2-sha256",
-            pbkdf2_iterations=600_000,
+            pbkdf2_iterations=PBKDF2_ITERATIONS,
         )
 
     return LoginParamsResponse(
@@ -234,43 +239,29 @@ def login_params(
 # ---------------------------------------------------------------------------
 
 
-def _enforce_per_username_gate(
-    request: Request,
-    window: Any,
-    username: str,
-) -> None:
-    """Per-username sliding window — companion to the per-IP middleware bucket.
-
-    When the window is ``None`` (operator disabled), the check is a
-    no-op. Rejections share the same 429 envelope as the per-IP path,
-    so a wire observer cannot distinguish the rate-limit dimension.
-    """
-    if window is None:
-        return
-    allowed, retry_after = window.is_allowed(username)
-    if allowed:
-        return
-    raise http_error(
-        status_code=429,
-        error="rate_limited",
-        message=f"Rate limit exceeded for login. Retry in {retry_after}s.",
-        details={"category": "login", "limit_per_minute": window.limit},
-        hint=f"Maximum {window.limit} login requests per minute per username.",
-        headers={"Retry-After": str(retry_after)},
-    )
-
-
 # Signing in is two steps kept apart (D11): prove who somebody is, then give them
 # a session. Single sign-on would replace the first and reuse the second.
 
 
 def _prove_identity_by_password(
-    request: Request, user_store: UserStore, body: LoginRequest
+    request: Request, user_store: UserStore, counters: RateCounterStore, body: LoginRequest
 ) -> LoginPayload:
-    """Step 1: the password proof. Every failure is the same opaque ``401``."""
+    """Step 1: the password proof. Every failure is the same opaque ``401``.
+
+    Failures count against the username, whether it exists or not and for
+    admins too. The attempt is counted first and given back if it succeeds, so
+    guesses made at the same moment cannot all pass under the limit.
+    """
     auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
+    limit = get_settings().api.rate_limit_login_per_username
+    if limit > 0:
+        wait = counters.hit(LOGIN_BUCKET, Subject.USERNAME, body.username, limit)
+        if wait > 0:
+            raise rate_limited(LOGIN_BUCKET, limit, wait)
     try:
-        return user_store.verify_login(body.username, auth_proof)
+        payload = user_store.verify_login(body.username, auth_proof)
+        if limit > 0:
+            counters.give_back(LOGIN_BUCKET, Subject.USERNAME, body.username)
     except AuthError:
         audit_log(
             "login_refused",
@@ -283,6 +274,7 @@ def _prove_identity_by_password(
         ) from None
     except DatabaseError as exc:
         raise database_error(exc) from exc
+    return payload
 
 
 def _create_session(
@@ -317,7 +309,7 @@ def login(
     store: UserStore | None = Depends(get_user_store),
     sessions: SessionStore = Depends(require_session_store),
     edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
-    username_window: Any = Depends(get_login_username_window),
+    counters: RateCounterStore = Depends(get_rate_counters),
 ) -> LoginResponse:
     """Validate the supplied ``auth_proof`` against the stored ``auth_hash``.
 
@@ -329,9 +321,7 @@ def login(
     user_store = require_user_store(store)
     _require_pepper()  # Surface 503 before doing work if pepper missing.
 
-    _enforce_per_username_gate(request, username_window, body.username)
-
-    payload = _prove_identity_by_password(request, user_store, body)
+    payload = _prove_identity_by_password(request, user_store, counters, body)
     _create_session(request, response, payload.user_id, sessions, edgar_store)
     # The person's vault: the route is anonymous, the answer is not.
     response.headers["Cache-Control"] = "no-store"

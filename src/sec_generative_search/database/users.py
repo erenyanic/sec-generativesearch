@@ -49,20 +49,22 @@ Design notes:
   Encrypting it again on the server would conflict with the "server
   holds no KEK" property.
 
-- **The failure counter is one atomic update.** Two failed logins on
+- **A failed login is recorded by one atomic update.** Two of them on
   two connections at once both count; neither overwrites the other.
 
-- **Lockout window is sliding, not absolute.** A 15-minute window over
-  consecutive failures means a slow drip of guesses (one every 16
-  minutes) never trips the lock. Combined with the per-IP + per-
-  username rate limits on ``POST /api/auth/login`` (5 rpm + 3 rpm), the
-  attacker's effective rate is bounded well below the lockout floor.
+- **The lockout window slides.** The time of each failure is kept, and
+  only those of the last 15 minutes count, so mistakes spread over days
+  never lock an account (G-1.8). The failed-login limits per username
+  and per address (``database/rate_counters.py``) slow a guesser down
+  long before that.
 
 - **No permanent lockout.** A permanent lock is a denial-of-service
   vector — an attacker who knows a username can simply spam the login
   endpoint with garbage proofs to keep the account perpetually locked.
-  The soft 15-minute lock + the admin-tier early-clear seam
-  (``POST /api/admin/users/{id}/unlock``) keep recovery cheap.
+  The soft 15-minute lock and two ways to end it early keep recovery
+  cheap: an admin (``POST /api/admin/users/{id}/unlock``) and the
+  server's command (``sec-rag account unlock``), the way back for a
+  locked-out admin.
 
 - **Login-side errors are opaque to callers.** Methods raise
   :class:`AuthError` (no subclass detail) when the password proof
@@ -109,6 +111,7 @@ from sec_generative_search.core.user_auth import (
 )
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
+from sec_generative_search.database.rate_counters import forget_failed_logins
 from sec_generative_search.database.sessions import end_sessions_of
 
 __all__ = [
@@ -123,10 +126,8 @@ __all__ = [
 logger = get_logger(__name__)
 
 
-#: Consecutive-failure threshold inside the sliding window — once the
-#: counter reaches this, the next failure flips the row into the locked
-#: state. 10 is the documented OWASP "moderate" bound; pairs naturally
-#: with the per-IP + per-username rate-limit floors.
+#: This many failures inside the sliding window, without a success in
+#: between, lock the account. 10 is the documented OWASP "moderate" bound.
 DEFAULT_LOCKOUT_THRESHOLD: int = 10
 
 #: Width of the lockout window in minutes. Same value also doubles as
@@ -380,11 +381,8 @@ class UserStore:
                 ).fetchone()
                 if row is None:
                     raise AccountNotFoundError("No account has this username.")
-                conn.execute(
-                    "UPDATE password_credentials SET failed_login_count = 0, "
-                    "locked_until = NULL WHERE user_id = %s",
-                    (row[0],),
-                )
+                self._clear_failures(conn, int(row[0]))
+                forget_failed_logins(conn, username)
                 link = self._issue_link(
                     conn, username=username, role=AccountRole(row[1]), purpose="recovery"
                 )
@@ -484,7 +482,7 @@ class UserStore:
                     "salt_m = EXCLUDED.salt_m, auth_hash = EXCLUDED.auth_hash, "
                     "kdf_algo = EXCLUDED.kdf_algo, "
                     "pbkdf2_iterations = EXCLUDED.pbkdf2_iterations, "
-                    "failed_login_count = 0, locked_until = NULL",
+                    "failed_logins = '{}', locked_until = NULL",
                     (user_id, salt_m, auth_hash, kdf_algo, pbkdf2_iterations),
                 )
         except psycopg.Error as exc:
@@ -521,8 +519,9 @@ class UserStore:
         try:
             with self._pool.connection() as conn:
                 row = conn.execute(
-                    "SELECT user_id, salt_m, kdf_algo, pbkdf2_iterations, failed_login_count, "
-                    "locked_until FROM password_credentials WHERE user_id = %s",
+                    "SELECT user_id, salt_m, kdf_algo, pbkdf2_iterations, "
+                    "cardinality(failed_logins), locked_until "
+                    "FROM password_credentials WHERE user_id = %s",
                     (user_id,),
                 ).fetchone()
         except psycopg.Error as exc:
@@ -607,10 +606,10 @@ class UserStore:
         2. Refuse if the row is currently locked.
         3. Read the stored ``auth_hash`` and compare against
            ``derive_auth_hash(auth_proof, pepper)`` in constant time.
-        4. On success: clear ``failed_login_count``, refresh
-           ``last_login``, return the payload.
-        5. On failure: increment ``failed_login_count``; flip
-           ``locked_until`` if the threshold is reached.
+        4. On success: forget the failures, refresh ``last_login``,
+           return the payload.
+        5. On failure: record it; set ``locked_until`` if the last 15
+           minutes hold as many as the threshold.
 
         Wire-shape note: every failure mode raises the same opaque
         :class:`AuthError`. The route handler maps it to a single
@@ -656,19 +655,29 @@ class UserStore:
         )
 
     def _record_failure(self, user_id: int, now: datetime) -> None:
-        """Increment the failure count, flip the lock at threshold.
+        """Record a failure, drop those outside the window, lock at the threshold.
 
-        One ``UPDATE``: the count is read and written by the server in the
-        same statement, so concurrent failures never lose an increment.
+        One ``UPDATE``: the server reads and writes the list in the same
+        statement, so concurrent failures never lose one.
         """
         try:
             with self._pool.connection() as conn:
                 row = conn.execute(
-                    "UPDATE password_credentials SET failed_login_count = failed_login_count + 1, "
-                    "locked_until = CASE WHEN failed_login_count + 1 >= %s "
-                    "THEN %s::timestamptz ELSE NULL END "
-                    "WHERE user_id = %s RETURNING failed_login_count, locked_until IS NOT NULL",
-                    (self._lockout_threshold, now + self._lockout_window, user_id),
+                    "UPDATE password_credentials SET failed_logins = "
+                    "ARRAY(SELECT t FROM unnest(failed_logins) t WHERE t > %(since)s) "
+                    "|| %(now)s::timestamptz, "
+                    "locked_until = CASE WHEN "
+                    "(SELECT count(*) FROM unnest(failed_logins) t WHERE t > %(since)s) + 1 "
+                    ">= %(threshold)s THEN %(until)s::timestamptz END "
+                    "WHERE user_id = %(user_id)s "
+                    "RETURNING cardinality(failed_logins), locked_until IS NOT NULL",
+                    {
+                        "since": now - self._lockout_window,
+                        "now": now,
+                        "threshold": self._lockout_threshold,
+                        "until": now + self._lockout_window,
+                        "user_id": user_id,
+                    },
                 ).fetchone()
         except psycopg.Error as exc:
             raise database_error("Failed to record login failure", exc) from None
@@ -679,36 +688,43 @@ class UserStore:
             detail=f"user_id={user_id} count={row[0]} locked={bool(row[1])}",
         )
 
+    @staticmethod
+    def _clear_failures(conn: psycopg.Connection[Any], user_id: int) -> bool:
+        """Forget the failures and the lock. ``False`` for an account without a password."""
+        return (
+            conn.execute(
+                "UPDATE password_credentials SET failed_logins = '{}', locked_until = NULL "
+                "WHERE user_id = %s",
+                (user_id,),
+            ).rowcount
+            > 0
+        )
+
     def _record_success(self, user_id: int, now: datetime) -> None:
-        """Clear the failure count + lock; refresh ``last_login``."""
+        """Forget the failures and the lock; refresh ``last_login``."""
         try:
             with self._pool.connection() as conn:
-                conn.execute(
-                    "UPDATE password_credentials SET failed_login_count = 0, "
-                    "locked_until = NULL WHERE user_id = %s",
-                    (user_id,),
-                )
+                self._clear_failures(conn, user_id)
                 conn.execute("UPDATE users SET last_login = %s WHERE id = %s", (now, user_id))
         except psycopg.Error as exc:
             raise database_error("Failed to record login success", exc) from None
         audit_log("login_success", detail=f"user_id={user_id}")
 
     def unlock(self, user_id: int) -> bool:
-        """Admin-tier early-clear seam (``POST /api/admin/users/{id}/unlock``).
+        """End a lock early (an admin's route and ``sec-rag account unlock``).
 
-        Clears both the failed-login counter and the ``locked_until``
-        column unconditionally. Returns ``True`` when the account has a password.
+        Forgets the failures behind the lock and those of the per-username
+        limit, so the person can sign in at once. The password does not change.
+        Returns ``True`` when the account has a password.
         """
         try:
             with self._pool.connection() as conn:
-                cleared = (
-                    conn.execute(
-                        "UPDATE password_credentials SET failed_login_count = 0, "
-                        "locked_until = NULL WHERE user_id = %s",
-                        (user_id,),
-                    ).rowcount
-                    > 0
-                )
+                cleared = self._clear_failures(conn, user_id)
+                row = conn.execute(
+                    "SELECT username FROM users WHERE id = %s", (user_id,)
+                ).fetchone()
+                if row is not None:
+                    forget_failed_logins(conn, str(row[0]))
         except psycopg.Error as exc:
             raise database_error("Failed to unlock user", exc) from None
         if cleared:

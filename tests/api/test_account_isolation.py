@@ -24,6 +24,7 @@ from sec_generative_search.core.security import session_key
 from sec_generative_search.core.user_auth import AccountRole
 from sec_generative_search.database import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
+from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
 from tests.conftest import PostgresDatabase, enrol_account
@@ -81,6 +82,7 @@ def app(
     registry = MetadataRegistry(app_pool)
     app.state.registry = registry
     app.state.session_store = SessionStore(registry)
+    app.state.rate_counters = RateCounterStore(registry)
     app.state.user_store = UserStore(registry)
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None

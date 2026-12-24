@@ -36,7 +36,6 @@ from fastapi.testclient import TestClient
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from sec_generative_search.api.app import create_app
-from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
@@ -47,7 +46,7 @@ from sec_generative_search.core.exceptions import (
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.core.types import ContentType, RetrievalResult
 from sec_generative_search.search.retrieval import RetrievalService
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # In-process retrieval stub
@@ -142,6 +141,7 @@ def search_app_factory(monkeypatch: pytest.MonkeyPatch):
         )
         app.state.retrieval_service = service
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
         app.state.encrypted_credential_store = None
         return app, service
@@ -527,12 +527,9 @@ class TestSearchAuthGate:
 @pytest.mark.security
 class TestSearchRateLimitClassification:
     def test_search_path_classifies_as_search(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
-        assert (
-            _rate_category_for_scope({"type": "http", "path": "/api/search", "method": "POST"})
-            == "search"
-        )
+        assert resolve_policy("/api/search", "POST").rate_category == "search"
 
     def test_search_respects_per_ip_window(self, search_app_factory) -> None:
         # Tight per-IP limit — fourth request inside the same minute
@@ -724,23 +721,18 @@ class TestForwardedForRateLimitKeying:
     def _client(search_app_factory, *, trusted_hosts: str) -> TestClient:
         app, _service = search_app_factory(
             results=[_result()],
-            env={"API_RATE_LIMIT_SEARCH": "3"},
+            env={"API_RATE_LIMIT_SESSION": "3"},
         )
         # Wrap OUTSIDE the FastAPI stack, exactly where uvicorn puts it.
         wrapped = ProxyHeadersMiddleware(app, trusted_hosts=trusted_hosts)
-        client = TestClient(wrapped, base_url="https://testserver", client=_NGINX_PEER)
-        client.cookies.set(SESSION_COOKIE_NAME, app.state.session_store.create(1))
-        return client
+        return TestClient(wrapped, base_url="https://testserver", client=_NGINX_PEER)
 
     def _statuses(self, client: TestClient, *, rotate: bool) -> list[int]:
         out: list[int] = []
         for i in range(6):
             chain = _spoofed_chain(i) if rotate else _spoofed_chain(0)
-            r = client.post(
-                "/api/search",
-                json={"query": "any"},
-                headers={"X-Forwarded-For": chain},
-            )
+            # Only a route used before sign-in is limited by address (D4).
+            r = client.delete("/api/auth/session", headers={"X-Forwarded-For": chain})
             out.append(r.status_code)
         return out
 

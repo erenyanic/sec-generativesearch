@@ -509,7 +509,7 @@
           },
           "pbkdf2_iterations": {
             "maximum": 10000000.0,
-            "minimum": 100000.0,
+            "minimum": 600000.0,
             "title": "Pbkdf2 Iterations",
             "type": "integer"
           },
@@ -949,7 +949,7 @@
           },
           "pbkdf2_iterations": {
             "maximum": 10000000.0,
-            "minimum": 100000.0,
+            "minimum": 600000.0,
             "title": "Pbkdf2 Iterations",
             "type": "integer"
           },
@@ -1181,7 +1181,7 @@
           },
           "pbkdf2_iterations": {
             "maximum": 10000000.0,
-            "minimum": 100000.0,
+            "minimum": 600000.0,
             "title": "Pbkdf2 Iterations",
             "type": "integer"
           },
@@ -2693,7 +2693,7 @@
     },
     "/api/admin/users/{user_id}/unlock": {
       "post": {
-        "description": "Clear ``failed_login_count`` + ``locked_until`` for ``user_id``.\n\nIdempotent — a never-locked user returns ``unlocked=True``\nregardless. A non-existent user returns 404.",
+        "description": "End a lock early: forget the account's failed sign-ins.\n\nIdempotent — a never-locked user returns ``unlocked=True``\nregardless. A non-existent user returns 404.",
         "operationId": "unlock_user_api_admin_users__user_id__unlock_post",
         "parameters": [
           {

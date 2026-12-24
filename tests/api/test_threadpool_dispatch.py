@@ -18,7 +18,7 @@ from sec_generative_search.api.middleware import CorrelationIdMiddleware
 from sec_generative_search.core.correlation import get_correlation_id
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.logging import get_logger
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # A shape-valid inbound X-Request-ID so the middleware adopts it verbatim
 # rather than minting a fresh one — that lets the tests assert against a
@@ -100,6 +100,7 @@ def _search_app():
     app = create_app()
     app.state.retrieval_service = _StubRetrieval()
     app.state.session_store = MemorySessions()
+    app.state.rate_counters = MemoryRateCounters()
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=300)
     app.state.encrypted_credential_store = None
     return app

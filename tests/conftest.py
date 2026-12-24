@@ -13,6 +13,7 @@ import os
 import secrets
 import shutil
 import subprocess
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -239,6 +240,7 @@ _V1_TABLES = (
     "password_credentials",
     "pending_accounts",
     "sessions",
+    "rate_counters",
     "column_data_keys",
 )
 
@@ -298,6 +300,25 @@ class MemorySessions:
         for key in keys:
             del self._rows[key]
         return len(keys)
+
+
+class MemoryRateCounters:
+    """``RateCounterStore`` without PostgreSQL or a clock: every request is in one minute.
+
+    The real store is tested in ``tests/database/test_rate_counters.py``.
+    """
+
+    def __init__(self) -> None:
+        self.counts: Counter[tuple[str, str, str | int]] = Counter()
+
+    def hit(self, bucket: str, subject: str, value: str | int, limit: int) -> int:
+        if self.counts[bucket, str(subject), value] >= limit:
+            return 30
+        self.counts[bucket, str(subject), value] += 1
+        return 0
+
+    def give_back(self, bucket: str, subject: str, value: str | int) -> None:
+        self.counts[bucket, str(subject), value] -= 1
 
 
 def sign_in(client: TestClient, user_id: int = 1, role: AccountRole = AccountRole.USER) -> Session:

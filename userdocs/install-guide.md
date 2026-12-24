@@ -37,7 +37,15 @@ The command prints a one-time link, valid for 30 minutes. Open it in a browser a
 
 ### When an account is locked out
 
-If someone has forgotten their password, or the only admin is locked out, run this on the server:
+After 10 failed sign-ins within 15 minutes an account is locked for 15 minutes, an admin's too. It opens again by itself. To open it at once, an admin can unlock it, or you can run this on the server:
+
+```bash
+docker compose exec api sec-rag account unlock <username>
+```
+
+Nothing else changes: the password, the vault and the role stay as they are.
+
+If someone has forgotten their password, run this instead:
 
 ```bash
 docker compose exec api sec-rag account recover <username> --url https://<your installation>

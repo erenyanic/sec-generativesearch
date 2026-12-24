@@ -213,15 +213,12 @@ class TestPolicyTableInvariants:
             ROUTE_POLICIES[0] = ("/x", None, RoutePolicy("x", 1))  # type: ignore[index]
 
 
-class TestClassifyPathShim:
-    """The legacy classifier shim must keep returning the same values
-    as before the refactor — there are seven existing tests across
-    test_search / test_rag_* / test_filings that import it directly."""
+class TestRateBucket:
+    """The bucket of each kind of route."""
 
     @pytest.mark.parametrize(
         ("path", "method", "expected"),
         [
-            # Mirror every assertion in the existing test files.
             ("/api/search", "POST", "search"),
             ("/api/rag/query", "POST", "rag"),
             ("/api/rag/plan", "POST", "rag"),
@@ -231,14 +228,12 @@ class TestClassifyPathShim:
             ("/api/filings/", "GET", "general"),
             ("/api/filings/0000320193-23-000077", "DELETE", "delete"),
             ("/api/health", "GET", None),
-            # Out-of-/api/ path must return None so docs / static are
-            # unmetered.
-            ("/docs", "GET", None),
+            # Failed sign-ins count; looking up a salt does not (D4).
+            ("/api/auth/login", "POST", "login"),
+            ("/api/auth/login-params", "POST", None),
         ],
     )
-    def test_legacy_contract(self, path: str, method: str, expected: str | None) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
-
-        assert (
-            _rate_category_for_scope({"type": "http", "path": path, "method": method}) == expected
-        )
+    def test_each_kind_of_route_has_its_bucket(
+        self, path: str, method: str, expected: str | None
+    ) -> None:
+        assert resolve_policy(path, method).rate_category == expected

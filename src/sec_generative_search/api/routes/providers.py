@@ -25,11 +25,8 @@ Security contract (validate):
       bounds ``api_key`` length and restricts ``provider`` to the
       lower-case slug shape :class:`ProviderRegistry` advertises.  The
       key never appears in the response body or any non-audit log.
-        - The route is rate-limited per-IP **and** per-``session_id`` —
-            both sliding windows must allow the request (see
-            :class:`RateLimitMiddleware`). Without the per-session window a
-            single tenant could brute-force a stolen key list across many
-            origins behind shared NAT.
+    - The route has a rate bucket of its own, per account (D4), so nobody
+      can try out a stolen key list quickly, from however many addresses.
     - :class:`ProviderAuthError` collapses to ``valid=False`` (200 OK).
       Every other :class:`ProviderError` propagates as a 502 / 503
       envelope so the caller does not interpret a network blip as

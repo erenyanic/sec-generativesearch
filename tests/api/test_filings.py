@@ -33,7 +33,7 @@ from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.core.user_auth import AccountRole
 from sec_generative_search.database import FilingRecord
-from tests.conftest import MemorySessions, signed_in
+from tests.conftest import MemoryRateCounters, MemorySessions, signed_in
 
 # ---------------------------------------------------------------------------
 # In-process stubs for the storage seam
@@ -192,6 +192,7 @@ def filings_app_factory(monkeypatch: pytest.MonkeyPatch):
         app.state.registry = registry
         app.state.filing_store = store
         app.state.session_store = MemorySessions()
+        app.state.rate_counters = MemoryRateCounters()
         app.state.encrypted_credential_store = None
         return app, registry, store
 
@@ -742,41 +743,25 @@ class TestFilingsRateLimitClassification:
     """
 
     def test_post_delete_by_ids_classifies_as_delete(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
-        assert (
-            _rate_category_for_scope(
-                {"type": "http", "path": "/api/filings/delete-by-ids", "method": "POST"}
-            )
-            == "delete"
-        )
+        assert resolve_policy("/api/filings/delete-by-ids", "POST").rate_category == "delete"
 
     def test_post_bulk_delete_classifies_as_delete(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
-        assert (
-            _rate_category_for_scope(
-                {"type": "http", "path": "/api/filings/bulk-delete", "method": "POST"}
-            )
-            == "delete"
-        )
+        assert resolve_policy("/api/filings/bulk-delete", "POST").rate_category == "delete"
 
     def test_get_listing_classifies_as_general(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
-        assert (
-            _rate_category_for_scope({"type": "http", "path": "/api/filings/", "method": "GET"})
-            == "general"
-        )
+        assert resolve_policy("/api/filings/", "GET").rate_category == "general"
 
     def test_delete_route_classifies_as_delete(self) -> None:
-        from sec_generative_search.api.middleware import _rate_category_for_scope
+        from sec_generative_search.api.policies import resolve_policy
 
         assert (
-            _rate_category_for_scope(
-                {"type": "http", "path": "/api/filings/0000320193-23-000077", "method": "DELETE"}
-            )
-            == "delete"
+            resolve_policy("/api/filings/0000320193-23-000077", "DELETE").rate_category == "delete"
         )
 
     def test_destructive_post_respects_delete_rate_limit(self, filings_app_factory) -> None:

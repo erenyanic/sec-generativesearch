@@ -57,6 +57,11 @@ from sec_generative_search.core.user_auth import (
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.migrate import run_migrations
 from sec_generative_search.database.postgres import PostgresPool, open_pool
+from sec_generative_search.database.rate_counters import (
+    LOGIN_BUCKET,
+    RateCounterStore,
+    Subject,
+)
 from sec_generative_search.database.users import (
     DEFAULT_LOCKOUT_THRESHOLD,
     DEFAULT_LOCKOUT_WINDOW_MINUTES,
@@ -344,6 +349,46 @@ class TestLockoutStateMachine:
         # Lock should now be in the past — login proceeds.
         payload = user_store.verify_login("alice", proof)
         assert payload.user_id == user_id
+
+    @pytest.mark.security
+    @pytest.mark.decision("D4")
+    def test_only_failures_within_the_window_count(self, user_store: UserStore) -> None:
+        """One mistake a day never locks an account; it used to on the tenth (G-1.8 a)."""
+        user_id = _seed_user(user_store)
+        now = datetime.now(UTC)
+
+        def state() -> tuple[int, str | None]:
+            record = user_store.get_password_credential(user_id)
+            assert record is not None
+            return record.failed_login_count, record.locked_until
+
+        for day in range(3 * DEFAULT_LOCKOUT_THRESHOLD, 0, -1):
+            user_store._record_failure(user_id, now - timedelta(days=day))
+        assert state() == (1, None)
+        # The window slides: failures on both sides of its end are one burst.
+        user_store.unlock(user_id)
+        for minute in (0, 14, 14, 14, 14, 16, 16, 16, 16, 16):
+            user_store._record_failure(user_id, now + timedelta(minutes=minute))
+        assert state() == (9, None), "the first one has slid out"
+        last = now + timedelta(minutes=16)
+        user_store._record_failure(user_id, last)
+        count, locked_until = state()
+        assert count == DEFAULT_LOCKOUT_THRESHOLD and locked_until is not None
+        assert datetime.fromisoformat(locked_until) == last + timedelta(
+            minutes=DEFAULT_LOCKOUT_WINDOW_MINUTES
+        )
+
+    @pytest.mark.security
+    @pytest.mark.decision("D4")
+    def test_after_a_lock_one_mistake_does_not_lock_again(self, user_store: UserStore) -> None:
+        user_id = _seed_user(user_store)
+        ended = datetime.now(UTC) - timedelta(minutes=DEFAULT_LOCKOUT_WINDOW_MINUTES, seconds=1)
+        for _ in range(DEFAULT_LOCKOUT_THRESHOLD):
+            user_store._record_failure(user_id, ended)
+        with pytest.raises(AuthError, match="refused"):
+            user_store.verify_login("alice", b"wrong-proof-bytes-xxxxxxxxxxxxxx")
+        record = user_store.get_password_credential(user_id)
+        assert record is not None and record.locked_until is None
 
     @pytest.mark.security
     def test_admin_unlock_clears_state(self, user_store: UserStore) -> None:
@@ -774,16 +819,23 @@ class TestRecovery:
         with pytest.raises(EnrolmentTokenError):
             use_link(user_store, link)
 
-    def test_it_unlocks_only_the_named_account(self, user_store: UserStore) -> None:
+    def test_it_unlocks_only_the_named_account(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
         for name in ("alice", "bob"):
             enrol_account(user_store, username=name)
             for _ in range(DEFAULT_LOCKOUT_THRESHOLD):
                 with pytest.raises(AuthError):
                     user_store.verify_login(name, b"x" * 32)
+        counters = RateCounterStore(registry)
+        for name in ("alice", "bob"):
+            assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, name, 1) == 0
         user_store.recover("alice")
         user_store.verify_login("alice", b"a" * 32)
+        assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, "alice", 1) == 0
         with pytest.raises(AuthError, match="locked"):
             user_store.verify_login("bob", b"a" * 32)
+        assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, "bob", 1) > 0
 
     def test_it_never_changes_a_role(self, user_store: UserStore) -> None:
         """Neither up nor down, whatever the role was when the link was issued."""

@@ -46,7 +46,7 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 - **Streaming chat** — interactive RAG chat over a corpus with cancellable, citation-aware streaming in both CLI and web UI; prior-turn filing chunks never re-enter a later prompt.
 - **Three deployment profiles** — Local (single user), Team (shared server), Cloud (internet-facing), each with hardened defaults.
 - **Full web UI** — Next.js 16 + React 19 SPA with strict per-request CSP nonce, Trusted Types, and a per-user encrypted vault for provider keys.
-- **Security-first throughout** — two-tier API keys, per-session EDGAR identity, column-encrypted stored provider keys, sliding-TTL rate limits, content-free logs and metrics, and a large dedicated security-regression suite.
+- **Security-first throughout** — two-tier API keys, per-session EDGAR identity, column-encrypted stored provider keys, rate limits per account, content-free logs and metrics, and a large dedicated security-regression suite.
 
 ---
 
@@ -190,6 +190,7 @@ sec-rag ingest batch tickers.txt --form 10-Q
 
 # Manage the corpus
 sec-rag account first-admin <username>   # the first admin's one-time enrolment link; refused once an admin exists
+sec-rag account unlock <username>        # end a lock after too many failed sign-ins; changes nothing else
 sec-rag account recover <username>       # unlock one account and set its password again (empties its vault)
 sec-rag manage list
 sec-rag manage status
@@ -366,7 +367,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3158 tests, of which 1438 are security-regression locks (`@pytest.mark.security`), and 427 more that need PostgreSQL, 314 of them security locks. **Frontend:** 357 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3176 tests, of which 1455 are security-regression locks (`@pytest.mark.security`), and 468 more that need PostgreSQL, 355 of them security locks. **Frontend:** 362 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

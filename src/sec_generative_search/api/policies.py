@@ -4,8 +4,7 @@ Single source of truth consulted by
 
 - :func:`~sec_generative_search.api.dependencies.enforce_route_role`
   (the role; rule A, D28),
-- :class:`~sec_generative_search.api.middleware.RateLimitMiddleware`
-  (via ``_rate_category_for_scope``),
+- the rate limits in :mod:`sec_generative_search.api.limits` (the bucket),
 - :class:`~sec_generative_search.api.middleware.ContentSizeLimitMiddleware`
   (per-route body cap), and
 - :class:`~sec_generative_search.api.middleware.SecurityHeadersMiddleware`
@@ -23,10 +22,10 @@ Design notes
 - **Every route has an entry.** A route without one needs an admin
   (:data:`DEFAULT_POLICY`), so forgetting an entry closes the route instead
   of opening it; ``tests/api/test_security_route_inventory.py`` fails too.
-- Per-route caps are **upper bounds**, not the operator-facing rate
-  limits — those still live in ``ApiSettings.rate_limit_*``.  The
-  table maps each route to a category name, and the rate limiter
-  reads the category's bucket from settings.
+- The table names each route's bucket; how many requests a minute it
+  allows is ``ApiSettings.rate_limit_<bucket>``.  **Whose** requests are
+  counted follows from the role: the caller's address on an anonymous
+  route, the account on every other (D4).
 - Lookup is **first-hit-wins** over an ordered tuple.  More-specific
   prefixes (e.g. ``/api/filings/delete-by-ids``) MUST appear before
   their parent (``/api/filings``).
@@ -75,8 +74,8 @@ class RoutePolicy:
 
     ``role`` has no default: every entry states who may call its route.
 
-    ``rate_category=None`` means the route is exempt from the rate
-    limiter (currently only ``/api/health``).  ``max_body_bytes`` is
+    ``rate_category=None`` means the route is not counted: the health check,
+    the salt lookup (D4) and the WebSocket.  ``max_body_bytes`` is
     inclusive of headers' declared ``Content-Length`` and of the
     running tally of streamed body bytes.
     """
@@ -129,17 +128,17 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         None,
         RoutePolicy(RouteRole.USER, rate_category="session", max_body_bytes=4 * _KIB),
     ),
-    # User-tier authentication. ``login`` + ``login-params`` are the
-    # brute-force surface — kept under a tight per-IP bucket (default
-    # 5 rpm) AND a per-username sliding window enforced inside the
-    # route handler (default 3 rpm). Both must allow the request.
+    # User-tier authentication. The ``login`` bucket counts failed attempts
+    # only, per address here and per username in the route; both must allow
+    # the attempt. Looking up a salt is not an attempt and is not counted: the
+    # sign-in page does it on every load (D4).
     # ``password``, ``session`` (DELETE / sign-out) and ``sessions`` ride the
     # ``session`` bucket — they are not the online-guess surface. Signing out
     # needs no live session: it also clears the cookie of an ended one.
     (
         "/api/auth/login-params",
         "POST",
-        RoutePolicy(RouteRole.ANONYMOUS, rate_category="login", max_body_bytes=1 * _KIB),
+        RoutePolicy(RouteRole.ANONYMOUS, rate_category=None, max_body_bytes=1 * _KIB),
     ),
     (
         "/api/auth/login",

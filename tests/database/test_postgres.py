@@ -13,8 +13,10 @@ import importlib
 import inspect
 import logging
 import secrets
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -27,9 +29,11 @@ from sec_generative_search.core.exceptions import (
     ColumnEncryptionError,
     ConfigurationError,
     DatabaseError,
+    DatabaseUnavailableError,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.database import postgres
+from sec_generative_search.database.rate_counters import RateCounterStore, Subject
 from tests.conftest import PostgresDatabase
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D69")]
@@ -492,6 +496,49 @@ class TestApiLifespan:
         assert pool.closed
         with migrated_database.connect(migrated_database.owner) as conn:
             assert conn.execute("SELECT version FROM column_data_keys").fetchall() == [(1,)]
+
+    @pytest.mark.decision("D25")
+    @pytest.mark.usefixtures("empty_tables")
+    def test_it_deletes_old_rate_counters_and_an_outage_only_skips_a_turn(
+        self,
+        migrated_database: PostgresDatabase,
+        clean_env: pytest.MonkeyPatch,
+        tmp_path: Path,
+        master_key_file: Path,
+    ) -> None:
+        _point_at(clean_env, migrated_database, master_key_file)
+        app_module = importlib.import_module("sec_generative_search.api.app")
+        clean_env.setattr(app_module, "_CLEAN_UP_SECONDS", 0.01)
+        clean_env.setattr(app_module, "build_embedder", lambda _settings: object())
+        clean_env.chdir(tmp_path)
+        clean_env.setenv("DB_CHROMA_PATH", str(tmp_path / "chroma"))
+        clean_up, turns = RateCounterStore.clean_up, []
+
+        def first_turn_fails(store: RateCounterStore) -> int:
+            turns.append(1)
+            if len(turns) == 1:
+                raise DatabaseUnavailableError("down")
+            return clean_up(store)
+
+        clean_env.setattr(RateCounterStore, "clean_up", first_turn_fails)
+        reload_settings()
+
+        async def rows_left() -> int:
+            app = FastAPI()
+            async with app_module.lifespan(app):
+                counters = app.state.rate_counters
+                yesterday = datetime.now(UTC) - timedelta(days=1)
+                counters.hit("general", Subject.ACCOUNT, 1, 1, now=yesterday)
+                rows = 1
+                deadline = time.monotonic() + 10
+                while rows and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                    with app.state.postgres.connection() as conn:
+                        rows = conn.execute("SELECT count(*) FROM rate_counters").fetchone()[0]
+            return rows
+
+        assert asyncio.run(rows_left()) == 0
+        assert len(turns) > 1
 
     @pytest.mark.decision("D54")
     def test_an_unmigrated_database_refuses_start(

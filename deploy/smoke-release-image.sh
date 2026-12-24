@@ -365,17 +365,17 @@ stop_api docs-off
 # ==========================================================================
 banner "4. 429 carries the security-header set + Retry-After"
 
-# API_RATE_LIMIT_GENERAL=1 makes the breach deterministic in two requests.
+# API_RATE_LIMIT_SESSION=1 makes the breach deterministic in two requests.
 # The assertion is header presence on a 429, not the numeric limit, so
 # lowering the bucket is faithful to what is under test.
 start_api rate "${with_master_key[@]}" \
-    -e API_KEY="${API_KEY_VALUE}" -e API_RATE_LIMIT_GENERAL=1
+    -e API_KEY="${API_KEY_VALUE}" -e API_RATE_LIMIT_SESSION=1
 wait_for_health
 
-# /api/providers/ rides the `general` bucket.  The rate limiter sits OUTSIDE
-# the route's auth dependency, so no key is needed to provoke the 429.
-curl -s -o /dev/null "${BASE_URL}/api/providers/"
-RATE_HEADERS="$(curl -s -D - -o /dev/null "${BASE_URL}/api/providers/")"
+# Signing out works without an account, so it is limited by address and needs
+# neither a session nor a key to provoke the 429 (D4).
+curl -s -o /dev/null -X DELETE "${BASE_URL}/api/auth/session"
+RATE_HEADERS="$(curl -s -D - -o /dev/null -X DELETE "${BASE_URL}/api/auth/session")"
 RATE_STATUS="$(printf '%s' "${RATE_HEADERS}" | head -1 | tr -d '\r')"
 
 # The header assertions below are only meaningful ON a 429 — every response
@@ -406,7 +406,7 @@ case "${RATE_STATUS}" in
 esac
 
 # The 429 body must stay the unified envelope and must not echo the API key.
-RATE_BODY="$(curl -s "${BASE_URL}/api/providers/" -H "X-API-Key: ${API_KEY_VALUE}")"
+RATE_BODY="$(curl -s -X DELETE "${BASE_URL}/api/auth/session" -H "X-API-Key: ${API_KEY_VALUE}")"
 check_contains "429 body uses the unified error envelope" "${RATE_BODY}" '"rate_limited"'
 check_absent "429 body never echoes the API key" "${RATE_BODY}" "${API_KEY_VALUE}"
 

@@ -12,6 +12,8 @@
 //     `__probe__`. A failure shows its message above the form. The app never
 //     opens without an account, because the backend refuses every page's
 //     requests without one (rule A).
+//   - Busy: the probe met "too many requests". Asks the person to slow down
+//     instead of showing a sign-in form that would fail the same way (D4).
 //   - Locked: render the username + password form. Submission derives
 //     `auth_proof` + KEK in the tab, POSTs `/api/auth/login`, decrypts
 //     the vault, and hydrates the in-memory cache. The password React
@@ -48,7 +50,7 @@ import {
 
 // `unlocked` is derived from the vault subscription at render time,
 // so this enum carries only the states that come from the probe.
-type ProbeStatus = "probing" | "locked";
+type ProbeStatus = "probing" | "busy" | "locked";
 
 interface LoginGateProps {
   children: ReactNode;
@@ -69,6 +71,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
   );
 
   const [probe, setProbe] = useState<ProbeStatus>("probing");
+  const [attempt, setAttempt] = useState(0);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -96,7 +99,9 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
           return;
         }
         // Locked, with the reason, so the operator can see what is wrong.
-        setProbe("locked");
+        setProbe(
+          exc instanceof ApiError && exc.status === 429 ? "busy" : "locked",
+        );
         setErrorMessage(
           exc instanceof ApiError
             ? exc.message
@@ -107,7 +112,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   const handleSubmit = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
@@ -160,6 +165,29 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
           Checking authentication…
         </p>
       </div>
+    );
+  }
+
+  if (probe === "busy") {
+    return (
+      <main className="flex min-h-screen items-center justify-center px-6">
+        <div className="w-full max-w-md space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow">
+          <p className="text-sm text-slate-700" role="alert">
+            {errorMessage}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setErrorMessage(null);
+              setProbe("probing");
+              setAttempt((count) => count + 1);
+            }}
+            className="w-full rounded bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+          >
+            Try again
+          </button>
+        </div>
+      </main>
     );
   }
 
