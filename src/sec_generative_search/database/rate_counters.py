@@ -44,6 +44,8 @@ class Subject(StrEnum):
     USERNAME = "username"
     #: The caller's address, on routes used before sign-in.
     ADDRESS = "address"
+    #: A machine's access token, by its ID.
+    TOKEN = "token"
 
 
 # One statement decides and counts, so requests at the same moment cannot all see

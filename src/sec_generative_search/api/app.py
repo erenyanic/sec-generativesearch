@@ -68,6 +68,7 @@ from sec_generative_search.api.routes.resources import router as resources_route
 from sec_generative_search.api.routes.search import router as search_router
 from sec_generative_search.api.routes.session import router as session_router
 from sec_generative_search.api.routes.status import router as status_router
+from sec_generative_search.api.routes.tokens import router as tokens_router
 from sec_generative_search.api.routes.users import router as users_router
 from sec_generative_search.api.tasks import TaskManager, run_retention_eviction_safe
 from sec_generative_search.api.websocket import router as websocket_router
@@ -83,6 +84,7 @@ from sec_generative_search.core.types import EmbedderStamp
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
 from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.credentials import EncryptedCredentialStore
+from sec_generative_search.database.machine_tokens import MachineTokenStore
 from sec_generative_search.database.postgres import (
     API_POOL_SIZE,
     REQUEST_LIMITS,
@@ -183,7 +185,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     4. ``MetadataRegistry`` — on the pool.
     5. ``FilingStore`` — coordinator over ChromaDB and the registry.
     6. ``RetrievalService`` — pre-built single-query primitive.
-    7. ``SessionStore`` — server-side sessions, on the pool — and
+    7. ``SessionStore`` — server-side sessions, on the pool — with
+       ``MachineTokenStore``, machines' access tokens, and
        ``RateCounterStore``, the rate-limit counters.
     8. ``EncryptedCredentialStore`` — optional, gated by settings.
     9. ``UserStore`` — the user tier, on the pool.
@@ -233,6 +236,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     # 7. Server-side sessions, on the pool (D2).
     session_store = SessionStore(registry)
+
+    # 7. Machines' access tokens, on the pool (D45).
+    machine_tokens = MachineTokenStore(registry)
 
     # 7a. The rate-limit counters, on the pool (D25).
     rate_counters = RateCounterStore(registry)
@@ -306,6 +312,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.filing_store = filing_store
     app.state.retrieval_service = retrieval_service
     app.state.session_store = session_store
+    app.state.machine_tokens = machine_tokens
     app.state.rate_counters = rate_counters
     app.state.edgar_identity_store = edgar_identity_store
     app.state.encrypted_credential_store = encrypted_store
@@ -406,10 +413,11 @@ def create_app() -> FastAPI:
     #                                  generic 500 here, inside the two above.
     #   4. ContentSizeLimitMiddleware — costs nothing, so it comes first.
     #   5. AddressLimitMiddleware    — routes used before sign-in only.
-    #   6. SessionLookupMiddleware   — who is signed in, from PostgreSQL.
+    #   6. SessionLookupMiddleware   — who is signed in, or which machine's
+    #                                  token this is, from PostgreSQL.
     #   7. OriginCheckMiddleware     — another site's request that changes data;
     #                                  it uses up nothing of the account's limits.
-    #   8. AccountLimitMiddleware    — needs the account that 6 found.
+    #   8. AccountLimitMiddleware    — needs the account or token that 6 found.
     #
     # The role gate is a dependency of every route, after all of them.
     # ------------------------------------------------------------------
@@ -453,6 +461,7 @@ def create_app() -> FastAPI:
     app.include_router(session_router, prefix="/api", tags=["session"])
     app.include_router(auth_router, prefix="/api", tags=["auth"])
     app.include_router(users_router, prefix="/api/admin", tags=["admin-users"])
+    app.include_router(tokens_router, prefix="/api/admin", tags=["admin-tokens"])
     app.include_router(demo_router, prefix="/api/admin", tags=["admin-demo"])
     app.include_router(providers_router, prefix="/api/providers", tags=["providers"])
     app.include_router(provider_health_router, prefix="/api/providers", tags=["providers"])

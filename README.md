@@ -87,7 +87,7 @@ For a quick install with your own choice of extras and unpinned versions, use th
 | Extra                | Installs                         | When to use                                                          |
 | -------------------- | -------------------------------- | -------------------------------------------------------------------- |
 | `[local-embeddings]` | `sentence-transformers`, `torch` | The default on-device embedder. Needed for the local retrieval path. |
-| `[metrics]`          | `prometheus-client`              | The admin-gated `GET /api/metrics` OpenMetrics endpoint.             |
+| `[metrics]`          | `prometheus-client`              | The `GET /api/metrics` OpenMetrics endpoint, for an admin or an access token. |
 
 ```bash
 # Everything, newest versions (not the tested set)
@@ -298,6 +298,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | A role for every route, read from the database on every request               | No account, no data; deleting filings and managing users need an admin, and a demotion counts at once. |
 | Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault; admins see all tasks. |
+| Access tokens for machines: one permission each, stored as a hash, revocable   | A monitoring server reads the metrics and nothing else; a copy of the token table opens nothing.     |
 | Two-tier API key (`API_KEY` + `API_ADMIN_KEY`), on top of the account          | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
 | Per-user vault (PBKDF2 → HKDF → AES-GCM)                                      | The server never holds your password or key-encryption key; provider keys are encrypted client-side. |
 | Stored provider keys column-encrypted (AES-256-GCM, envelope keys)            | A database dump, backup or SQL read without the master-key file yields no stored provider key.       |
@@ -367,7 +368,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3176 tests, of which 1455 are security-regression locks (`@pytest.mark.security`), and 468 more that need PostgreSQL, 355 of them security locks. **Frontend:** 362 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3198 tests, of which 1477 are security-regression locks (`@pytest.mark.security`), and 507 more that need PostgreSQL, 394 of them security locks. **Frontend:** 363 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

@@ -14,6 +14,8 @@ Security contract:
             ``TypeError`` on a non-ASCII ``str``: a 500 instead of a 401).
         - Every route's role comes from the route policy table and is enforced
             by one dependency on the whole app (:func:`enforce_route_role`).
+        - A machine's access token (D45) opens only a route whose policy entry
+            names its permission; every other route ignores it.
         - The session cookie is worth only what the ``sessions`` table says of
             it (``api.limits.SessionLookupMiddleware``); its raw value goes to the session
             store and back into the cookie, never into a log line.
@@ -53,7 +55,8 @@ from sec_generative_search.core.edgar_identity import (
     validate_edgar_name,
 )
 from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import mask_secret, secure_compare
+from sec_generative_search.core.security import TokenPermission, mask_secret, secure_compare
+from sec_generative_search.database.machine_tokens import MachineToken, MachineTokenStore
 from sec_generative_search.database.sessions import Session, SessionStore
 from sec_generative_search.providers.factory import default_api_key_resolver
 
@@ -76,6 +79,7 @@ __all__ = [
     "PROVIDER_KEY_HEADER_PREFIX",
     "SESSION_COOKIE_NAME",
     "SESSION_SCOPE_KEY",
+    "TOKEN_SCOPE_KEY",
     "admin_route_dependencies",
     "clear_session_cookie",
     "client_ip",
@@ -88,6 +92,7 @@ __all__ = [
     "get_embedder",
     "get_encrypted_credential_store",
     "get_filing_store",
+    "get_machine_token_store",
     "get_rate_counters",
     "get_registry",
     "get_retrieval_service",
@@ -98,6 +103,7 @@ __all__ = [
     "is_admin_request",
     "may_reach_task",
     "parse_provider_key_headers",
+    "read_bearer_token",
     "read_session_cookie",
     "request_scoped_resolver",
     "require_session",
@@ -239,7 +245,8 @@ async def verify_api_key(
 
 def _check_api_key(request: HTTPConnection, api_key: str | None) -> None:
     expected = get_settings().api.key
-    if expected is None:
+    # A machine has its token instead of the shared keys; the gate checked it.
+    if expected is None or _token_of(request) is not None:
         return
     if not _secrets_match(api_key, expected):
         peer = client_ip(request)
@@ -272,7 +279,7 @@ async def verify_admin_key(
     or destroy filings, drop credentials, or unload provider caches.
     """
     expected = get_settings().api.admin_key
-    if expected is None:
+    if expected is None or _token_of(request) is not None:
         return
     if not _secrets_match(admin_key, expected):
         peer = client_ip(request)
@@ -389,6 +396,27 @@ def _session_of(connection: HTTPConnection) -> Session | None:
     return session
 
 
+# Where a request keeps the machine token it came with, when the token is in force
+# and the route takes one.  Written by ``SessionLookupMiddleware`` alone.
+TOKEN_SCOPE_KEY = "sec_generative_search.machine_token"
+
+
+def read_bearer_token(connection: HTTPConnection) -> str | None:
+    """The value after ``Authorization: Bearer``, or ``None`` without that header.
+
+    An empty value is still a token, one that is never valid.  Another scheme is
+    not ours: a proxy in front may use it.
+    """
+    scheme, _, value = connection.headers.get("Authorization", "").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" else None
+
+
+def _token_of(connection: HTTPConnection) -> MachineToken | None:
+    """The machine token this request came with, if its route takes one."""
+    token: MachineToken | None = connection.scope.get(TOKEN_SCOPE_KEY)
+    return token
+
+
 async def get_current_session(request: Request) -> Session | None:
     """Who is signed in, or ``None``.  For routes that need an account.
 
@@ -416,6 +444,37 @@ async def require_session(
     return session
 
 
+def _check_machine_token(request: Request, permission: TokenPermission) -> None:
+    """Refuse a token that is not in force, or that has another permission.
+
+    The answer does not say whether a refused token was ever valid.
+    """
+    token = _token_of(request)
+    if token is not None and token.permission is permission:
+        return
+    audit_log(
+        "machine_token_denied",
+        detail=(
+            f"token_id={'none' if token is None else token.id} client_ip={client_ip(request)} "
+            f"endpoint={request.method} {request.url.path}"
+        ),
+    )
+    if token is None:
+        raise http_error(
+            status_code=401,
+            error="invalid_token",
+            message="The access token is not valid.",
+            hint="It may have expired or been revoked. Ask an administrator for a new one.",
+            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+        )
+    raise http_error(
+        status_code=403,
+        error="permission_required",
+        message="The access token does not have the permission this needs.",
+        hint="Ask an administrator for a token with the right permission.",
+    )
+
+
 async def enforce_route_role(connection: HTTPConnection) -> None:
     """Refuse a caller without the role the route policy table asks for (rule A).
 
@@ -424,7 +483,12 @@ async def enforce_route_role(connection: HTTPConnection) -> None:
     from PostgreSQL on every request, together with its session, so a demotion
     counts from the next request on.
 
-    Until WI-2.9 the shared ``API_KEY`` is checked first, and
+    On a route whose entry names a permission, a request that carries a bearer token
+    is a machine's (D45): the token alone decides, and a cookie sent along counts for
+    nothing.  Everywhere else the token is ignored, so it is worth no more than no
+    credential.
+
+    Until WI-2.9 the shared ``API_KEY`` is checked first for an account, and
     :func:`admin_route_dependencies` still asks for the admin key after this.
 
     A WebSocket passes: this runs before its route, which must check the origin
@@ -433,8 +497,12 @@ async def enforce_route_role(connection: HTTPConnection) -> None:
     if connection.scope["type"] != "http":
         return
     request = cast(Request, connection)
-    role = resolve_policy(request.scope["path"], request.method).role
+    policy = resolve_policy(request.scope["path"], request.method)
+    role = policy.role
     if role is RouteRole.ANONYMOUS:
+        return
+    if policy.permission is not None and read_bearer_token(request) is not None:
+        _check_machine_token(request, policy.permission)
         return
     _check_api_key(request, request.headers.get("X-API-Key"))
     session = _session_of(request)
@@ -492,6 +560,11 @@ def get_user_store(request: Request):
     with a 503 ``user_tier_disabled`` envelope when this is ``None``.
     """
     return getattr(request.app.state, "user_store", None)
+
+
+def get_machine_token_store(request: Request) -> MachineTokenStore:
+    """The store of machines' access tokens."""
+    return request.app.state.machine_tokens
 
 
 def get_rate_counters(request: Request) -> RateCounterStore:

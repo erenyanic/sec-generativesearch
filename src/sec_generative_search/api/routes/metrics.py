@@ -1,4 +1,4 @@
-"""Admin-gated metrics exposition.
+"""Metrics exposition, for an admin or a monitoring server's access token.
 
 Single endpoint: ``GET /api/metrics``. Renders the process-global
 :class:`~sec_generative_search.core.metrics.Metrics` registry in the
@@ -8,8 +8,10 @@ and provider-failure counters.
 
 Security contract:
 
-    - **Admin only** (the route policy table), and until WI-2.9 both shared
-      keys as well, where they are set. Machines get a token at WI-2.5.
+    - **An admin's session or a token with ``metrics:read``** (the route policy
+      table; D45), and nothing else. Until WI-2.9 an admin also needs both
+      shared keys, where they are set. The token is a bridge until WI-6.9's
+      metrics routes take it over (D128).
     - **Content-free body.** The exposition only ever contains the
       content-free, cardinality-bounded labels the metrics facade
       admits (provider / model / kind / pricing_tier / error_type).
@@ -42,7 +44,7 @@ router = APIRouter(dependencies=admin_route_dependencies())
 @router.get(
     "/",
     tags=["metrics"],
-    summary="OpenMetrics exposition (admin only)",
+    summary="OpenMetrics exposition (an admin, or a metrics:read token)",
     responses={
         200: {"content": {"text/plain": {}}, "description": "OpenMetrics exposition."},
         503: {"description": "Metrics extra not installed."},

@@ -317,6 +317,12 @@ step = "4"
 decisions = ["D003", "D016"]
 reason = "Ingest routes on the in-process TaskManager; rebuilt on the PostgreSQL queue at step 4."
 
+[files."tests/api/test_machine_tokens.py"]
+class = "rewrite"
+step = "2, 6, 7"
+decisions = ["D004", "D025", "D045", "D074"]
+reason = "Access tokens for machines (WI-2.5); the shared keys go at WI-2.9, the metrics routes change at WI-6.9, upgrade-check comes at WI-7.5."
+
 [files."tests/api/test_metrics.py"]
 class = "rewrite"
 step = "2, 6"
@@ -609,6 +615,11 @@ reason = "ChromaDB client; ChromaDB is removed at step 5."
 class = "keep"
 decisions = ["D006", "D061", "D126"]
 reason = "The stored LLM keys, column-encrypted on PostgreSQL (rewritten at WI-1.4; the old driver's guard and SQLite migration classes retired)."
+
+[files."tests/database/test_machine_tokens.py"]
+class = "keep"
+decisions = ["D045", "D069"]
+reason = "The store of machines' access tokens (WI-2.5)."
 
 [files."tests/database/test_metadata.py"]
 class = "rewrite"

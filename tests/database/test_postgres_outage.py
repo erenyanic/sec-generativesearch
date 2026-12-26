@@ -277,7 +277,8 @@ def client(
     with migrated_database.connect(migrated_database.owner) as conn:
         conn.execute(
             "TRUNCATE filings, task_history, provider_credentials, users, "
-            "password_credentials, pending_accounts, sessions, rate_counters"
+            "password_credentials, pending_accounts, sessions, rate_counters, "
+            "machine_tokens"
         )
         conn.execute("TRUNCATE column_data_keys")
     (tmp_path / "master").write_text(secrets.token_hex(32), encoding="utf-8")

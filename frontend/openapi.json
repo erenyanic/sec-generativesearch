@@ -1029,6 +1029,213 @@
         "title": "LoginResponse",
         "type": "object"
       },
+      "MachineTokenCreateRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/admin/tokens``.",
+        "properties": {
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "maximum": 3650.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Without it the token does not expire.",
+            "title": "Expires In Days"
+          },
+          "name": {
+            "description": "What the token is for, such as the name of the monitoring server.",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "permission": {
+            "$ref": "#/components/schemas/TokenPermission"
+          }
+        },
+        "required": [
+          "name",
+          "permission"
+        ],
+        "title": "MachineTokenCreateRequest",
+        "type": "object"
+      },
+      "MachineTokenCreateResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``POST /api/admin/tokens``: the token, this once.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "permission": {
+            "$ref": "#/components/schemas/TokenPermission"
+          },
+          "token": {
+            "description": "Shown only here. The server keeps no copy.",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "permission",
+          "token",
+          "created_at",
+          "expires_at"
+        ],
+        "title": "MachineTokenCreateResponse",
+        "type": "object"
+      },
+      "MachineTokenListResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/admin/tokens``.",
+        "properties": {
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/MachineTokenSchema"
+            },
+            "title": "Tokens",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tokens"
+        ],
+        "title": "MachineTokenListResponse",
+        "type": "object"
+      },
+      "MachineTokenRevokeResponse": {
+        "additionalProperties": false,
+        "description": "Result of a successful ``DELETE /api/admin/tokens/{id}``.",
+        "properties": {
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "token_id": {
+            "title": "Token Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revoked",
+          "token_id"
+        ],
+        "title": "MachineTokenRevokeResponse",
+        "type": "object"
+      },
+      "MachineTokenSchema": {
+        "additionalProperties": false,
+        "description": "One token in the list. Never its value.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The admin's username; null once that account is deleted.",
+            "title": "Created By"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "To the minute.",
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "permission": {
+            "$ref": "#/components/schemas/TokenPermission"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "permission",
+          "created_by",
+          "created_at",
+          "last_used_at",
+          "expires_at",
+          "revoked_at"
+        ],
+        "title": "MachineTokenSchema",
+        "type": "object"
+      },
       "ModelPricingSchema": {
         "additionalProperties": false,
         "description": "One catalogued LLM model with its coarse tier and exact per-MTok cost.\n\nDeliberately narrow: the model slug, its\n:class:`~sec_generative_search.core.types.PricingTier` value, and the\nexact input / output per-million-token cost — the single source of truth\nthe web UI needs to surface a \"cheap vs. premium\" hint *and* a\nper-request cost estimate without re-deriving anything from a second\ntable. Still no capability matrix (context window, tool-use, …): that\nremains out of scope. Widening this schema further is a\nsecurity-sensitive change.\n\nThe two cost fields are the deliberate later widening the original\n(tier-only) schema anticipated. The figures are public vendor pricing\nalready shipped in the vendored catalogue, never a secret; the pricing\ntier remains derived from cost, so the two fields never contradict each\nother.\n\n``pricing_tier`` is the lower-case :class:`PricingTier` value\n(``\"free\"`` / ``\"low\"`` / ``\"standard\"`` / ``\"high\"`` / ``\"premium\"``\n/ ``\"unknown\"``); the route lifts the enum *value*, never the enum\nobject, so a future rename is caught as a schema mismatch rather than\nsilently surfacing a Python ``repr``.\n\n``input_cost_per_mtok`` / ``output_cost_per_mtok`` are USD per one\nmillion tokens, or ``None`` when unknown (arbitrary-slug providers and\noverlay-only models) — exactly the rows whose tier is ``\"unknown\"``.",
@@ -2384,6 +2591,14 @@
         "title": "TaskStatusResponse",
         "type": "object"
       },
+      "TokenPermission": {
+        "description": "What a machine's access token may do; each token has exactly one (D45).\n\nA new member also widens the check on ``machine_tokens.permission`` in a\nmigration, and opens nothing until a route's policy entry names it.",
+        "enum": [
+          "metrics:read"
+        ],
+        "title": "TokenPermission",
+        "type": "string"
+      },
       "TokenUsageSchema": {
         "additionalProperties": false,
         "description": "Wire shape of :class:`~sec_generative_search.core.types.TokenUsage`.\n\n``total_tokens`` is computed by the dataclass; we surface it\nexplicitly on the wire so a client does not have to re-derive it\nfrom the two component counts.",
@@ -2533,6 +2748,127 @@
         "summary": "Reset the demo corpus (scheduler-triggered, token-gated)",
         "tags": [
           "admin-demo"
+        ]
+      }
+    },
+    "/api/admin/tokens": {
+      "get": {
+        "description": "Every token ever made, newest first, revoked and expired ones included.",
+        "operationId": "list_tokens_api_admin_tokens_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineTokenListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the access tokens of machines",
+        "tags": [
+          "admin-tokens"
+        ]
+      },
+      "post": {
+        "description": "Make a token and answer with its value, this once.",
+        "operationId": "create_token_api_admin_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineTokenCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineTokenCreateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Make an access token for a machine",
+        "tags": [
+          "admin-tokens"
+        ]
+      }
+    },
+    "/api/admin/tokens/{token_id}": {
+      "delete": {
+        "description": "Refuse the token from its next request on. No undo; revoking twice is harmless.",
+        "operationId": "revoke_token_api_admin_tokens__token_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Token Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineTokenRevokeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Revoke an access token",
+        "tags": [
+          "admin-tokens"
         ]
       }
     },
@@ -3657,7 +3993,7 @@
             "APIKeyHeader": []
           }
         ],
-        "summary": "OpenMetrics exposition (admin only)",
+        "summary": "OpenMetrics exposition (an admin, or a metrics:read token)",
         "tags": [
           "metrics",
           "metrics"

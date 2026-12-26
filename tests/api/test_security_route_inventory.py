@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.api.policies import DEFAULT_POLICY, RouteRole, find_policy
+from sec_generative_search.core.security import TokenPermission
 from sec_generative_search.core.user_auth import AccountRole
 from tests.conftest import sign_in, signed_in
 
@@ -72,6 +73,15 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     ("GET", "/api/providers/health"): _ADMIN,
     ("POST", "/api/providers/catalogue/refresh"): _ADMIN,
     ("GET", "/api/metrics/"): _ADMIN,
+    ("POST", "/api/admin/tokens"): _ADMIN,
+    ("GET", "/api/admin/tokens"): _ADMIN,
+    ("DELETE", "/api/admin/tokens/{token_id}"): _ADMIN,
+}
+
+# The routes a machine's access token opens, and with which permission (D45).  A new
+# line here is a security decision; every other route ignores a token.
+_REVIEWED_PERMISSIONS: dict[tuple[str, str], TokenPermission] = {
+    ("GET", "/api/metrics/"): TokenPermission.METRICS_READ,
 }
 
 # Routes that check a secret of their own instead of an account (WI-2.10 empties it).
@@ -154,6 +164,28 @@ class TestRouteAuthTierInventory:
             policy = find_policy(_concrete_path(path), "" if method == "WEBSOCKET" else method)
             in_table[method, path] = None if policy is None else policy.role
         assert in_table == _REVIEWED_ROLES
+
+    @pytest.mark.decision("D45")
+    def test_a_token_opens_the_routes_of_its_permission_and_no_other(self, sweep_app) -> None:
+        in_table = {}
+        for method, path in _live_routes(sweep_app):
+            policy = find_policy(_concrete_path(path), "" if method == "WEBSOCKET" else method)
+            if policy is not None and policy.permission is not None:
+                in_table[method, path] = policy.permission
+        assert in_table == _REVIEWED_PERMISSIONS
+        assert DEFAULT_POLICY.permission is None
+
+        client = self._client(sweep_app)
+        for permission in TokenPermission:
+            headers = {
+                "Authorization": f"Bearer {sweep_app.state.machine_tokens.plant(permission)}"
+            }
+            for method, path in _http_routes(_USER, _ADMIN):
+                r = client.request(method, _concrete_path(path), headers=headers)
+                if _REVIEWED_PERMISSIONS.get((method, path)) is permission:
+                    assert r.status_code not in {401, 403}, (method, path)
+                else:
+                    assert (r.status_code, r.json()["error"]) == (401, "session_required"), path
 
     def test_no_unlisted_route_is_unauthenticated(self, sweep_app) -> None:
         """Nobody, or somebody with a made-up cookie, gets nothing but a refusal."""

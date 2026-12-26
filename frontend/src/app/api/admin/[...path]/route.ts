@@ -20,8 +20,9 @@ export const runtime = "nodejs";
 // `session/edgar` registers the signed-in session's EDGAR identity.
 //
 // The allow-list includes `auth/` (user-tier login, enrolment, password
-// change, vault re-upload, sign-out) and `admin/users/` (admin mints /
-// deletes / unlocks user enrolments). The browser reaches the admin tier
+// change, vault re-upload, sign-out), `admin/users/` (admin mints /
+// deletes / unlocks user enrolments) and `admin/tokens/` (admin makes, lists
+// and revokes machines' access tokens). The browser reaches the admin tier
 // as `/api/admin/admin/users/...` — the leading segment disambiguates the
 // proxy from the backend's own admin namespace.
 const ALLOWED_PATH_PREFIXES = [
@@ -38,6 +39,8 @@ const ALLOWED_PATH_PREFIXES = [
   "auth/",
   "admin/users/",
   "admin/users",
+  "admin/tokens/",
+  "admin/tokens",
 ] as const;
 
 // Headers that must NEVER be carried verbatim from the browser into the

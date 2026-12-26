@@ -11,6 +11,7 @@ Contents:
         - :func:`secure_compare` — constant-time secret comparison.
         - :func:`session_key`, :func:`session_reference` — the hash that
           stands for a session ID, and what a log line may say of it.
+        - :class:`TokenPermission` — what a machine's access token may do.
     - :func:`sanitize_retrieved_context` — neutralise prompt-injection
             control tokens in retrieved filing text.
 
@@ -35,11 +36,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import re
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import cast
 
 __all__ = [
     "DataTier",
+    "TokenPermission",
     "mask_secret",
     "sanitize_retrieved_context",
     "secure_compare",
@@ -100,6 +102,22 @@ def session_reference(key: str) -> str:
     key; it only ties lines about one session together.
     """
     return hashlib.sha256(b"sec-gs/session-reference/v1" + key.encode("utf-8")).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------------------
+# Machine tokens
+# ---------------------------------------------------------------------------
+
+
+class TokenPermission(StrEnum):
+    """What a machine's access token may do; each token has exactly one (D45).
+
+    A new member also widens the check on ``machine_tokens.permission`` in a
+    migration, and opens nothing until a route's policy entry names it.
+    """
+
+    #: Read the metrics.
+    METRICS_READ = "metrics:read"
 
 
 # ---------------------------------------------------------------------------

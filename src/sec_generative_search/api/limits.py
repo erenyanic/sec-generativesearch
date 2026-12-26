@@ -5,10 +5,12 @@ between the last two):
 
     - :class:`AddressLimitMiddleware` — routes used before sign-in, by the
       caller's address.
-    - :class:`SessionLookupMiddleware` — who is signed in, for every route that
-      needs an account.  The role gate and the route read the answer.
+    - :class:`SessionLookupMiddleware` — who is signed in, or which machine calls,
+      for every route that needs an account.  The role gate and the route read the
+      answer.
     - :class:`AccountLimitMiddleware` — routes that need an account, by account.
-      Every admin has limits of their own, like anybody else.
+      Every admin has limits of their own, like anybody else, and so has every
+      machine token (D45).
 
 The bucket is the route's entry in ``ROUTE_POLICIES``; the counts are in
 PostgreSQL (:mod:`sec_generative_search.database.rate_counters`).  An outage
@@ -34,7 +36,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sec_generative_search.api.dependencies import (
     SESSION_SCOPE_KEY,
+    TOKEN_SCOPE_KEY,
     client_ip,
+    read_bearer_token,
     read_session_cookie,
 )
 from sec_generative_search.api.errors import as_response, database_error, rate_limited
@@ -42,6 +46,7 @@ from sec_generative_search.api.middleware import resolve_policy_cached
 from sec_generative_search.api.policies import RouteRole
 from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.core.logging import get_logger
+from sec_generative_search.database.machine_tokens import MachineToken
 from sec_generative_search.database.rate_counters import LOGIN_BUCKET, Subject
 from sec_generative_search.database.sessions import Session
 
@@ -53,6 +58,13 @@ __all__ = [
 ]
 
 logger = get_logger(__name__)
+
+# How a log line names whose limit was reached.
+_SUBJECT_FIELDS = {
+    Subject.ACCOUNT: "user_id",
+    Subject.ADDRESS: "client_ip",
+    Subject.TOKEN: "token_id",
+}
 
 # As many checks as may wait at once.  More than the pool has connections: in an
 # outage each one waits two seconds for its 503.
@@ -99,7 +111,7 @@ async def _admit(
     logger.warning(
         "Rate limit exceeded: %s, %s=%s on %s %s (limit=%d/min)",
         bucket,
-        "client_ip" if subject is Subject.ADDRESS else "user_id",
+        _SUBJECT_FIELDS[subject],
         value,
         scope.get("method", ""),
         scope.get("path", ""),
@@ -175,32 +187,48 @@ class SessionLookupMiddleware:
     The role gate (``enforce_route_role``) and the route take the answer from the
     request.  Without a cookie nothing is asked of the database; an outage is
     ``503``, never "no session" (D74).
+
+    On a route that takes a machine's access token, a request with one is looked up by
+    the token alone (D45).  Everywhere else a token costs no query and counts for
+    nothing.
     """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and (
-            resolve_policy_cached(scope).role is not RouteRole.ANONYMOUS
-        ):
-            raw = read_session_cookie(HTTPConnection(scope))
-            store = getattr(scope["app"].state, "session_store", None)
-            session: Session | None = None
-            if raw is not None and store is not None:
-                try:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        policy = resolve_policy_cached(scope)
+        if policy.role is RouteRole.ANONYMOUS:
+            await self.app(scope, receive, send)
+            return
+
+        connection, state = HTTPConnection(scope), scope["app"].state
+        session: Session | None = None
+        token: MachineToken | None = None
+        bearer = read_bearer_token(connection) if policy.permission is not None else None
+        try:
+            if bearer is not None:
+                token = await run_check(state.machine_tokens.resolve, bearer)
+            else:
+                raw = read_session_cookie(connection)
+                store = getattr(state, "session_store", None)
+                if raw is not None and store is not None:
                     session = await run_check(store.resolve, raw)
-                except DatabaseError as exc:
-                    await _refuse_failed_check(scope, receive, send, exc)
-                    return
-            scope[SESSION_SCOPE_KEY] = session
+        except DatabaseError as exc:
+            await _refuse_failed_check(scope, receive, send, exc)
+            return
+        scope[SESSION_SCOPE_KEY] = session
+        scope[TOKEN_SCOPE_KEY] = token
         await self.app(scope, receive, send)
 
 
 class AccountLimitMiddleware:
-    """Limit a signed-in account's requests, wherever they come from (D4).
+    """Limit an account's or a machine token's requests, wherever they come from (D4, D45).
 
-    A request without a session passes: the role gate refuses it.
+    A request with neither passes: the role gate refuses it.
     """
 
     def __init__(self, app: ASGIApp, *, limits: Mapping[str, int]) -> None:
@@ -210,10 +238,18 @@ class AccountLimitMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             session: Session | None = scope.get(SESSION_SCOPE_KEY)
+            token: MachineToken | None = scope.get(TOKEN_SCOPE_KEY)
+            caller = (
+                (Subject.TOKEN, token.id)
+                if token is not None
+                else (Subject.ACCOUNT, session.user_id)
+                if session is not None
+                else None
+            )
             bucket = resolve_policy_cached(scope).rate_category
             limit = 0 if bucket is None else self._limits[bucket]
             if (
-                session is not None
+                caller is not None
                 and bucket is not None
                 and limit > 0
                 and not await _admit(
@@ -221,8 +257,8 @@ class AccountLimitMiddleware:
                     receive,
                     send,
                     bucket=bucket,
-                    subject=Subject.ACCOUNT,
-                    value=session.user_id,
+                    subject=caller[0],
+                    value=caller[1],
                     limit=limit,
                 )
             ):

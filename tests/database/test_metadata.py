@@ -27,6 +27,7 @@ from sec_generative_search.core.exceptions import (
     FilingLimitExceededError,
 )
 from sec_generative_search.core.logging import LOGGER_NAME, AccessionRedactionFilter
+from sec_generative_search.core.security import TokenPermission
 from sec_generative_search.core.types import FilingIdentifier
 from sec_generative_search.database import (
     DatabaseStatistics,
@@ -35,6 +36,7 @@ from sec_generative_search.database import (
     TickerStatistics,
 )
 from sec_generative_search.database.credentials import EncryptedCredentialStore
+from sec_generative_search.database.machine_tokens import MachineTokenStore
 from sec_generative_search.database.metadata import _scrub_error_message
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.sessions import SessionStore
@@ -626,6 +628,7 @@ _TRACED = (
     "password_credentials",
     "pending_accounts",
     "sessions",
+    "machine_tokens",
     "provider_credentials",
 )
 
@@ -706,6 +709,9 @@ class TestDurability:
         users._record_failure(user_id, datetime.now(UTC))
         users.unlock(user_id)
         SessionStore(registry).create(user_id)
+        tokens = MachineTokenStore(registry)
+        token = tokens.create("durable", TokenPermission.METRICS_READ, created_by=user_id)
+        tokens.revoke(token.id, revoked_by=user_id)
         users.delete_user(user_id)
         store = EncryptedCredentialStore(registry, key_ring=key_ring)
         store.set("__admin__", "openai", "sk-durable-not-a-secret")  # pragma: allowlist secret

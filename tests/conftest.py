@@ -27,13 +27,14 @@ from psycopg import sql
 from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import DatabaseSettings
 from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey
-from sec_generative_search.core.security import session_key
+from sec_generative_search.core.security import TokenPermission, session_key
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     AccountRole,
     verify_enrolment_token,
 )
 from sec_generative_search.database.column_keys import open_key_ring
+from sec_generative_search.database.machine_tokens import TOKEN_PREFIX, MachineToken
 from sec_generative_search.database.migrate import run_migrations
 from sec_generative_search.database.postgres import PostgresPool, open_pool
 from sec_generative_search.database.schema import shipped_migrations
@@ -241,6 +242,7 @@ _V1_TABLES = (
     "pending_accounts",
     "sessions",
     "rate_counters",
+    "machine_tokens",
     "column_data_keys",
 )
 
@@ -300,6 +302,24 @@ class MemorySessions:
         for key in keys:
             del self._rows[key]
         return len(keys)
+
+
+class MemoryMachineTokens:
+    """``MachineTokenStore`` without PostgreSQL, for tests of what a token opens.
+
+    The real store is tested in ``tests/database/test_machine_tokens.py``.
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[str, MachineToken] = {}
+
+    def plant(self, permission: TokenPermission = TokenPermission.METRICS_READ) -> str:
+        value = TOKEN_PREFIX + secrets.token_urlsafe(32)
+        self._rows[value] = MachineToken(id=len(self._rows) + 1, permission=permission)
+        return value
+
+    def resolve(self, value: str) -> MachineToken | None:
+        return self._rows.get(value)
 
 
 class MemoryRateCounters:

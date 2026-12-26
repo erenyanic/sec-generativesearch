@@ -14,10 +14,12 @@ Discipline:
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
+from sec_generative_search.core.security import TokenPermission
 from sec_generative_search.core.user_auth import (
     PBKDF2_ITERATIONS,
     USERNAME_PATTERN,
@@ -59,6 +61,11 @@ __all__ = [
     "LoginParamsResponse",
     "LoginRequest",
     "LoginResponse",
+    "MachineTokenCreateRequest",
+    "MachineTokenCreateResponse",
+    "MachineTokenListResponse",
+    "MachineTokenRevokeResponse",
+    "MachineTokenSchema",
     "ModelPricingSchema",
     "OpenRouterRoutingHintsSchema",
     "PasswordChangeRequest",
@@ -1702,3 +1709,62 @@ class AdminUserUnlockResponse(_BaseModel):
 
     unlocked: bool
     user_id: int
+
+
+# ---------------------------------------------------------------------------
+# Machine token schemas (D45)
+# ---------------------------------------------------------------------------
+
+
+class MachineTokenCreateRequest(_BaseModel):
+    """Body for ``POST /api/admin/tokens``."""
+
+    name: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
+        description="What the token is for, such as the name of the monitoring server.",
+    )
+    permission: TokenPermission
+    expires_in_days: int | None = Field(
+        default=None, ge=1, le=3650, description="Without it the token does not expire."
+    )
+
+
+class MachineTokenCreateResponse(_BaseModel):
+    """Result of a successful ``POST /api/admin/tokens``: the token, this once."""
+
+    id: int
+    name: str
+    permission: TokenPermission
+    token: str = Field(description="Shown only here. The server keeps no copy.")
+    created_at: datetime
+    expires_at: datetime | None
+
+
+class MachineTokenSchema(_BaseModel):
+    """One token in the list. Never its value."""
+
+    id: int
+    name: str
+    permission: TokenPermission
+    created_by: str | None = Field(
+        description="The admin's username; null once that account is deleted."
+    )
+    created_at: datetime
+    last_used_at: datetime | None = Field(description="To the minute.")
+    expires_at: datetime | None
+    revoked_at: datetime | None
+
+
+class MachineTokenListResponse(_BaseModel):
+    """Result of ``GET /api/admin/tokens``."""
+
+    tokens: list[MachineTokenSchema]
+
+
+class MachineTokenRevokeResponse(_BaseModel):
+    """Result of a successful ``DELETE /api/admin/tokens/{id}``."""
+
+    revoked: bool
+    token_id: int

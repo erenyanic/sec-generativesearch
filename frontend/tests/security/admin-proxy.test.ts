@@ -263,6 +263,32 @@ describe("path allow-list", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("[D45] allow-lists admin/tokens (make, list, revoke), and no path to the metrics", async () => {
+    const fetchMock = vi.fn(
+      async () => new Response("{}", { status: 200 }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
+    const cookies = { [ADMIN_SESSION_COOKIE]: id };
+
+    for (const [method, segments] of [
+      ["POST", ["admin", "tokens"]],
+      ["GET", ["admin", "tokens"]],
+      ["DELETE", ["admin", "tokens", "7"]],
+    ] as const) {
+      const res = await callHandler(method, [...segments], { cookies });
+      expect(res.status).toBe(200);
+    }
+    const urls = (fetchMock.mock.calls as unknown as [string][]).map((c) =>
+      String(c[0]),
+    );
+    expect(urls[2]).toContain("/api/admin/tokens/7");
+    // A machine calls the API directly, never through the browser's proxy.
+    const metrics = await callHandler("GET", ["metrics"], { cookies });
+    expect(metrics.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("forwards auth/* routes to the backend /api/auth/* path", async () => {
     const fetchMock = vi.fn(
       async () => new Response("{}", { status: 200 }),

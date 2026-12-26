@@ -28,6 +28,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the access tokens of machines
+         * @description Every token ever made, newest first, revoked and expired ones included.
+         */
+        get: operations["list_tokens_api_admin_tokens_get"];
+        put?: never;
+        /**
+         * Make an access token for a machine
+         * @description Make a token and answer with its value, this once.
+         */
+        post: operations["create_token_api_admin_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke an access token
+         * @description Refuse the token from its next request on. No undo; revoking twice is harmless.
+         */
+        delete: operations["revoke_token_api_admin_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/users": {
         parameters: {
             query?: never;
@@ -551,7 +595,7 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * OpenMetrics exposition (admin only)
+         * OpenMetrics exposition (an admin, or a metrics:read token)
          * @description Render the in-process metrics registry in the exposition format.
          *
          *     Returns the bytes verbatim from
@@ -1625,6 +1669,94 @@ export interface components {
             vault_iv: string;
         };
         /**
+         * MachineTokenCreateRequest
+         * @description Body for ``POST /api/admin/tokens``.
+         */
+        MachineTokenCreateRequest: {
+            /**
+             * Expires In Days
+             * @description Without it the token does not expire.
+             */
+            expires_in_days?: number | null;
+            /**
+             * Name
+             * @description What the token is for, such as the name of the monitoring server.
+             */
+            name: string;
+            permission: components["schemas"]["TokenPermission"];
+        };
+        /**
+         * MachineTokenCreateResponse
+         * @description Result of a successful ``POST /api/admin/tokens``: the token, this once.
+         */
+        MachineTokenCreateResponse: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Expires At */
+            expires_at: string | null;
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            permission: components["schemas"]["TokenPermission"];
+            /**
+             * Token
+             * @description Shown only here. The server keeps no copy.
+             */
+            token: string;
+        };
+        /**
+         * MachineTokenListResponse
+         * @description Result of ``GET /api/admin/tokens``.
+         */
+        MachineTokenListResponse: {
+            /** Tokens */
+            tokens: components["schemas"]["MachineTokenSchema"][];
+        };
+        /**
+         * MachineTokenRevokeResponse
+         * @description Result of a successful ``DELETE /api/admin/tokens/{id}``.
+         */
+        MachineTokenRevokeResponse: {
+            /** Revoked */
+            revoked: boolean;
+            /** Token Id */
+            token_id: number;
+        };
+        /**
+         * MachineTokenSchema
+         * @description One token in the list. Never its value.
+         */
+        MachineTokenSchema: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Created By
+             * @description The admin's username; null once that account is deleted.
+             */
+            created_by: string | null;
+            /** Expires At */
+            expires_at: string | null;
+            /** Id */
+            id: number;
+            /**
+             * Last Used At
+             * @description To the minute.
+             */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            permission: components["schemas"]["TokenPermission"];
+            /** Revoked At */
+            revoked_at: string | null;
+        };
+        /**
          * ModelPricingSchema
          * @description One catalogued LLM model with its coarse tier and exact per-MTok cost.
          *
@@ -2454,6 +2586,15 @@ export interface components {
             tickers: string[];
         };
         /**
+         * TokenPermission
+         * @description What a machine's access token may do; each token has exactly one (D45).
+         *
+         *     A new member also widens the check on ``machine_tokens.permission`` in a
+         *     migration, and opens nothing until a route's policy entry names it.
+         * @enum {string}
+         */
+        TokenPermission: "metrics:read";
+        /**
          * TokenUsageSchema
          * @description Wire shape of :class:`~sec_generative_search.core.types.TokenUsage`.
          *
@@ -2546,6 +2687,11 @@ export type LoginParamsRequest = components['schemas']['LoginParamsRequest'];
 export type LoginParamsResponse = components['schemas']['LoginParamsResponse'];
 export type LoginRequest = components['schemas']['LoginRequest'];
 export type LoginResponse = components['schemas']['LoginResponse'];
+export type MachineTokenCreateRequest = components['schemas']['MachineTokenCreateRequest'];
+export type MachineTokenCreateResponse = components['schemas']['MachineTokenCreateResponse'];
+export type MachineTokenListResponse = components['schemas']['MachineTokenListResponse'];
+export type MachineTokenRevokeResponse = components['schemas']['MachineTokenRevokeResponse'];
+export type MachineTokenSchema = components['schemas']['MachineTokenSchema'];
 export type ModelPricingSchema = components['schemas']['ModelPricingSchema'];
 export type OpenRouterRoutingHintsSchema = components['schemas']['OpenRouterRoutingHintsSchema'];
 export type PasswordChangeRequest = components['schemas']['PasswordChangeRequest'];
@@ -2570,6 +2716,7 @@ export type StatusResponse = components['schemas']['StatusResponse'];
 export type TaskListResponse = components['schemas']['TaskListResponse'];
 export type TaskProgressSchema = components['schemas']['TaskProgressSchema'];
 export type TaskStatusResponse = components['schemas']['TaskStatusResponse'];
+export type TokenPermission = components['schemas']['TokenPermission'];
 export type TokenUsageSchema = components['schemas']['TokenUsageSchema'];
 export type ValidationError = components['schemas']['ValidationError'];
 export type VaultUpdateRequest = components['schemas']['VaultUpdateRequest'];
@@ -2592,6 +2739,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DemoResetResponse"];
+                };
+            };
+        };
+    };
+    list_tokens_api_admin_tokens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineTokenListResponse"];
+                };
+            };
+        };
+    };
+    create_token_api_admin_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineTokenCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineTokenCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_token_api_admin_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineTokenRevokeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

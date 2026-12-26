@@ -41,6 +41,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from sec_generative_search.core.security import TokenPermission
+
 __all__ = [
     "DEFAULT_POLICY",
     "ROUTE_POLICIES",
@@ -74,6 +76,10 @@ class RoutePolicy:
 
     ``role`` has no default: every entry states who may call its route.
 
+    ``permission`` opens the route to a machine's access token with that
+    permission, besides the accounts of ``role`` (D45).  ``None``, the default,
+    means no token opens it.  Naming one is a security decision.
+
     ``rate_category=None`` means the route is not counted: the health check,
     the salt lookup (D4) and the WebSocket.  ``max_body_bytes`` is
     inclusive of headers' declared ``Content-Length`` and of the
@@ -83,6 +89,7 @@ class RoutePolicy:
     role: RouteRole
     rate_category: str | None
     max_body_bytes: int
+    permission: TokenPermission | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +183,13 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     # rows in a tight loop.
     (
         "/api/admin/users",
+        None,
+        RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=4 * _KIB),
+    ),
+    # Access tokens for machines (D45). Making one is as consequential as
+    # inviting somebody, so it shares the destructive bucket.
+    (
+        "/api/admin/tokens",
         None,
         RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=4 * _KIB),
     ),
@@ -307,14 +321,20 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         None,
         RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
-    # Metrics exposition (admin-gated GET, no body). 1 KiB cap defends
+    # Metrics exposition (a GET without a body), for an admin or a monitoring
+    # server's token (D45; a bridge until WI-6.9). 1 KiB cap defends
     # against declared-Content-Length probes; the route auth is the real
     # control. Shares the ``general`` bucket — a scraper polls on a fixed
     # cadence well under that ceiling.
     (
         "/api/metrics",
-        None,
-        RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _KIB),
+        "GET",
+        RoutePolicy(
+            RouteRole.ADMIN,
+            rate_category="general",
+            max_body_bytes=1 * _KIB,
+            permission=TokenPermission.METRICS_READ,
+        ),
     ),
 )
 

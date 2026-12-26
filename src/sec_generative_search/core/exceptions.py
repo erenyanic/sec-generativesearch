@@ -413,6 +413,10 @@ class LastAdminError(SECGenerativeSearchError):
     """Raised when a change would leave the installation without an admin (D1)."""
 
 
+class TokenNameTakenError(SECGenerativeSearchError):
+    """Raised when a machine token in force already has the requested name (D45)."""
+
+
 class ColumnEncryptionError(SECGenerativeSearchError):
     """
     Raised when a column-encrypted value or a locked data key cannot be opened.
