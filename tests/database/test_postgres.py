@@ -21,6 +21,13 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
 from fastapi import FastAPI
 from psycopg import errors, sql
 
@@ -32,6 +39,7 @@ from sec_generative_search.core.exceptions import (
     DatabaseUnavailableError,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
+from sec_generative_search.core.vault_formats import RecoveryPublicKey
 from sec_generative_search.database import postgres
 from sec_generative_search.database.rate_counters import RateCounterStore, Subject
 from tests.conftest import PostgresDatabase
@@ -497,7 +505,45 @@ class TestApiLifespan:
         with migrated_database.connect(migrated_database.owner) as conn:
             assert conn.execute("SELECT version FROM column_data_keys").fetchall() == [(1,)]
 
-    @pytest.mark.decision("D25")
+    @pytest.mark.usefixtures("empty_tables")
+    @pytest.mark.decision("D61", "D134")
+    def test_it_takes_the_public_recovery_key_and_never_the_private_one(
+        self,
+        migrated_database: PostgresDatabase,
+        clean_env: pytest.MonkeyPatch,
+        tmp_path: Path,
+        master_key_file: Path,
+    ) -> None:
+        _point_at(clean_env, migrated_database, master_key_file)
+        app_module = importlib.import_module("sec_generative_search.api.app")
+        embedders: list[object] = []
+        clean_env.setattr(app_module, "build_embedder", lambda s: embedders.append(s) or object())
+        clean_env.chdir(tmp_path)
+        clean_env.setenv("DB_CHROMA_PATH", str(tmp_path / "chroma"))
+        private = rsa.generate_private_key(65537, 3072)
+        path = tmp_path / "recovery.pem"
+        clean_env.setenv("API_RECOVERY_PUBLIC_KEY_FILE", str(path))
+        reload_settings()
+
+        async def boot() -> tuple[object, bool]:
+            app = FastAPI()
+            async with app_module.lifespan(app):
+                return app.state.recovery_public_key, app.state.organisation_recoverable
+
+        path.write_bytes(private.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        with pytest.raises(ConfigurationError, match="holds a private key"):
+            asyncio.run(boot())
+        assert embedders == [], "refused before anything else started"
+
+        path.write_bytes(
+            private.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+        )
+        key, on = asyncio.run(boot())
+        assert isinstance(key, RecoveryPublicKey)
+        # Private is the mode until an admin can choose another (step 3).
+        assert on is False
+
+    @pytest.mark.decision("D25", "D8")
     @pytest.mark.usefixtures("empty_tables")
     def test_it_deletes_old_rate_counters_and_an_outage_only_skips_a_turn(
         self,
@@ -506,6 +552,7 @@ class TestApiLifespan:
         tmp_path: Path,
         master_key_file: Path,
     ) -> None:
+        """Expired sessions as well: the vault's unlocking piece goes with them (D8)."""
         _point_at(clean_env, migrated_database, master_key_file)
         app_module = importlib.import_module("sec_generative_search.api.app")
         clean_env.setattr(app_module, "_CLEAN_UP_SECONDS", 0.01)
@@ -529,12 +576,23 @@ class TestApiLifespan:
                 counters = app.state.rate_counters
                 yesterday = datetime.now(UTC) - timedelta(days=1)
                 counters.hit("general", Subject.ACCOUNT, 1, 1, now=yesterday)
-                rows = 1
+                with app.state.postgres.connection() as conn:
+                    conn.execute(
+                        "WITH ada AS (INSERT INTO users (username, role) VALUES ('ada', 'user') "
+                        "RETURNING id) INSERT INTO sessions (id_hash, user_id, created_at, "
+                        "last_seen_at, idle_expires_at, vault_unlock) "
+                        "SELECT %s, id, %s, %s, %s, %s FROM ada",
+                        (b"h" * 32, yesterday, yesterday, yesterday, b"p" * 32),
+                    )
+                rows = 2
                 deadline = time.monotonic() + 10
                 while rows and time.monotonic() < deadline:
                     await asyncio.sleep(0.02)
                     with app.state.postgres.connection() as conn:
-                        rows = conn.execute("SELECT count(*) FROM rate_counters").fetchone()[0]
+                        rows = conn.execute(
+                            "SELECT (SELECT count(*) FROM rate_counters) "
+                            "+ (SELECT count(*) FROM sessions)"
+                        ).fetchone()[0]
             return rows
 
         assert asyncio.run(rows_left()) == 0

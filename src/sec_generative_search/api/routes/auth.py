@@ -7,15 +7,21 @@ Surface:
   Real for enrolled users; deterministic decoy for unknown ones (the
   same shape and timing so an attacker cannot enumerate usernames).
 - ``POST /api/auth/login`` — validate ``auth_proof`` against the
-  stored ``auth_hash``, mint a session cookie, return the ciphertext
-  vault. The browser decrypts locally; the server never sees the KEK.
+  stored ``auth_hash``, mint a session cookie, return the encrypted
+  vault and the locked data key. The browser decrypts locally; the server
+  never sees a key that opens either.
+- ``GET /api/auth/vault`` — a page load: the vault again, the session's
+  piece that opens the browser's own copy of the data key (D8), and the
+  same session cookie with its 400 days renewed.
 - ``POST /api/auth/enrol`` — close the enrolment loop: validate the
   signed one-time token against its pending record and create the
   account, or set a recovered account's password again.
 - ``POST /api/auth/password`` — atomic password change.
 - ``DELETE /api/auth/session`` — sign out of this browser.
 - ``DELETE /api/auth/sessions`` — sign out everywhere.
-- ``POST /api/auth/vault`` — re-upload an updated ciphertext blob.
+- ``POST /api/auth/vault`` — replace the vault, unless it changed since.
+- ``POST /api/auth/escrow`` — the copy of the data key locked for the
+  organisation; refused unless that mode is on (D61, D134).
 
 Wire contract:
 
@@ -24,9 +30,10 @@ Wire contract:
   proof, locked account, missing pepper) and the response body never
   carries enough signal to distinguish the cases. The audit log keeps
   the distinction; the wire does not.
-- **No raw secrets in any response.** ``auth_proof`` and the vault
-  ciphertext flow IN; only ``session`` cookies + the ciphertext blob
-  flow OUT. The KEK + password never cross the wire.
+- **Nothing that opens the vault alone.** The KEK and the password never
+  cross the wire. The session's unlocking piece does, and opens only the
+  copy that this browser keeps; the locked data key goes out only after a
+  password proof.
 - **Only failed sign-ins count (D4).** ``login`` counts them per username,
   :class:`~sec_generative_search.api.limits.AddressLimitMiddleware` per
   address; both must allow the attempt. The salt lookup is not counted.
@@ -35,6 +42,7 @@ Wire contract:
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -43,18 +51,22 @@ from sec_generative_search.api.dependencies import (
     client_ip,
     get_edgar_identity_store,
     get_rate_counters,
+    get_recovery_public_key,
     get_session_store,
     get_user_store,
     read_session_cookie,
     require_session,
     require_session_store,
     require_user_store,
+    session_required,
     set_session_cookie,
 )
 from sec_generative_search.api.errors import database_error, http_error, rate_limited
 from sec_generative_search.api.schemas import (
     EnrolmentCompleteRequest,
     EnrolmentCompleteResponse,
+    EscrowCopyRequest,
+    EscrowCopyResponse,
     LoginParamsRequest,
     LoginParamsResponse,
     LoginRequest,
@@ -62,6 +74,7 @@ from sec_generative_search.api.schemas import (
     PasswordChangeRequest,
     PasswordChangeResponse,
     SignOutEverywhereResponse,
+    VaultResponse,
     VaultUpdateRequest,
     VaultUpdateResponse,
 )
@@ -83,12 +96,17 @@ from sec_generative_search.core.user_auth import (
     normalise_username,
     verify_enrolment_token,
 )
+from sec_generative_search.core.vault_formats import (
+    RecoveryPublicKey,
+    is_locked_data_key,
+    is_vault,
+)
 from sec_generative_search.database.rate_counters import (
     LOGIN_BUCKET,
     RateCounterStore,
     Subject,
 )
-from sec_generative_search.database.sessions import Session, SessionStore
+from sec_generative_search.database.sessions import Session, SessionStore, VaultUnlock
 from sec_generative_search.database.users import LoginPayload, UserStore
 
 __all__ = ["router"]
@@ -105,7 +123,7 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 
 
-_VAULT_IV_BYTES = 12  # AES-GCM IV — 96-bit recommendation.
+_NONCE_BYTES = 12  # AES-GCM, 96 bits.
 _AUTH_PROOF_BYTES = 32  # HKDF-SHA256 output width.
 
 
@@ -139,8 +157,8 @@ def _b64url_decode_fixed(value: str, expected_len: int, *, field: str) -> bytes:
     return decoded
 
 
-def _b64url_decode_variable(value: str, *, field: str, max_bytes: int) -> bytes:
-    """Decode a base64url string with a variable but bounded byte length."""
+def _decode_blob(value: str, is_known: Callable[[bytes], bool], *, field: str) -> bytes:
+    """Decode an encrypted blob and refuse one in a format the product does not know."""
     padding = (-len(value)) % 4
     try:
         decoded = base64.urlsafe_b64decode(value + ("=" * padding))
@@ -150,26 +168,26 @@ def _b64url_decode_variable(value: str, *, field: str, max_bytes: int) -> bytes:
             error="invalid_payload",
             message=f"{field} is not a valid base64url string.",
         ) from exc
-    if len(decoded) > max_bytes:
+    if not is_known(decoded):
         raise http_error(
             status_code=400,
             error="invalid_payload",
-            message=f"{field} exceeds {max_bytes} bytes after decoding.",
+            message=f"{field} is too large or not in a known format.",
         )
     return decoded
 
 
 def _require_pepper() -> str:
     """Resolve the pepper or refuse with the same 503 shape."""
-    pepper = get_settings().api.auth_pepper
-    if not pepper:
+    peppers = get_settings().api.peppers
+    if peppers is None:
         raise http_error(
             status_code=503,
             error="user_tier_disabled",
             message="User-tier authentication is not available on this deployment.",
             hint="Configure API_AUTH_PEPPER (or API_AUTH_PEPPER_FILE) and restart the API.",
         )
-    return pepper
+    return peppers.current
 
 
 # ---------------------------------------------------------------------------
@@ -283,17 +301,22 @@ def _create_session(
     user_id: int,
     sessions: SessionStore,
     edgar_store: InMemorySessionEdgarIdentityStore,
-) -> None:
+) -> VaultUnlock:
     """Step 2: a fresh session for an account whose identity is already proven.
 
     Whatever session the browser came with ends, and its EDGAR identity goes
-    with it, so nothing carries over to the person signing in now.
+    with it, so nothing carries over to the person signing in now. Returns what
+    this browser locks its copy of the data key with.
     """
     prior = read_session_cookie(request)
     raw_id = sessions.create(user_id, replaces=prior)
     if prior is not None:
         edgar_store.delete(session_key(prior))
-    set_session_cookie(response, raw_id)
+    unlock = sessions.vault_unlock(session_key(raw_id))
+    if unlock is None:  # ended by somebody else in this very moment
+        raise session_required()
+    set_session_cookie(response, raw_id, ends_at=unlock.ends_at)
+    return unlock
 
 
 @router.post(
@@ -310,6 +333,7 @@ def login(
     sessions: SessionStore = Depends(require_session_store),
     edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
     counters: RateCounterStore = Depends(get_rate_counters),
+    recovery_key: RecoveryPublicKey | None = Depends(get_recovery_public_key),
 ) -> LoginResponse:
     """Validate the supplied ``auth_proof`` against the stored ``auth_hash``.
 
@@ -322,7 +346,7 @@ def login(
     _require_pepper()  # Surface 503 before doing work if pepper missing.
 
     payload = _prove_identity_by_password(request, user_store, counters, body)
-    _create_session(request, response, payload.user_id, sessions, edgar_store)
+    unlock = _create_session(request, response, payload.user_id, sessions, edgar_store)
     # The person's vault: the route is anonymous, the answer is not.
     response.headers["Cache-Control"] = "no-store"
 
@@ -330,7 +354,9 @@ def login(
         user_id=payload.user_id,
         username=body.username,
         ciphertext_vault=_b64url_encode(payload.ciphertext_vault),
-        vault_iv=_b64url_encode(payload.vault_iv),
+        locked_data_key=_b64url_encode(payload.locked_data_key),
+        vault_unlock=_b64url_encode(unlock.piece),
+        recovery_public_key=None if recovery_key is None else _b64url_encode(recovery_key.spki),
     )
 
 
@@ -385,18 +411,16 @@ def complete_enrolment(
 
     salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
     auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
-    iv = _b64url_decode_fixed(body.vault_iv, _VAULT_IV_BYTES, field="vault_iv")
-    ciphertext = _b64url_decode_variable(
-        body.ciphertext_vault, field="ciphertext_vault", max_bytes=48 * 1024
-    )
+    vault = _decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
+    locked_key = _decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
 
     try:
         user_id = user_store.complete_enrolment(
             token_payload,
             salt_m=salt_m,
             auth_proof=auth_proof,
-            ciphertext_vault=ciphertext,
-            vault_iv=iv,
+            ciphertext_vault=vault,
+            locked_data_key=locked_key,
             kdf_algo=body.kdf_algo,
             pbkdf2_iterations=body.pbkdf2_iterations,
         )
@@ -449,10 +473,11 @@ def change_password(
     sessions: SessionStore = Depends(require_session_store),
     edgar_store: InMemorySessionEdgarIdentityStore = Depends(get_edgar_identity_store),
 ) -> PasswordChangeResponse:
-    """Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.
+    """Validate ``auth_proof_old``, then replace salt, hash and the locked data key.
 
-    Every session of the account ends with the change (D2); this browser gets a
-    new one, so the person who changed the password stays signed in.
+    The vault is not touched (D11). Every session of the account ends with the
+    change (D2), and every browser's copy of the data key with it; this browser
+    gets a new session, so the person who changed the password stays signed in.
     """
     user_store = require_user_store(store)
     _require_pepper()
@@ -460,17 +485,14 @@ def change_password(
     proof_old = _b64url_decode_fixed(body.auth_proof_old, _AUTH_PROOF_BYTES, field="auth_proof_old")
     proof_new = _b64url_decode_fixed(body.auth_proof_new, _AUTH_PROOF_BYTES, field="auth_proof_new")
     salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
-    iv = _b64url_decode_fixed(body.vault_iv, _VAULT_IV_BYTES, field="vault_iv")
-    ciphertext = _b64url_decode_variable(
-        body.ciphertext_vault, field="ciphertext_vault", max_bytes=48 * 1024
-    )
+    locked_key = _decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
 
     # Validate the old proof by running it through verify_login on the
     # authenticated username — reuses the same lockout state machine
     # as the login surface so a password-change brute force is gated
     # identically.
     try:
-        user_store.verify_login(session.username, proof_old)
+        proven = user_store.verify_login(session.username, proof_old)
     except AuthError as exc:
         raise http_error(
             status_code=401,
@@ -483,18 +505,20 @@ def change_password(
             session.user_id,
             salt_m=salt_m,
             auth_proof=proof_new,
-            ciphertext_vault=ciphertext,
-            vault_iv=iv,
+            locked_data_key=locked_key,
+            replaces=proven.locked_data_key,
             kdf_algo=body.kdf_algo,
             pbkdf2_iterations=body.pbkdf2_iterations,
         )
     except DatabaseError as exc:
         raise database_error(exc) from exc
 
-    if rotated:
-        edgar_store.delete_for_user(session.user_id)
-        _create_session(request, response, session.user_id, sessions, edgar_store)
-    return PasswordChangeResponse(rotated=rotated)
+    if not rotated:
+        # Recovered, changed or deleted since the proof: that ended this session too.
+        raise session_required()
+    edgar_store.delete_for_user(session.user_id)
+    unlock = _create_session(request, response, session.user_id, sessions, edgar_store)
+    return PasswordChangeResponse(rotated=True, vault_unlock=_b64url_encode(unlock.piece))
 
 
 # ---------------------------------------------------------------------------
@@ -548,15 +572,49 @@ def sign_out_everywhere(
 
 
 # ---------------------------------------------------------------------------
-# POST /api/auth/vault — re-upload an updated ciphertext blob
+# /api/auth/vault — read it on a page load, replace it
 # ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/auth/vault",
+    response_model=VaultResponse,
+    tags=["auth"],
+    summary="The encrypted vault and what unlocks this browser's copy of its key",
+)
+def read_vault(
+    request: Request,
+    response: Response,
+    session: Session = Depends(require_session),
+    store: UserStore | None = Depends(get_user_store),
+    sessions: SessionStore = Depends(require_session_store),
+) -> VaultResponse:
+    """What a page load needs to go on without a password (D8).
+
+    Sets the same session ID in a fresh cookie, because browsers forget one after
+    400 days whatever the server's limit is (D130). An absolute limit is not
+    extended: the cookie gets only the time that is left.
+    """
+    vault = require_user_store(store).fetch_vault(session.user_id)
+    raw_id = read_session_cookie(request)
+    unlock = sessions.vault_unlock(session.key)
+    if vault is None or raw_id is None or unlock is None:
+        # The session ended while this request ran, or the account has no vault.
+        raise session_required()
+    set_session_cookie(response, raw_id, ends_at=unlock.ends_at)
+    return VaultResponse(
+        user_id=session.user_id,
+        username=session.username,
+        ciphertext_vault=_b64url_encode(vault),
+        vault_unlock=_b64url_encode(unlock.piece),
+    )
 
 
 @router.post(
     "/auth/vault",
     response_model=VaultUpdateResponse,
     tags=["auth"],
-    summary="Re-upload an updated vault ciphertext blob",
+    summary="Replace the vault, unless it changed since it was read",
 )
 def update_vault(
     request: Request,
@@ -564,28 +622,66 @@ def update_vault(
     session: Session = Depends(require_session),
     store: UserStore | None = Depends(get_user_store),
 ) -> VaultUpdateResponse:
-    """Replace the ciphertext + IV under the active session's user_id.
+    """Replace the vault of the active session's account.
 
     The route is the seam for the provider-key write path AND the
     EDGAR-identity update path: both flow through "decrypt vault →
-    mutate → re-encrypt → upload". The IV is fresh per call (load-
-    bearing for AES-GCM security — IV reuse against the same key
-    breaks confidentiality and integrity).
+    mutate → re-encrypt → upload". Another tab or browser may have done
+    the same meanwhile; then nothing is written and the browser starts
+    again from the newer vault.
     """
     user_store = require_user_store(store)
 
-    iv = _b64url_decode_fixed(body.vault_iv, _VAULT_IV_BYTES, field="vault_iv")
-    ciphertext = _b64url_decode_variable(
-        body.ciphertext_vault, field="ciphertext_vault", max_bytes=48 * 1024
-    )
+    vault = _decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
+    replaces = _b64url_decode_fixed(body.replaces, _NONCE_BYTES, field="replaces")
 
     try:
         updated = user_store.update_vault(
             session.user_id,
-            ciphertext_vault=ciphertext,
-            vault_iv=iv,
+            ciphertext_vault=vault,
+            replaces=replaces,
         )
     except DatabaseError as exc:
         raise database_error(exc) from exc
 
-    return VaultUpdateResponse(updated=updated)
+    if not updated:
+        raise http_error(
+            status_code=409,
+            error="vault_changed",
+            message="Your vault was changed in another tab or browser.",
+            hint="Reload the page and try again.",
+        )
+    return VaultUpdateResponse(updated=True)
+
+
+# ---------------------------------------------------------------------------
+# POST /api/auth/escrow — the organisation's locked copy of the data key
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/auth/escrow",
+    response_model=EscrowCopyResponse,
+    tags=["auth"],
+    summary="Store the copy of the data key locked for the organisation",
+)
+def store_escrow_copy(
+    body: EscrowCopyRequest,
+    session: Session = Depends(require_session),
+    store: UserStore | None = Depends(get_user_store),
+    recovery_key: RecoveryPublicKey | None = Depends(get_recovery_public_key),
+) -> EscrowCopyResponse:
+    """Refused unless the organisation-recoverable mode is on (D61, D134).
+
+    The server cannot open the copy. It checks that it was made for the current key.
+    """
+    user_store = require_user_store(store)
+    if recovery_key is None:
+        raise http_error(
+            status_code=409,
+            error="recovery_off",
+            message="This installation keeps no recovery copies.",
+        )
+    copy = _decode_blob(body.escrow_data_key, recovery_key.made, field="escrow_data_key")
+    user_store.store_escrow_copy(session.user_id, copy)
+    return EscrowCopyResponse(stored=True)

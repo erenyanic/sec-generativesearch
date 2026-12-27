@@ -22,15 +22,11 @@ import {
   subscribe,
 } from "@/lib/provider-keys";
 import {
-  derivePasswordMaterial,
-  encryptVault,
   loginUser,
   resetLocalState,
-  _internals,
   type VaultCleartext,
 } from "@/lib/user-vault";
-
-const TEST_ITERATIONS = 1_000;
+import { makeAccount } from "./_vault-harness";
 
 const EMPTY_VAULT: VaultCleartext = Object.freeze({
   providers: Object.freeze({}),
@@ -41,20 +37,9 @@ const EMPTY_VAULT: VaultCleartext = Object.freeze({
 // initial vault contents are supplied per-test; `updateVaultRequest`
 // is mocked in `beforeEach`.
 async function loginWithVault(initial: VaultCleartext): Promise<void> {
-  const saltBytes = new Uint8Array(16).fill(0x31);
-  const { kek } = await derivePasswordMaterial("pw", saltBytes, TEST_ITERATIONS);
-  const blob = await encryptVault(kek, initial);
-  vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-    salt_m: _internals.bytesToBase64Url(saltBytes),
-    kdf_algo: "pbkdf2-sha256",
-    pbkdf2_iterations: TEST_ITERATIONS,
-  });
-  vi.spyOn(apiModule, "loginRequest").mockResolvedValue({
-    user_id: 1,
-    username: "pat",
-    ciphertext_vault: _internals.bytesToBase64Url(blob.ciphertext),
-    vault_iv: _internals.bytesToBase64Url(blob.iv),
-  });
+  const account = await makeAccount("pw", initial);
+  vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue(account.params);
+  vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
   await loginUser("pat", "pw");
 }
 
@@ -83,7 +68,7 @@ describe("provider-keys cache — storage discipline", () => {
     await setProviderKey("openai", "sk-aaaaaaaaaaaaaaaa"); // pragma: allowlist secret
     expect(updateSpy).toHaveBeenCalledTimes(1);
     const sent = updateSpy.mock.calls[0]?.[0];
-    expect(sent?.vault_iv.length).toBe(16);
+    expect(sent?.replaces.length).toBe(16);
     expect(sent?.ciphertext_vault.length).toBeGreaterThan(0);
   });
 });

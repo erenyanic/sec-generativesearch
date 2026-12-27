@@ -13,25 +13,15 @@
 //      surfaced verbatim WITHOUT echoing the username.
 //   5. While locked, the form is visible; while unlocked, children are.
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LoginGate } from "@/components/login-gate";
 import * as apiModule from "@/lib/api";
-import {
-  derivePasswordMaterial,
-  encryptVault,
-  resetLocalState,
-  snapshot as vaultSnapshot,
-  _internals,
-} from "@/lib/user-vault";
-
-const TEST_ITERATIONS = 1_000;
-
-const EMPTY_VAULT = Object.freeze({
-  providers: Object.freeze({}),
-  edgar: null,
-});
+import * as vault from "@/lib/user-vault";
+import { resetLocalState, snapshot as vaultSnapshot } from "@/lib/user-vault";
+import { bytesToBase64Url } from "@/lib/vault-crypto";
+import { makeAccount, TEST_ITERATIONS } from "./_vault-harness";
 
 afterEach(() => {
   cleanup();
@@ -44,7 +34,7 @@ beforeEach(() => {
   // branch. Tests that exercise the disabled / network-fail branches
   // override the spy.
   vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-    salt_m: _internals.bytesToBase64Url(new Uint8Array(16)),
+    salt_m: bytesToBase64Url(new Uint8Array(16)),
     kdf_algo: "pbkdf2-sha256",
     pbkdf2_iterations: TEST_ITERATIONS,
   });
@@ -142,38 +132,10 @@ describe("LoginGate — probe", () => {
 });
 
 describe("LoginGate — submission", () => {
-  async function freshLoginFixture(password: string): Promise<{
-    saltB64: string;
-    ciphertextB64: string;
-    ivB64: string;
-  }> {
-    const saltBytes = new Uint8Array(16).fill(0x21);
-    const { kek } = await derivePasswordMaterial(
-      password,
-      saltBytes,
-      TEST_ITERATIONS,
-    );
-    const blob = await encryptVault(kek, EMPTY_VAULT);
-    return {
-      saltB64: _internals.bytesToBase64Url(saltBytes),
-      ciphertextB64: _internals.bytesToBase64Url(blob.ciphertext),
-      ivB64: _internals.bytesToBase64Url(blob.iv),
-    };
-  }
-
   it("derives auth_proof client-side; password never leaves the tab", async () => {
-    const { saltB64, ciphertextB64, ivB64 } = await freshLoginFixture("hunter2");
-    vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-      salt_m: saltB64,
-      kdf_algo: "pbkdf2-sha256",
-      pbkdf2_iterations: TEST_ITERATIONS,
-    });
-    const loginSpy = vi.spyOn(apiModule, "loginRequest").mockResolvedValue({
-      user_id: 1,
-      username: "pat",
-      ciphertext_vault: ciphertextB64,
-      vault_iv: ivB64,
-    });
+    const account = await makeAccount("hunter2");
+    vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue(account.params);
+    const loginSpy = vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
 
     render(
       <LoginGate>
@@ -229,18 +191,9 @@ describe("LoginGate — submission", () => {
   });
 
   it("clears the password React state immediately after the call resolves", async () => {
-    const { saltB64, ciphertextB64, ivB64 } = await freshLoginFixture("pw");
-    vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-      salt_m: saltB64,
-      kdf_algo: "pbkdf2-sha256",
-      pbkdf2_iterations: TEST_ITERATIONS,
-    });
-    vi.spyOn(apiModule, "loginRequest").mockResolvedValue({
-      user_id: 1,
-      username: "pat",
-      ciphertext_vault: ciphertextB64,
-      vault_iv: ivB64,
-    });
+    const account = await makeAccount("pw");
+    vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue(account.params);
+    vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
 
     render(
       <LoginGate>
@@ -275,33 +228,58 @@ describe("LoginGate — submission", () => {
   });
 });
 
+describe("LoginGate — a page load", () => {
+  const app = (
+    <LoginGate>
+      <div>dashboard-content</div>
+    </LoginGate>
+  );
+
+  it("[D8] opens the app without a sign-in form while the session lives", async () => {
+    const account = await makeAccount("pw");
+    const probe = vi.spyOn(apiModule, "loginParamsRequest");
+    vi.spyOn(vault, "restoreVault").mockImplementation(async () => {
+      probe.mockResolvedValue(account.params);
+      vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
+      await vault.loginUser("pat", "pw");
+      probe.mockClear();
+      return true;
+    });
+    render(app);
+    expect(screen.queryByLabelText("User sign-in")).not.toBeInTheDocument();
+    expect(await screen.findByText("dashboard-content")).toBeInTheDocument();
+    expect(probe).not.toHaveBeenCalled();
+
+    // The session ends while the page is open: the form, not an endless wait.
+    act(() => {
+      resetLocalState();
+    });
+    expect(await screen.findByLabelText("User sign-in")).toBeInTheDocument();
+    expect(screen.queryByText("dashboard-content")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [503, "database_unavailable", "The database is not available at the moment."],
+    [429, "rate_limited", "Please slow down."],
+  ])("[D74] offers to try again on %i, for the session may be alive", async (status, code, text) => {
+    const restore = vi
+      .spyOn(vault, "restoreVault")
+      .mockRejectedValueOnce(new apiModule.ApiError(status, code, text));
+    render(app);
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+    expect(screen.queryByLabelText("User sign-in")).not.toBeInTheDocument();
+    expect(screen.queryByText("dashboard-content")).not.toBeInTheDocument();
+    restore.mockResolvedValue(false);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByLabelText("User sign-in")).toBeInTheDocument();
+  });
+});
+
 describe("LoginGate — already unlocked", () => {
   it("renders children when an external vault unlock fires", async () => {
-    const { saltB64, ciphertextB64, ivB64 } = await (async () => {
-      const saltBytes = new Uint8Array(16).fill(0xcc);
-      const { kek } = await derivePasswordMaterial(
-        "pw",
-        saltBytes,
-        TEST_ITERATIONS,
-      );
-      const blob = await encryptVault(kek, EMPTY_VAULT);
-      return {
-        saltB64: _internals.bytesToBase64Url(saltBytes),
-        ciphertextB64: _internals.bytesToBase64Url(blob.ciphertext),
-        ivB64: _internals.bytesToBase64Url(blob.iv),
-      };
-    })();
-    vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-      salt_m: saltB64,
-      kdf_algo: "pbkdf2-sha256",
-      pbkdf2_iterations: TEST_ITERATIONS,
-    });
-    vi.spyOn(apiModule, "loginRequest").mockResolvedValue({
-      user_id: 1,
-      username: "pat",
-      ciphertext_vault: ciphertextB64,
-      vault_iv: ivB64,
-    });
+    const account = await makeAccount("pw");
+    vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue(account.params);
+    vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
     // Pre-unlock the vault before mount.
     const userVault = await import("@/lib/user-vault");
     await userVault.loginUser("pat", "pw");

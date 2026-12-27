@@ -888,6 +888,29 @@ class TestAuthPepperResolution:
         s = ApiSettings()
         assert s.auth_pepper == "file-pepper-not-a-secret"
 
+    @pytest.mark.decision("D61")
+    def test_a_rotated_pepper_file_loads_with_every_version(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        pepper_file = tmp_path / "pepper.key"
+        pepper_file.write_text("first-not-a-secret\n2:second-not-a-secret\n")
+        clean_env.setenv("API_AUTH_PEPPER_FILE", str(pepper_file))
+        peppers = Settings().api.peppers
+        assert peppers is not None
+        assert dict(peppers.by_version) == {1: "first-not-a-secret", 2: "second-not-a-secret"}
+
+    @pytest.mark.decision("D61", "D014")
+    def test_a_doubtful_pepper_file_refuses_the_start_without_quoting_it(
+        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A second line without its version would silently replace nothing, or everything."""
+        pepper_file = tmp_path / "pepper.key"
+        pepper_file.write_text("first-decoy\nsecond-decoy\n")
+        clean_env.setenv("API_AUTH_PEPPER_FILE", str(pepper_file))
+        with pytest.raises(ValidationError, match="API_AUTH_PEPPER") as excinfo:
+            Settings()
+        assert "decoy" not in str(excinfo.value)
+
     def test_pepper_both_sources_rejected_at_settings_load(
         self,
         clean_env: pytest.MonkeyPatch,

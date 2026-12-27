@@ -40,7 +40,9 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     # One's own account.
     ("DELETE", "/api/auth/sessions"): _USER,
     ("POST", "/api/auth/password"): _USER,
+    ("GET", "/api/auth/vault"): _USER,
     ("POST", "/api/auth/vault"): _USER,
+    ("POST", "/api/auth/escrow"): _USER,
     ("POST", "/api/session/edgar"): _USER,
     ("DELETE", "/api/session/edgar"): _USER,
     # Search, ask, ingest, and following and cancelling one's own tasks.

@@ -27,7 +27,7 @@ from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import KEY_RING, LOCKED_KEY, PostgresDatabase, enrol_account, vault_blob
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D28", "D3")]
 
@@ -83,7 +83,7 @@ def app(
     app.state.registry = registry
     app.state.session_store = SessionStore(registry)
     app.state.rate_counters = RateCounterStore(registry)
-    app.state.user_store = UserStore(registry)
+    app.state.user_store = UserStore(registry, key_ring=KEY_RING)
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     app.state.task_manager = _Tasks()
@@ -95,7 +95,7 @@ class _Person:
     def __init__(self, app, username: str, role: AccountRole = AccountRole.USER) -> None:
         self.username = username
         self.proof = username.encode().ljust(32, b"p")
-        self.vault = b"vault of " + username.encode()
+        self.vault = vault_blob(b"vault of " + username.encode())
         self.id = enrol_account(
             app.state.user_store,
             username=username,
@@ -127,13 +127,27 @@ def test_each_gets_and_writes_only_their_own_vault(app, alice: _Person, bob: _Pe
     assert alice.sign_in()["ciphertext_vault"] == _b64(alice.vault)
     assert bob.sign_in()["ciphertext_vault"] == _b64(bob.vault)
     # Naming the other account in the body or the address changes nothing.
+    written = vault_blob(b"written by bob", nonce=b"j" * 12)
     r = bob.client.post(
         f"/api/auth/vault?user_id={alice.id}",
-        json={"ciphertext_vault": _b64(b"written by bob"), "vault_iv": _b64(b"j" * 12)},
+        json={"ciphertext_vault": _b64(written), "replaces": _b64(b"i" * 12)},
     )
     assert r.status_code == 200
     assert alice.sign_in()["ciphertext_vault"] == _b64(alice.vault)
-    assert bob.sign_in()["ciphertext_vault"] == _b64(b"written by bob")
+    assert bob.sign_in()["ciphertext_vault"] == _b64(written)
+
+
+@pytest.mark.decision("D8")
+def test_a_page_load_gets_ones_own_vault_and_piece(app, alice: _Person, bob: _Person) -> None:
+    for person in (alice, bob):
+        signed_in = person.sign_in()
+        loaded = person.client.get(f"/api/auth/vault?user_id={alice.id}").json()
+        assert loaded == {
+            "user_id": person.id,
+            "username": person.username,
+            "ciphertext_vault": _b64(person.vault),
+            "vault_unlock": signed_in["vault_unlock"],
+        }
 
 
 def test_a_password_change_needs_ones_own_password(app, alice: _Person, bob: _Person) -> None:
@@ -145,8 +159,7 @@ def test_a_password_change_needs_ones_own_password(app, alice: _Person, bob: _Pe
         "salt_m": _b64(b"t" * 16),
         "kdf_algo": "pbkdf2-sha256",
         "pbkdf2_iterations": 600_000,
-        "ciphertext_vault": _b64(b"new"),
-        "vault_iv": _b64(b"j" * 12),
+        "locked_data_key": _b64(LOCKED_KEY),
     }
     # Bob's session with Alice's password: checked against Bob's account.
     assert bob.client.post("/api/auth/password", json=body).status_code == 401

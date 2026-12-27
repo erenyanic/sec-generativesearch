@@ -181,7 +181,7 @@ describe("EnrolPage — submission", { timeout: 20_000 }, () => {
     expect(sent?.kdf_algo).toBe("pbkdf2-sha256");
     expect(sent?.salt_m.length).toBe(22);
     expect(sent?.auth_proof.length).toBe(43);
-    expect(sent?.vault_iv.length).toBe(16);
+    expect(sent?.locked_data_key.length).toBe(82);
     expect(JSON.stringify(enrolSpy.mock.calls)).not.toContain(
       "correct-horse-battery",
     );

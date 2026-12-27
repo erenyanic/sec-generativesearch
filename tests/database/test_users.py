@@ -34,11 +34,13 @@ import psycopg
 import pytest
 
 from sec_generative_search.config.settings import ApiSettings, DatabaseSettings
+from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey, new_data_key
 from sec_generative_search.core.exceptions import (
     AccountExistsError,
     AccountNotFoundError,
     AdminExistsError,
     AuthError,
+    ColumnEncryptionError,
     ConfigurationError,
     DatabaseError,
     EnrolmentTokenError,
@@ -62,12 +64,20 @@ from sec_generative_search.database.rate_counters import (
     RateCounterStore,
     Subject,
 )
+from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import (
     DEFAULT_LOCKOUT_THRESHOLD,
     DEFAULT_LOCKOUT_WINDOW_MINUTES,
     UserStore,
 )
-from tests.conftest import PostgresDatabase, enrol_account, use_link
+from tests.conftest import (
+    KEY_RING,
+    LOCKED_KEY,
+    PostgresDatabase,
+    enrol_account,
+    use_link,
+    vault_blob,
+)
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -108,6 +118,7 @@ def user_store(
 ) -> UserStore:
     return UserStore(
         registry,
+        key_ring=KEY_RING,
         api_settings=api_settings_with_pepper,
         db_settings=db_settings,
     )
@@ -185,6 +196,7 @@ class TestConstructionGuards:
         # Seed a row with the pepper present so the auth_hash is valid.
         store = UserStore(
             registry,
+            key_ring=KEY_RING,
             api_settings=api_settings_with_pepper,
             db_settings=db_settings,
         )
@@ -193,6 +205,7 @@ class TestConstructionGuards:
         with pytest.raises(ConfigurationError, match="API_AUTH_PEPPER"):
             UserStore(
                 registry,
+                key_ring=KEY_RING,
                 api_settings=api_settings_without_pepper,
                 db_settings=db_settings,
             )
@@ -211,6 +224,7 @@ class TestConstructionGuards:
         """
         store = UserStore(
             registry,
+            key_ring=KEY_RING,
             api_settings=api_settings_without_pepper,
             db_settings=db_settings,
         )
@@ -261,8 +275,8 @@ class TestLogin:
         user_id = _seed_user(user_store, auth_proof=proof)
         payload = user_store.verify_login("alice", proof)
         assert payload.user_id == user_id
-        assert payload.ciphertext_vault == b"ct-initial"
-        assert payload.vault_iv == b"i" * 12
+        assert payload.ciphertext_vault == vault_blob(b"ct-initial")
+        assert payload.locked_data_key == LOCKED_KEY
 
     @pytest.mark.security
     def test_wrong_proof_raises_auth_error(self, user_store: UserStore) -> None:
@@ -441,18 +455,62 @@ class TestVaultMutation:
     @pytest.mark.security
     def test_update_vault_replaces_blob_and_iv(self, user_store: UserStore) -> None:
         user_id = _seed_user(user_store)
-        assert user_store.update_vault(
-            user_id,
-            ciphertext_vault=b"updated-ciphertext",
-            vault_iv=b"j" * 12,
+        updated = vault_blob(b"updated-ciphertext", nonce=b"j" * 12)
+        assert user_store.update_vault(user_id, ciphertext_vault=updated, replaces=b"i" * 12)
+        assert user_store.fetch_vault(user_id) == updated
+
+    @pytest.mark.security
+    @pytest.mark.decision("D8")
+    def test_an_older_copy_never_overwrites_a_newer_vault(self, user_store: UserStore) -> None:
+        """Two tabs changed the vault they both read: the second one is told, not obeyed."""
+        user_id = _seed_user(user_store)
+        first, second = (vault_blob(x, nonce=x * 12) for x in (b"1", b"2"))
+        assert user_store.update_vault(user_id, ciphertext_vault=first, replaces=b"i" * 12)
+        assert not user_store.update_vault(user_id, ciphertext_vault=second, replaces=b"i" * 12)
+        assert user_store.fetch_vault(user_id) == first
+        assert user_store.update_vault(user_id, ciphertext_vault=second, replaces=b"1" * 12)
+
+    @pytest.mark.security
+    @pytest.mark.decision("D11")
+    def test_a_write_that_overlaps_a_recovery_changes_nothing(self, user_store: UserStore) -> None:
+        """The recovered account has a new data key: what the old one locked must not land."""
+        user_id = _seed_user(user_store)
+        with user_store._pool.connection() as conn:
+            conn.execute("UPDATE users SET escrow_data_key = %s", (b"\x01" + b"e" * 416,))
+        proven = user_store.verify_login("alice", b"a" * 32)
+        new = {
+            "ciphertext_vault": vault_blob(b"", b"r" * 12),
+            "locked_data_key": b"\x01" + b"r" * 60,
+        }
+        user_store.complete_enrolment(
+            verify_enrolment_token(user_store.recover("alice").token, _PEPPER),
+            salt_m=b"r" * SALT_BYTES,
+            auth_proof=b"r" * 32,
+            kdf_algo="pbkdf2-sha256",
+            pbkdf2_iterations=600_000,
+            **new,
         )
-        payload = user_store.fetch_vault(user_id)
-        assert payload is not None
-        assert payload.ciphertext_vault == b"updated-ciphertext"
-        assert payload.vault_iv == b"j" * 12
+        assert not user_store.update_vault(
+            user_id, ciphertext_vault=vault_blob(b"old"), replaces=b"i" * 12
+        )
+        assert not user_store.update_password(
+            user_id,
+            salt_m=b"t" * SALT_BYTES,
+            auth_proof=b"n" * 32,
+            locked_data_key=b"\x01" + b"o" * 60,
+            replaces=proven.locked_data_key,
+            kdf_algo="pbkdf2-sha256",
+            pbkdf2_iterations=600_000,
+        )
+        payload = user_store.verify_login("alice", b"r" * 32)
+        assert payload.ciphertext_vault == new["ciphertext_vault"]
+        assert payload.locked_data_key == new["locked_data_key"]
+        with user_store._pool.connection() as conn:
+            assert conn.execute("SELECT escrow_data_key FROM users").fetchone() == (None,)
 
     def test_update_vault_unknown_user_returns_false(self, user_store: UserStore) -> None:
-        assert user_store.update_vault(99999, ciphertext_vault=b"x", vault_iv=b"j" * 12) is False
+        blob = vault_blob(b"x")
+        assert user_store.update_vault(99999, ciphertext_vault=blob, replaces=b"i" * 12) is False
 
     @pytest.mark.security
     def test_password_change_atomic(self, user_store: UserStore) -> None:
@@ -460,14 +518,15 @@ class TestVaultMutation:
         proof_new = b"new" + b"y" * 29
         user_id = _seed_user(user_store, auth_proof=proof_old)
         # Old password validates.
-        user_store.verify_login("alice", proof_old)
+        vault = user_store.verify_login("alice", proof_old).ciphertext_vault
         # Change password.
+        relocked = b"\x01" + b"n" * 60
         ok = user_store.update_password(
             user_id,
             salt_m=b"t" * SALT_BYTES,
             auth_proof=proof_new,
-            ciphertext_vault=b"re-encrypted",
-            vault_iv=b"k" * 12,
+            locked_data_key=relocked,
+            replaces=LOCKED_KEY,
             kdf_algo="pbkdf2-sha256",
             pbkdf2_iterations=700_000,
         )
@@ -475,9 +534,11 @@ class TestVaultMutation:
         # Old password no longer works.
         with pytest.raises(AuthError):
             user_store.verify_login("alice", proof_old)
-        # New password works AND vault was replaced atomically.
+        # New password works, its copy of the data key came with it, and the vault,
+        # whose key did not change, was not touched (D11).
         payload = user_store.verify_login("alice", proof_new)
-        assert payload.ciphertext_vault == b"re-encrypted"
+        assert payload.locked_data_key == relocked
+        assert payload.ciphertext_vault == vault
 
 
 class TestDeletion:
@@ -503,6 +564,7 @@ class TestAuthHashOnTheWire:
         """
         store_a = UserStore(
             registry,
+            key_ring=KEY_RING,
             api_settings=ApiSettings(auth_pepper="pepper-one"),
             db_settings=db_settings,
         )
@@ -511,6 +573,7 @@ class TestAuthHashOnTheWire:
         # Validation under a different pepper must fail.
         store_b = UserStore(
             registry,
+            key_ring=KEY_RING,
             api_settings=ApiSettings(auth_pepper="pepper-two"),
             db_settings=db_settings,
         )
@@ -526,6 +589,7 @@ class TestAuthHashOnTheWire:
     ) -> None:
         store = UserStore(
             registry,
+            key_ring=KEY_RING,
             api_settings=api_settings_with_pepper,
             db_settings=db_settings,
         )
@@ -653,8 +717,8 @@ class TestOneTimeLinks:
                 dataclasses.replace(payload, role=_ADMIN),
                 salt_m=b"s" * SALT_BYTES,
                 auth_proof=b"a" * 32,
-                ciphertext_vault=b"ct",
-                vault_iv=b"i" * 12,
+                ciphertext_vault=vault_blob(b"ct"),
+                locked_data_key=LOCKED_KEY,
                 kdf_algo="pbkdf2-sha256",
                 pbkdf2_iterations=600_000,
             )
@@ -808,13 +872,13 @@ class TestRecovery:
         user_id = enrol_account(user_store, username="root", role=_ADMIN)
         link = user_store.recover("root")
         # Nothing changes until the link is used.
-        assert user_store.verify_login("root", b"a" * 32).ciphertext_vault == b"ct-initial"
-        assert (
-            use_link(user_store, link, auth_proof=b"n" * 32, ciphertext_vault=b"empty") == user_id
-        )
+        before = user_store.verify_login("root", b"a" * 32)
+        assert before.ciphertext_vault == vault_blob(b"ct-initial")
+        empty = vault_blob(b"empty")
+        assert use_link(user_store, link, auth_proof=b"n" * 32, ciphertext_vault=empty) == user_id
         with pytest.raises(AuthError):
             user_store.verify_login("root", b"a" * 32)
-        assert user_store.verify_login("root", b"n" * 32).ciphertext_vault == b"empty"
+        assert user_store.verify_login("root", b"n" * 32).ciphertext_vault == empty
         assert _roles(user_store, user_id) == [_ADMIN]
         with pytest.raises(EnrolmentTokenError):
             use_link(user_store, link)
@@ -905,7 +969,7 @@ class TestAccountWithoutAPassword:
 @pytest.mark.security
 @pytest.mark.decision("D1", "D54")
 def test_accounts_from_before_roles_keep_their_password_as_ordinary_users(
-    fresh_database: PostgresDatabase, tmp_path: Path, api_settings_with_pepper: ApiSettings
+    fresh_database: PostgresDatabase, tmp_path: Path
 ) -> None:
     files = fresh_database.migration_files(tmp_path / "all")
     before = tmp_path / "before"
@@ -921,16 +985,65 @@ def test_accounts_from_before_roles_keep_their_password_as_ordinary_users(
             "pbkdf2_iterations, failed_login_count) VALUES ('alice', %s, %s, 'ct', %s, 600000, 3)",
             (b"s" * SALT_BYTES, derive_auth_hash(b"p" * 32, _PEPPER), b"i" * 12),
         )
+    # Version 8 starts every vault again (the next test), so look right before it.
+    for number in range(3, 8):
+        (source,) = files.glob(f"{number:04d}_*.sql")
+        shutil.copy(source, before)
+    run_migrations(owner, directory=before)
+    with fresh_database.connect(fresh_database.owner) as conn:
+        row = conn.execute(
+            "SELECT u.role, u.ciphertext_vault, c.salt_m, c.auth_hash, "
+            "cardinality(c.failed_logins) FROM users u "
+            "JOIN password_credentials c ON c.user_id = u.id"
+        ).fetchone()
+    assert row == ("user", b"ct", b"s" * SALT_BYTES, derive_auth_hash(b"p" * 32, _PEPPER), 3)
+
+
+@pytest.mark.security
+@pytest.mark.decision("D11", "D54")
+def test_accounts_from_before_data_keys_stay_and_are_recovered(
+    fresh_database: PostgresDatabase, tmp_path: Path, api_settings_with_pepper: ApiSettings
+) -> None:
+    """Their vaults were locked with the password itself, which only their browser knew."""
+    files = fresh_database.migration_files(tmp_path / "all")
+    before = tmp_path / "before"
+    before.mkdir()
+    for number in range(1, 8):
+        (source,) = files.glob(f"{number:04d}_*.sql")
+        shutil.copy(source, before)
+    owner = fresh_database.settings(fresh_database.owner)
+    run_migrations(owner, directory=before)
+    with fresh_database.connect(fresh_database.owner) as conn:
+        conn.execute(
+            "INSERT INTO users (username, role, ciphertext_vault, vault_iv) "
+            "VALUES ('root', 'admin', 'ct', %s)",
+            (b"i" * 12,),
+        )
+        conn.execute(
+            "INSERT INTO password_credentials "
+            "(user_id, salt_m, auth_hash, kdf_algo, pbkdf2_iterations) "
+            "SELECT id, %s, %s, 'pbkdf2-sha256', 600000 FROM users",
+            (b"s" * SALT_BYTES, derive_auth_hash(b"p" * 32, _PEPPER)),
+        )
+        conn.execute(
+            "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at) "
+            "SELECT %s, id, now(), now() FROM users",
+            (b"h" * 32,),
+        )
     run_migrations(owner, directory=files)
     pool = open_pool(fresh_database.settings(), application_name="sec-gs-test", max_size=2)
     try:
-        store = UserStore(MetadataRegistry(pool), api_settings=api_settings_with_pepper)
-        record = store.get_by_username("alice")
-        assert record is not None and record.role is _USER
-        credential = store.get_password_credential(record.id)
-        assert credential is not None and credential.failed_login_count == 3
-        assert store.verify_login("alice", b"p" * 32).ciphertext_vault == b"ct"
-        assert store.invite_first_admin("root").role is _ADMIN
+        store = UserStore(
+            MetadataRegistry(pool), api_settings=api_settings_with_pepper, key_ring=KEY_RING
+        )
+        record = store.get_by_username("root")
+        assert record is not None and record.role is _ADMIN
+        with pool.connection() as conn:
+            assert conn.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+        with pytest.raises(AuthError):
+            store.verify_login("root", b"p" * 32)
+        assert use_link(store, store.recover("root"), auth_proof=b"n" * 32) == record.id
+        assert store.verify_login("root", b"n" * 32).locked_data_key == LOCKED_KEY
     finally:
         pool.close()
 
@@ -973,6 +1086,239 @@ def test_mixed_case_usernames_become_lower_case_or_nothing_changes(
 
 
 @pytest.mark.security
+@pytest.mark.decision("D11", "D61", "D8")
+def test_the_database_refuses_a_blob_in_an_unknown_format(
+    user_store: UserStore, registry: MetadataRegistry
+) -> None:
+    """The browser's formats carry a version; one the product does not know never lands."""
+    user_id = _seed_user(user_store)
+    SessionStore(registry).create(user_id)
+    for statement, value in (
+        ("UPDATE users SET ciphertext_vault = %s", b"\x02" + b"v" * 60),
+        ("UPDATE users SET ciphertext_vault = %s", b"\x01" + b"v" * 27),
+        ("UPDATE users SET escrow_data_key = %s", b"\x02" + b"e" * 416),
+        ("UPDATE password_credentials SET locked_data_key = %s", b"\x02" + b"k" * 93),
+        ("UPDATE password_credentials SET locked_data_key = %s", LOCKED_KEY),
+        ("UPDATE password_credentials SET locked_data_key = %s", None),
+        ("UPDATE password_credentials SET pepper_version = %s", 0),
+        ("UPDATE sessions SET vault_unlock = %s", b"p" * 31),
+        ("UPDATE sessions SET vault_unlock = %s", None),
+    ):
+        with pytest.raises(psycopg.IntegrityError), registry.pool.connection() as conn:
+            conn.execute(statement, (value,))
+
+
+@pytest.mark.security
+@pytest.mark.decision("D6", "D11", "D61")
+class TestPasswordCopyColumnEncryption:
+    """The table holds the salt too, so the bare copy would be a way to test passwords."""
+
+    @staticmethod
+    def _stored(registry: MetadataRegistry) -> dict[int, bytes]:
+        with registry.pool.connection() as conn:
+            rows = conn.execute("SELECT user_id, locked_data_key FROM password_credentials")
+            return {int(user_id): bytes(value) for user_id, value in rows}
+
+    def test_every_write_stores_ciphertext_and_a_sign_in_gets_the_copy_back(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        user_id = enrol_account(user_store)
+        enrolled = self._stored(registry)[user_id]
+        changed = b"\x01" + b"n" * 60
+        assert user_store.update_password(
+            user_id,
+            salt_m=b"t" * SALT_BYTES,
+            auth_proof=b"n" * 32,
+            locked_data_key=changed,
+            replaces=LOCKED_KEY,
+            kdf_algo="pbkdf2-sha256",
+            pbkdf2_iterations=600_000,
+        )
+        after_change = self._stored(registry)[user_id]
+        assert user_store.verify_login("alice", b"n" * 32).locked_data_key == changed
+        use_link(user_store, user_store.recover("alice"))
+        recovered = self._stored(registry)[user_id]
+        assert user_store.verify_login("alice", b"a" * 32).locked_data_key == LOCKED_KEY
+        # Not even a part of either copy, and the same copy never looks the same twice.
+        for value in (enrolled, after_change, recovered):
+            assert b"kkkk" not in value and b"nnnn" not in value
+        assert enrolled != recovered
+
+    def test_a_copy_from_another_row_or_under_another_master_key_raises(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        """Never "wrong password": that would lock people out for an operator's mistake."""
+        alice = enrol_account(user_store)
+        bob = enrol_account(user_store, username="bob", auth_proof=b"b" * 32)
+        other = FileMasterKey(b"o" * 32)
+        elsewhere = UserStore(
+            registry,
+            api_settings=ApiSettings(auth_pepper=_PEPPER),
+            key_ring=ColumnKeyRing(other, {1: new_data_key(other, 1)}),
+        )
+        with pytest.raises(ColumnEncryptionError):
+            elsewhere.verify_login("alice", b"a" * 32)
+        with registry.pool.connection() as conn:
+            conn.execute(
+                "UPDATE password_credentials SET locked_data_key = %s WHERE user_id = %s",
+                (self._stored(registry)[bob], alice),
+            )
+        with pytest.raises(ColumnEncryptionError):
+            user_store.verify_login("alice", b"a" * 32)
+        credential = user_store.get_password_credential(alice)
+        assert credential is not None and credential.failed_login_count == 0
+        # A wrong password is still only that.
+        with pytest.raises(AuthError):
+            user_store.verify_login("alice", b"x" * 32)
+
+    def test_links_and_unlocking_need_no_master_key(self, registry: MetadataRegistry) -> None:
+        """The server's commands work when the key file is the very thing that is lost."""
+        user_id = enrol_account(
+            UserStore(registry, api_settings=ApiSettings(auth_pepper=_PEPPER), key_ring=KEY_RING)
+        )
+        bare = UserStore(registry, api_settings=ApiSettings(auth_pepper=_PEPPER))
+        assert bare.unlock(user_id)
+        assert bare.recover("alice").username == "alice"
+        with pytest.raises(ConfigurationError):
+            bare.verify_login("alice", b"a" * 32)
+
+
+# ---------------------------------------------------------------------------
+# Versioned peppers (D61; WI-2.6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.security
+@pytest.mark.decision("D61")
+class TestPepperRotation:
+    _ROTATED = f"{_PEPPER}\n2:the-new-pepper-not-a-secret"
+
+    @staticmethod
+    def _store(registry: MetadataRegistry, peppers: str) -> UserStore:
+        return UserStore(registry, api_settings=ApiSettings(auth_pepper=peppers), key_ring=KEY_RING)
+
+    @staticmethod
+    def _credential(registry: MetadataRegistry, username: str = "alice") -> tuple[bytes, int]:
+        with registry.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT c.auth_hash, c.pepper_version FROM password_credentials c "
+                "JOIN users u ON u.id = c.user_id WHERE u.username = %s",
+                (username,),
+            ).fetchone()
+        assert row is not None
+        return bytes(row[0]), int(row[1])
+
+    def test_the_next_sign_in_moves_the_hash_to_the_new_pepper(
+        self, registry: MetadataRegistry
+    ) -> None:
+        proof = b"a" * 32
+        old = self._store(registry, _PEPPER)
+        enrol_account(old)
+        enrol_account(old, username="bob", auth_proof=b"b" * 32)
+        assert self._credential(registry) == (derive_auth_hash(proof, _PEPPER), 1)
+
+        rotated = self._store(registry, self._ROTATED)
+        before = rotated.verify_login("alice", proof)
+        moved = derive_auth_hash(proof, "the-new-pepper-not-a-secret")
+        assert self._credential(registry) == (moved, 2)
+        # Nobody else's moves, and the vault and its key are not touched.
+        assert self._credential(registry, "bob") == (derive_auth_hash(b"b" * 32, _PEPPER), 1)
+        assert rotated.verify_login("alice", proof) == before
+
+        # With the old pepper gone, alice signs in and bob has to be recovered.
+        retired = self._store(registry, "2:the-new-pepper-not-a-secret")
+        assert retired.verify_login("alice", proof) == before
+        with pytest.raises(AuthError):
+            retired.verify_login("bob", b"b" * 32)
+        use_link(retired, retired.recover("bob"), auth_proof=b"n" * 32)
+        assert self._credential(registry, "bob")[1] == 2
+        assert retired.verify_login("bob", b"n" * 32)
+
+    def test_a_wrong_password_moves_nothing_and_counts(self, registry: MetadataRegistry) -> None:
+        user_id = enrol_account(self._store(registry, _PEPPER))
+        before = self._credential(registry)
+        rotated = self._store(registry, self._ROTATED)
+        with pytest.raises(AuthError):
+            rotated.verify_login("alice", b"x" * 32)
+        assert self._credential(registry) == before
+        credential = rotated.get_password_credential(user_id)
+        assert credential is not None and credential.failed_login_count == 1
+
+    def test_new_accounts_and_passwords_use_the_newest_pepper(
+        self, registry: MetadataRegistry
+    ) -> None:
+        store = self._store(registry, self._ROTATED)
+        user_id = enrol_account(store)
+        assert self._credential(registry)[1] == 2
+        newest = self._store(registry, self._ROTATED + "\n3:third")
+        assert newest.update_password(
+            user_id,
+            salt_m=b"t" * SALT_BYTES,
+            auth_proof=b"n" * 32,
+            locked_data_key=b"\x01" + b"n" * 60,
+            replaces=LOCKED_KEY,
+            kdf_algo="pbkdf2-sha256",
+            pbkdf2_iterations=600_000,
+        )
+        assert self._credential(registry) == (derive_auth_hash(b"n" * 32, "third"), 3)
+
+    def test_the_move_never_undoes_a_password_change(self, registry: MetadataRegistry) -> None:
+        """The change lands between the proof and the move."""
+        user_id = enrol_account(self._store(registry, _PEPPER))
+        store = self._store(registry, self._ROTATED)
+        stale, _ = self._credential(registry)
+        assert store.update_password(
+            user_id,
+            salt_m=b"t" * SALT_BYTES,
+            auth_proof=b"n" * 32,
+            locked_data_key=b"\x01" + b"n" * 60,
+            replaces=LOCKED_KEY,
+            kdf_algo="pbkdf2-sha256",
+            pbkdf2_iterations=600_000,
+        )
+        changed = self._credential(registry)
+        store._move_to_current_pepper(user_id, stale, b"a" * 32, store._peppers())
+        assert self._credential(registry) == changed
+
+    def test_the_start_says_how_many_accounts_an_old_pepper_still_serves(
+        self, registry: MetadataRegistry, audit_caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """So an admin knows when its line can go, without taking it out to see."""
+        audit_caplog.set_level(logging.INFO)
+        old = self._store(registry, _PEPPER)
+        for name in ("alice", "bob"):
+            enrol_account(old, username=name)
+        audit_caplog.clear()
+        self._store(registry, _PEPPER)
+        assert "pepper" not in audit_caplog.text
+        rotated = self._store(registry, self._ROTATED)
+        assert "2 accounts still use pepper version 1" in audit_caplog.text
+        rotated.verify_login("alice", b"a" * 32)
+        self._store(registry, self._ROTATED)
+        assert "1 accounts still use pepper version 1" in audit_caplog.text
+        rotated.verify_login("bob", b"a" * 32)
+        audit_caplog.clear()
+        self._store(registry, self._ROTATED)
+        assert "No account uses pepper version 1 any more" in audit_caplog.text
+        assert "still use" not in audit_caplog.text and "not-a-secret" not in audit_caplog.text
+
+    def test_a_pepper_taken_out_too_early_is_reported_and_locks_nobody(
+        self, registry: MetadataRegistry, audit_caplog: pytest.LogCaptureFixture
+    ) -> None:
+        user_id = enrol_account(self._store(registry, _PEPPER))
+        audit_caplog.clear()
+        store = self._store(registry, "2:the-new-pepper-not-a-secret")
+        assert "1 accounts cannot sign in" in audit_caplog.text
+        for _ in range(DEFAULT_LOCKOUT_THRESHOLD + 1):
+            with pytest.raises(AuthError):
+                store.verify_login("alice", b"a" * 32)
+        assert f"user_id={user_id} cannot sign in: pepper version 1 is missing" in audit_caplog.text
+        assert "not-a-secret" not in audit_caplog.text
+        # The person did nothing wrong: with the line back, the password works at once.
+        assert self._store(registry, self._ROTATED).verify_login("alice", b"a" * 32)
+
+
+@pytest.mark.security
 def test_a_failed_query_in_every_account_write_is_a_database_error(
     user_store: UserStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -991,6 +1337,11 @@ def test_a_failed_query_in_every_account_write_is_a_database_error(
         lambda: use_link(user_store, link),
         lambda: user_store.set_role(1, _USER),
         lambda: user_store.get_password_credential(1),
+        lambda: user_store.fetch_vault(1),
+        lambda: user_store.update_vault(1, ciphertext_vault=b"", replaces=b""),
+        lambda: user_store.store_escrow_copy(1, b""),
+        lambda: user_store._move_to_current_pepper(1, b"", b"", user_store._peppers()),
+        lambda: user_store._report_pepper_versions(),
     ):
         with pytest.raises(DatabaseError) as caught:
             action()

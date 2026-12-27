@@ -14,12 +14,17 @@ which would sign somebody out (D74).
 
 ``UserStore`` ends an account's sessions itself when it changes the password or
 deletes the account, in the same transaction (:func:`end_sessions_of`).
+
+Each session also holds the random piece that opens the browser's locked copy of
+the person's data key (D8).  It is made with the session and goes with its row, so
+whatever ends a session makes that copy useless.  It opens nothing by itself: the
+copy never leaves the browser.
 """
 
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -29,10 +34,11 @@ from sec_generative_search.config.settings import ApiSettings, get_settings
 from sec_generative_search.core.logging import audit_log
 from sec_generative_search.core.security import session_key, session_reference
 from sec_generative_search.core.user_auth import AccountRole
+from sec_generative_search.core.vault_formats import UNLOCK_PIECE_BYTES
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
 
-__all__ = ["SESSION_ID_BYTES", "Session", "SessionStore", "end_sessions_of"]
+__all__ = ["SESSION_ID_BYTES", "Session", "SessionStore", "VaultUnlock", "end_sessions_of"]
 
 #: Random bytes in a session ID: 256 bits.  This is the floor; never weaken it.
 SESSION_ID_BYTES: int = 32
@@ -63,6 +69,15 @@ class Session:
     def reference(self) -> str:
         """What a log line may carry about this session."""
         return session_reference(self.key)
+
+
+@dataclass(frozen=True)
+class VaultUnlock:
+    """What a signed-in browser needs to open its copy of the data key again."""
+
+    piece: bytes = field(repr=False)
+    #: When the session ends whatever happens, or ``None`` for never (D130).
+    ends_at: datetime | None
 
 
 def end_sessions_of(conn: psycopg.Connection[Any], user_id: int) -> int:
@@ -105,10 +120,7 @@ class SessionStore:
         idle, absolute = self._limits(current, current)
         try:
             with self._pool.connection() as conn:
-                conn.execute(
-                    "DELETE FROM sessions WHERE idle_expires_at <= %s OR absolute_expires_at <= %s",
-                    (current, current),
-                )
+                self._delete_expired(conn, current)
                 if replaces is not None and _usable(replaces):
                     conn.execute(
                         "DELETE FROM sessions WHERE id_hash = %s",
@@ -116,8 +128,17 @@ class SessionStore:
                     )
                 conn.execute(
                     "INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, "
-                    "idle_expires_at, absolute_expires_at) VALUES (%s, %s, %s, %s, %s, %s)",
-                    (bytes.fromhex(session_key(raw)), user_id, current, current, idle, absolute),
+                    "idle_expires_at, absolute_expires_at, vault_unlock) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                    (
+                        bytes.fromhex(session_key(raw)),
+                        user_id,
+                        current,
+                        current,
+                        idle,
+                        absolute,
+                        secrets.token_bytes(UNLOCK_PIECE_BYTES),
+                    ),
                 )
         except psycopg.Error as exc:
             raise database_error("Failed to create the session", exc) from None
@@ -154,6 +175,40 @@ class SessionStore:
         except psycopg.Error as exc:
             raise database_error("Failed to read the session", exc) from None
         return Session(key=key, user_id=int(row[0]), username=str(row[1]), role=AccountRole(row[4]))
+
+    def vault_unlock(self, key: str, *, now: datetime | None = None) -> VaultUnlock | None:
+        """The unlocking piece of the live session named *key*, or ``None`` if it has ended."""
+        current = now or datetime.now(UTC)
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT vault_unlock, absolute_expires_at FROM sessions WHERE id_hash = %s "
+                    "AND (idle_expires_at IS NULL OR idle_expires_at > %s) "
+                    "AND (absolute_expires_at IS NULL OR absolute_expires_at > %s)",
+                    (bytes.fromhex(key), current, current),
+                ).fetchone()
+        except psycopg.Error as exc:
+            raise database_error("Failed to read the session", exc) from None
+        return None if row is None else VaultUnlock(piece=bytes(row[0]), ends_at=row[1])
+
+    def delete_expired(self, *, now: datetime | None = None) -> int:
+        """Delete the sessions past a limit, unlocking pieces included.  Returns how many.
+
+        They are refused from the moment they expire; the API calls this once a
+        minute so that the piece does not outlive its session for long.
+        """
+        try:
+            with self._pool.connection() as conn:
+                return self._delete_expired(conn, now or datetime.now(UTC))
+        except psycopg.Error as exc:
+            raise database_error("Failed to delete the expired sessions", exc) from None
+
+    @staticmethod
+    def _delete_expired(conn: psycopg.Connection[Any], current: datetime) -> int:
+        return conn.execute(
+            "DELETE FROM sessions WHERE idle_expires_at <= %s OR absolute_expires_at <= %s",
+            (current, current),
+        ).rowcount
 
     def _renew_every(self) -> timedelta:
         """A minute, or less when the idle limit is so short that a minute matters."""

@@ -1,0 +1,267 @@
+// One browser and its server, for the vault's tests.
+//
+// `FakeBackend` answers `fetch` like the real routes do (accounts, one session per
+// browser, the unlocking piece, the check of the replaced nonce) and records every
+// request body. `installIndexedDb` is a browser database that outlives a page.
+// `openTab` loads the modules afresh: a page load, or a second tab, with nothing
+// left of the last one's memory.
+
+import { vi } from "vitest";
+
+import {
+  bytesToBase64Url,
+  derivePasswordMaterial,
+  DOMAINS,
+  EMPTY_VAULT,
+  encryptVault,
+  importKey,
+  lockDataKey,
+  newDataKey,
+  randomBytes,
+  type VaultCleartext,
+} from "@/lib/vault-crypto";
+
+// PBKDF2 at 600 000 iterations is too slow for tests. The production code reads
+// the count from the server's login-params response, so the fake one says 1 000.
+export const TEST_ITERATIONS = 1_000;
+
+export interface Account {
+  readonly dataKey: Uint8Array;
+  readonly params: {
+    salt_m: string;
+    kdf_algo: string;
+    pbkdf2_iterations: number;
+  };
+  readonly proof: string;
+  /** The answer to a sign-in. */
+  readonly login: {
+    user_id: number;
+    username: string;
+    ciphertext_vault: string;
+    locked_data_key: string;
+    vault_unlock: string;
+    recovery_public_key: string | null;
+  };
+}
+
+/** An enrolled account as the server knows it, and its data key as nobody does. */
+export async function makeAccount(
+  password: string,
+  vault: VaultCleartext = EMPTY_VAULT,
+  { userId = 1, username = "pat" } = {},
+): Promise<Account> {
+  const salt = randomBytes(16);
+  const { authProof, kek } = await derivePasswordMaterial(
+    password,
+    salt,
+    TEST_ITERATIONS,
+  );
+  const dataKey = newDataKey();
+  return {
+    dataKey,
+    params: {
+      salt_m: bytesToBase64Url(salt),
+      kdf_algo: "pbkdf2-sha256",
+      pbkdf2_iterations: TEST_ITERATIONS,
+    },
+    proof: bytesToBase64Url(authProof),
+    login: {
+      user_id: userId,
+      username,
+      ciphertext_vault: bytesToBase64Url(
+        await encryptVault(await importKey(dataKey), vault),
+      ),
+      locked_data_key: bytesToBase64Url(
+        await lockDataKey(kek, DOMAINS.passwordCopy, dataKey),
+      ),
+      vault_unlock: bytesToBase64Url(randomBytes(32)),
+      recovery_public_key: null,
+    },
+  };
+}
+
+function answer(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+const nonceOf = (vault: string): string => vault.slice(0, 18);
+
+export class FakeBackend {
+  private readonly accounts = new Map<string, Account>();
+  /** This browser's session. `null`: signed out, expired, ended by an admin. */
+  session: { username: string; piece: string } | null = null;
+  /** Answers every request with this status and code while set. */
+  down: { status: number; error: string } | null = null;
+  readonly sent: { route: string; body: Record<string, unknown> }[] = [];
+
+  constructor() {
+    vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) =>
+      Promise.resolve(this.handle(url, init)),
+    );
+  }
+
+  add(account: Account): Account {
+    this.accounts.set(account.login.username, account);
+    return account;
+  }
+
+  account(username = "pat"): Account {
+    const found = this.accounts.get(username);
+    if (found === undefined) {
+      throw new Error(`no account ${username}`);
+    }
+    return found;
+  }
+
+  /** What another browser of the same person does to the stored account. */
+  store(username: string, change: Partial<Account["login"]>): void {
+    const old = this.account(username);
+    this.accounts.set(username, { ...old, login: { ...old.login, ...change } });
+  }
+
+  bodies(route: string): Record<string, unknown>[] {
+    return this.sent.filter((r) => r.route === route).map((r) => r.body);
+  }
+
+  private open(username: string): string {
+    const piece = bytesToBase64Url(randomBytes(32));
+    this.session = { username, piece };
+    return piece;
+  }
+
+  private handle(url: string, init: RequestInit): Response {
+    const route = `${init.method ?? "GET"} ${url.replace("/api/admin/", "")}`;
+    const body = JSON.parse((init.body as string | undefined) ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    this.sent.push({ route, body });
+    if (this.down !== null) {
+      return answer(this.down.status, { error: this.down.error, message: "down" });
+    }
+    if (route === "POST auth/login-params") {
+      const known = this.accounts.get(body.username as string);
+      return answer(200, known?.params ?? [...this.accounts.values()][0]?.params);
+    }
+    if (route === "POST auth/login") {
+      const account = this.accounts.get(body.username as string);
+      if (account?.proof !== body.auth_proof) {
+        return answer(401, { error: "login_refused", message: "Login refused." });
+      }
+      return answer(200, {
+        ...account?.login,
+        vault_unlock: this.open(body.username as string),
+      });
+    }
+    if (route === "DELETE auth/session") {
+      this.session = null;
+      return answer(200, { cleared: true });
+    }
+    if (this.session === null) {
+      return answer(401, { error: "session_required", message: "No session." });
+    }
+    const { username, piece } = this.session;
+    const own = this.account(username);
+    switch (route) {
+      case "GET auth/vault":
+        return answer(200, {
+          user_id: own.login.user_id,
+          username,
+          ciphertext_vault: own.login.ciphertext_vault,
+          vault_unlock: piece,
+        });
+      case "POST auth/vault": {
+        const stored = atob(
+          nonceOf(own.login.ciphertext_vault).replace(/-/g, "+").replace(/_/g, "/") + "AA",
+        ).slice(1, 13);
+        const replaced = atob(
+          (body.replaces as string).replace(/-/g, "+").replace(/_/g, "/"),
+        );
+        if (stored !== replaced) {
+          return answer(409, { error: "vault_changed", message: "Changed." });
+        }
+        this.store(username, { ciphertext_vault: body.ciphertext_vault as string });
+        return answer(200, { updated: true });
+      }
+      case "POST auth/password": {
+        if (own.proof !== body.auth_proof_old) {
+          return answer(401, { error: "password_change_refused", message: "No." });
+        }
+        this.accounts.set(username, {
+          dataKey: own.dataKey,
+          params: {
+            salt_m: body.salt_m as string,
+            kdf_algo: "pbkdf2-sha256",
+            pbkdf2_iterations: body.pbkdf2_iterations as number,
+          },
+          proof: body.auth_proof_new as string,
+          login: { ...own.login, locked_data_key: body.locked_data_key as string },
+        });
+        return answer(200, { rotated: true, vault_unlock: this.open(username) });
+      }
+      case "POST auth/escrow":
+        return answer(200, { stored: true });
+      default:
+        return answer(404, { error: "not_found", message: route });
+    }
+  }
+}
+
+export type BrowserDatabases = Map<string, Map<string, Map<string, unknown>>>;
+
+/** A minimal IndexedDB: databases, stores, get, put and delete. */
+export function installIndexedDb(): BrowserDatabases {
+  const databases: BrowserDatabases = new Map();
+  const later = (action: () => void): void => {
+    setTimeout(action, 0);
+  };
+  vi.stubGlobal("indexedDB", {
+    open(name: string) {
+      const request: Record<string, unknown> & { result?: unknown } = {};
+      later(() => {
+        const isNew = !databases.has(name);
+        const stores = databases.get(name) ?? new Map<string, Map<string, unknown>>();
+        databases.set(name, stores);
+        request.result = {
+          createObjectStore: (store: string) => stores.set(store, new Map()),
+          close: () => undefined,
+          transaction(store: string) {
+            const records = stores.get(store);
+            if (records === undefined) {
+              throw new Error("NotFoundError");
+            }
+            const transaction: { oncomplete?: () => void } = {};
+            const done = (result: unknown): { result: unknown } => {
+              later(() => transaction.oncomplete?.());
+              return { result };
+            };
+            return Object.assign(transaction, {
+              objectStore: () => ({
+                get: (key: string) => done(records.get(key)),
+                put: (value: unknown, key: string) =>
+                  done(records.set(key, structuredClone(value))),
+                delete: (key: string) => done(records.delete(key)),
+              }),
+            });
+          },
+        };
+        if (isNew) {
+          (request.onupgradeneeded as () => void)();
+        }
+        (request.onsuccess as () => void)();
+      });
+      return request;
+    },
+  });
+  return databases;
+}
+
+type Tab = typeof import("@/lib/user-vault");
+
+/** A page load: fresh modules, the same browser. */
+export async function openTab(): Promise<Tab> {
+  vi.resetModules();
+  // `api` first: `user-vault`, `api` and `provider-keys` import each other.
+  await import("@/lib/api");
+  return import("@/lib/user-vault");
+}

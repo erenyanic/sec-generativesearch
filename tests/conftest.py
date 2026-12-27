@@ -26,7 +26,7 @@ from psycopg import sql
 
 from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import DatabaseSettings
-from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey
+from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey, new_data_key
 from sec_generative_search.core.security import TokenPermission, session_key
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
@@ -356,13 +356,26 @@ def signed_in(app: FastAPI, role: AccountRole = AccountRole.USER, user_id: int =
     return client
 
 
+_KEY = FileMasterKey(secrets.token_bytes(32))
+#: A column key ring that needs no database, for stores built in a test.
+KEY_RING = ColumnKeyRing(_KEY, {1: new_data_key(_KEY, 1)})
+
+#: What a password copy of a data key looks like to the server: a version and 60 bytes.
+LOCKED_KEY = b"\x01" + b"k" * 60
+
+
+def vault_blob(content: bytes, nonce: bytes = b"i" * 12) -> bytes:
+    """What an encrypted vault looks like to the server: a version, a nonce, the rest."""
+    return b"\x01" + nonce + content + b"t" * 16
+
+
 def enrol_account(
     store: UserStore,
     *,
     username: str = "alice",
     role: AccountRole = AccountRole.USER,
     auth_proof: bytes = b"a" * 32,
-    ciphertext_vault: bytes = b"ct-initial",
+    ciphertext_vault: bytes = vault_blob(b"ct-initial"),
 ) -> int:
     """Make an account the one way the product does: invite, then use the link."""
     link = store.invite(username, role)
@@ -374,7 +387,7 @@ def use_link(
     link: EnrolmentLink,
     *,
     auth_proof: bytes = b"a" * 32,
-    ciphertext_vault: bytes = b"ct-initial",
+    ciphertext_vault: bytes = vault_blob(b"ct-initial"),
     salt_m: bytes = b"s" * SALT_BYTES,
 ) -> int:
     """Complete the enrolment *link* starts, as ``POST /api/auth/enrol`` does."""
@@ -383,7 +396,7 @@ def use_link(
         salt_m=salt_m,
         auth_proof=auth_proof,
         ciphertext_vault=ciphertext_vault,
-        vault_iv=b"i" * 12,
+        locked_data_key=LOCKED_KEY,
         kdf_algo="pbkdf2-sha256",
         pbkdf2_iterations=600_000,
     )

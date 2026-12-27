@@ -1,35 +1,26 @@
-// Client-side user vault.
+// The signed-in person's vault: their provider keys and EDGAR identity.
 //
-// The browser tab is the only place per-user provider keys and EDGAR
-// identity live in cleartext. The server holds only the ciphertext and
-// the auth-hash; it cannot decrypt the vault without the user's
-// password, which never touches the wire.
+// The cryptography and the formats are in `vault-crypto.ts`. This module holds the
+// state of one tab and moves it: sign-in, page load, change, password change,
+// sign-out. The server stores the encrypted vault and locked copies of the data
+// key; it cannot open either, and the password never leaves the tab.
 //
-// Pattern D:
-//   - The user submits a password to the browser. The password NEVER
-//     leaves the tab.
-//   - `derived_key = PBKDF2-SHA256(password, salt_m, iterations)` —
-//     iterations come from the server's `login-params` response so the
-//     per-row stored work-factor is honoured (forward-only rotation).
-//   - HKDF-SHA256 splits `derived_key` into two completely independent
-//     outputs via DISTINCT `info` strings:
-//       * `auth_proof = HKDF(derived_key, info="sec-gs/auth/v1")` — the
-//         32-byte proof posted to `/api/auth/login`. The server HMACs
-//         this with the deployment pepper to recover `auth_hash`.
-//       * `kek = HKDF(derived_key, info="sec-gs/kek/v1")` — the 32-byte
-//         AES-GCM-256 key that unwraps the vault ciphertext. Imported
-//         as a non-extractable `CryptoKey` so a future XSS that lands
-//         on the page cannot `exportKey()` the raw bytes.
-//     Collapsing the two `info` strings would turn `auth_hash` into a
-//     decryption-capable artefact — load-bearing for the model.
-//   - Vault plaintext is JSON `{ providers: {name: {value, updated_at}},
-//     edgar: {name, email} | null }`. Fresh 12-byte IV per write (AES-GCM
-//     IV reuse against the same key is catastrophic — generate, never
-//     reuse).
+// Staying unlocked across reloads (D8)
+// ------------------------------------
+// At sign-in the browser locks the data key once more, with a random piece that the
+// server keeps on the session's row, and stores that copy (`vault-copy.ts`). A page
+// load fetches the piece with its session cookie and opens the copy. When the
+// session ends, however it ends, the server deletes the piece and the copy is
+// worth nothing.
 //
-// Storage discipline: this module deliberately holds zero references to
-// `sessionStorage` / `localStorage`. On page refresh the KEK + cleartext
-// map die; the user must log in again to decrypt the vault.
+// What stays in memory is the data key as a non-extractable `CryptoKey` and the
+// opened vault. The key's bytes exist only while a copy is locked or opened. A
+// script running in the page could fetch the piece and read the copy, so injected
+// scripts are kept out by the CSP and the XSS rules, not by this module.
+//
+// Every end of a session reaches an open tab: signing out tells the browser's other
+// tabs, and any request answered `session_required` locks the tab that sent it
+// (`api.ts`).
 
 import {
   ApiError,
@@ -37,84 +28,49 @@ import {
   enrolUserRequest,
   loginParamsRequest,
   loginRequest,
+  readVaultRequest,
   signOutEverywhereRequest,
   signOutRequest,
+  storeEscrowCopyRequest,
   updateVaultRequest,
 } from "@/lib/api";
+import type { VaultResponse } from "@/lib/api-types";
 import {
   requireAcceptablePassword,
   usernameFromEnrolmentToken,
 } from "@/lib/password-policy";
+import { deleteCopy, readCopy, saveCopy } from "@/lib/vault-copy";
+import {
+  base64UrlToBytes,
+  bytesToBase64Url,
+  decryptVault,
+  DEFAULT_KDF_ALGO,
+  DEFAULT_PBKDF2_ITERATIONS,
+  derivePasswordMaterial,
+  DOMAINS,
+  EMPTY_VAULT,
+  encryptVault,
+  importKey,
+  InvalidPasswordError,
+  lockDataKey,
+  lockForOrganisation,
+  newDataKey,
+  openDataKey,
+  randomBytes,
+  SALT_BYTES,
+  vaultNonce,
+  type VaultCleartext,
+  type VaultEdgarIdentity,
+  type VaultProviderEntry,
+} from "@/lib/vault-crypto";
 
-// ---------------------------------------------------------------------------
-// Constants — mirror the backend `core/user_auth.py` discipline
-// ---------------------------------------------------------------------------
-
-/** PBKDF2 iteration count enforced on every fresh enrolment. */
-export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
-
-/** Algorithm slug for fresh enrolments. Forward-only rotation seam. */
-export const DEFAULT_KDF_ALGO = "pbkdf2-sha256" as const;
-
-/** Salt size in bytes (`SALT_BYTES` on the backend). */
-export const SALT_BYTES = 16;
-
-/** AES-GCM IV size in bytes (`_VAULT_IV_BYTES` on the backend). */
-export const IV_BYTES = 12;
-
-/** HKDF `info` for the auth proof — distinct from the KEK domain. */
-const HKDF_AUTH_INFO = "sec-gs/auth/v1";
-
-/** HKDF `info` for the KEK — distinct from the auth-proof domain. */
-const HKDF_KEK_INFO = "sec-gs/kek/v1";
-
-/** Output width of both HKDF derivations (one PBKDF2 + one AES-GCM key). */
-const HKDF_OUTPUT_BITS = 256;
-
-// ---------------------------------------------------------------------------
-// Error types — narrow on `instanceof` rather than parsing messages
-// ---------------------------------------------------------------------------
-
-export class CryptoUnavailableError extends Error {
-  constructor() {
-    super("WebCrypto subtle is unavailable in this runtime.");
-    this.name = "CryptoUnavailableError";
-  }
-}
+export type { VaultCleartext, VaultEdgarIdentity, VaultProviderEntry };
 
 export class VaultLockedError extends Error {
   constructor() {
     super("User vault is locked. Sign in to unlock.");
     this.name = "VaultLockedError";
   }
-}
-
-export class InvalidPasswordError extends Error {
-  constructor() {
-    super("Password is incorrect or the vault is corrupted.");
-    this.name = "InvalidPasswordError";
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Public types
-// ---------------------------------------------------------------------------
-
-export interface VaultProviderEntry {
-  /** Cleartext provider API key. Never persisted, never on the wire. */
-  readonly value: string;
-  /** ISO timestamp of the last mutation. Carried for operator triage. */
-  readonly updated_at: string;
-}
-
-export interface VaultEdgarIdentity {
-  readonly name: string;
-  readonly email: string;
-}
-
-export interface VaultCleartext {
-  readonly providers: Readonly<Record<string, VaultProviderEntry>>;
-  readonly edgar: VaultEdgarIdentity | null;
 }
 
 export interface VaultSessionInfo {
@@ -124,25 +80,29 @@ export interface VaultSessionInfo {
 
 export type VaultListener = (snapshot: VaultCleartext | null) => void;
 
-const EMPTY_VAULT: VaultCleartext = Object.freeze({
-  providers: Object.freeze({}),
-  edgar: null,
-});
-
 // ---------------------------------------------------------------------------
 // Module-level state — singleton bound to this tab
 // ---------------------------------------------------------------------------
 
-let liveKek: CryptoKey | null = null;
-let liveMap: VaultCleartext | null = null;
-let liveSession: VaultSessionInfo | null = null;
+interface OpenVault {
+  readonly key: CryptoKey;
+  readonly map: VaultCleartext;
+  /** The nonce of the stored vault `map` came from: what a change replaces. */
+  readonly nonce: string;
+  readonly session: VaultSessionInfo;
+  /** The browser copy, for a browser that refuses to store it. */
+  readonly copy: Uint8Array;
+}
+
+let live: OpenVault | null = null;
 
 const listeners = new Set<VaultListener>();
 
-function notify(): void {
+function setLive(next: OpenVault | null): void {
+  live = next;
   for (const listener of listeners) {
     try {
-      listener(liveMap);
+      listener(live?.map ?? null);
     } catch {
       // A subscriber that throws must not poison the rest of the chain.
     }
@@ -150,260 +110,27 @@ function notify(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Low-level WebCrypto helpers
+// The browser's other tabs
 // ---------------------------------------------------------------------------
 
-function subtle(): SubtleCrypto {
-  const sub = globalThis.crypto?.subtle;
-  if (sub === undefined) {
-    throw new CryptoUnavailableError();
-  }
-  return sub;
-}
+// They share the session cookie, so they follow who is signed in: `userId`, or
+// nobody. The message carries no secret. Not on the server, where an open channel
+// would keep the process alive.
+const tabs =
+  typeof window === "undefined" || typeof BroadcastChannel === "undefined"
+    ? null
+    : new BroadcastChannel("sec-gs-signed-in");
 
-function randomBytes(length: number): Uint8Array {
-  const buf = new Uint8Array(length);
-  globalThis.crypto.getRandomValues(buf);
-  return buf;
-}
-
-function utf8(value: string): Uint8Array {
-  return new TextEncoder().encode(value);
-}
-
-// Base64url helpers — wire encoding for `auth_proof`, `salt_m`,
-// `vault_iv`, and `ciphertext_vault`. The backend uses the same
-// alphabet; padding is stripped in both directions.
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  const b64 = btoa(binary);
-  return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function base64UrlToBytes(value: string): Uint8Array {
-  // Restore the standard alphabet and pad.
-  let b64 = value.replace(/-/g, "+").replace(/_/g, "/");
-  const padding = (4 - (b64.length % 4)) % 4;
-  b64 += "=".repeat(padding);
-  const binary = atob(b64);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    out[i] = binary.charCodeAt(i);
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------
-// Pattern D crypto primitives (exposed for tests + the enrolment flow)
-// ---------------------------------------------------------------------------
-
-interface DerivedMaterial {
-  /** 32-byte HKDF output for `/api/auth/login` and `/api/auth/enrol`. */
-  readonly authProof: Uint8Array;
-  /** Non-extractable AES-GCM-256 key. Used for vault decrypt + encrypt. */
-  readonly kek: CryptoKey;
-}
-
-/**
- * Derive `auth_proof` + `kek` from a user-supplied password and salt.
- *
- * Iterations are taken from the parameter — production code passes the
- * value the server returned from `/api/auth/login-params`, tests pass a
- * low value so the suite stays fast.
- *
- * Both outputs are produced under DISTINCT HKDF `info` strings. The
- * `auth_proof` is harmless to ship over the wire — it cannot be reversed
- * to the password (PBKDF2 cost) and it cannot decrypt the vault (the
- * KEK uses a different HKDF context). Collapsing the two contexts would
- * break the model — the test net pins this invariant.
- */
-export async function derivePasswordMaterial(
-  password: string,
-  saltM: Uint8Array,
-  iterations: number,
-): Promise<DerivedMaterial> {
-  if (password.length === 0) {
-    throw new Error("Password must not be empty.");
-  }
-  if (iterations < 1) {
-    throw new Error("PBKDF2 iterations must be positive.");
-  }
-  const sub = subtle();
-  // 1) Import the password as a PBKDF2 base key. usages: deriveBits so
-  //    we can feed the PBKDF2 output into a separate HKDF stage.
-  const pbkdf2Base = await sub.importKey(
-    "raw",
-    utf8(password) as BufferSource,
-    { name: "PBKDF2" },
-    false,
-    ["deriveBits"],
-  );
-  // 2) Derive 256 bits via PBKDF2 over (password, salt_m, iterations).
-  const stretched = new Uint8Array(
-    await sub.deriveBits(
-      {
-        name: "PBKDF2",
-        salt: saltM as BufferSource,
-        iterations,
-        hash: "SHA-256",
-      },
-      pbkdf2Base,
-      HKDF_OUTPUT_BITS,
-    ),
-  );
-  // 3) Re-import the PBKDF2 output as an HKDF base key so we can run
-  //    two independent HKDF derivations against it.
-  const hkdfBase = await sub.importKey(
-    "raw",
-    stretched as BufferSource,
-    { name: "HKDF" },
-    false,
-    ["deriveBits", "deriveKey"],
-  );
-  // 4) Derive the 32-byte `auth_proof` under the auth domain. We use
-  //    `deriveBits` so we can ship the raw bytes on the wire.
-  const authProofBuf = await sub.deriveBits(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      // HKDF-Extract takes a salt; RFC 5869 §2.2 permits a zero-length
-      // salt (it then collapses to a string of zero octets). The
-      // `info` parameter is the contextual differentiator.
-      salt: new Uint8Array(0) as BufferSource,
-      info: utf8(HKDF_AUTH_INFO) as BufferSource,
-    },
-    hkdfBase,
-    HKDF_OUTPUT_BITS,
-  );
-  const authProof = new Uint8Array(authProofBuf);
-  // 5) Derive the KEK under the KEK domain. `deriveKey` returns a
-  //    non-extractable AES-GCM CryptoKey — `exportKey` against it
-  //    throws, so an XSS in the page cannot dump the raw bytes.
-  const kek = await sub.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: new Uint8Array(0) as BufferSource,
-      info: utf8(HKDF_KEK_INFO) as BufferSource,
-    },
-    hkdfBase,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"],
-  );
-  return { authProof, kek };
-}
-
-interface EncryptedVault {
-  readonly ciphertext: Uint8Array;
-  readonly iv: Uint8Array;
-}
-
-/**
- * Encrypt the vault plaintext under the supplied KEK. Always uses a
- * fresh 12-byte IV — the caller is responsible for shipping it
- * alongside the ciphertext. IV reuse against the same AES-GCM key is
- * catastrophic; never recycle.
- */
-export async function encryptVault(
-  kek: CryptoKey,
-  plain: VaultCleartext,
-): Promise<EncryptedVault> {
-  const iv = randomBytes(IV_BYTES);
-  const plaintext = utf8(JSON.stringify(plain));
-  const buf = await subtle().encrypt(
-    { name: "AES-GCM", iv: iv as BufferSource },
-    kek,
-    plaintext as BufferSource,
-  );
-  return { ciphertext: new Uint8Array(buf), iv };
-}
-
-/**
- * Decrypt a vault blob under the supplied KEK. Every failure path
- * (auth-tag mismatch, malformed JSON, schema mismatch) maps to
- * `InvalidPasswordError` so a wire observer cannot distinguish
- * "wrong password" from "corrupted vault".
- */
-export async function decryptVault(
-  kek: CryptoKey,
-  ciphertext: Uint8Array,
-  iv: Uint8Array,
-): Promise<VaultCleartext> {
-  let plaintextBuf: ArrayBuffer;
-  try {
-    plaintextBuf = await subtle().decrypt(
-      { name: "AES-GCM", iv: iv as BufferSource },
-      kek,
-      ciphertext as BufferSource,
-    );
-  } catch {
-    throw new InvalidPasswordError();
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(plaintextBuf));
-  } catch {
-    throw new InvalidPasswordError();
-  }
-  return normaliseVault(parsed);
-}
-
-function normaliseVault(value: unknown): VaultCleartext {
-  if (typeof value !== "object" || value === null) {
-    throw new InvalidPasswordError();
-  }
-  const record = value as Record<string, unknown>;
-  // Providers — accept either the legacy `{name: value}` shape (in case
-  // a server-side migration ever materialises one) or the documented
-  // `{name: {value, updated_at}}` shape. We normalise to the latter.
-  const providersIn =
-    typeof record.providers === "object" && record.providers !== null
-      ? (record.providers as Record<string, unknown>)
-      : {};
-  const providers: Record<string, VaultProviderEntry> = {};
-  for (const [name, entry] of Object.entries(providersIn)) {
-    if (typeof entry === "string") {
-      providers[name] = Object.freeze({
-        value: entry,
-        updated_at: "1970-01-01T00:00:00Z",
-      });
-      continue;
+if (tabs !== null) {
+  tabs.onmessage = (event: MessageEvent<{ userId: number | null }>) => {
+    if (live !== null && live.session.userId !== event.data.userId) {
+      setLive(null);
     }
-    if (typeof entry !== "object" || entry === null) {
-      continue;
-    }
-    const obj = entry as Record<string, unknown>;
-    if (typeof obj.value !== "string") {
-      continue;
-    }
-    const updatedAt =
-      typeof obj.updated_at === "string"
-        ? obj.updated_at
-        : "1970-01-01T00:00:00Z";
-    providers[name] = Object.freeze({ value: obj.value, updated_at: updatedAt });
-  }
-  // EDGAR identity — explicit null means "never set". Reject anything else
-  // shapeless rather than half-populating.
-  let edgar: VaultEdgarIdentity | null = null;
-  if (record.edgar !== undefined && record.edgar !== null) {
-    if (typeof record.edgar !== "object") {
-      throw new InvalidPasswordError();
-    }
-    const e = record.edgar as Record<string, unknown>;
-    if (typeof e.name === "string" && typeof e.email === "string") {
-      edgar = Object.freeze({ name: e.name, email: e.email });
-    }
-  }
-  return Object.freeze({
-    providers: Object.freeze(providers),
-    edgar,
-  });
+  };
+}
+
+function tellOtherTabs(userId: number | null): void {
+  tabs?.postMessage({ userId });
 }
 
 // ---------------------------------------------------------------------------
@@ -411,15 +138,15 @@ function normaliseVault(value: unknown): VaultCleartext {
 // ---------------------------------------------------------------------------
 
 export function isUnlocked(): boolean {
-  return liveKek !== null && liveMap !== null;
+  return live !== null;
 }
 
 export function snapshot(): VaultCleartext | null {
-  return liveMap;
+  return live?.map ?? null;
 }
 
 export function currentSession(): VaultSessionInfo | null {
-  return liveSession;
+  return live?.session ?? null;
 }
 
 export function subscribe(listener: VaultListener): () => void {
@@ -430,8 +157,41 @@ export function subscribe(listener: VaultListener): () => void {
 }
 
 // ---------------------------------------------------------------------------
-// Login flow — server params → derive → POST login → decrypt
+// Opening the vault: at sign-in, and on a page load
 // ---------------------------------------------------------------------------
+
+/** Lock the data key with the session's piece and keep that copy in this browser. */
+async function keepBrowserCopy(
+  dataKey: Uint8Array,
+  piece: string,
+): Promise<Uint8Array> {
+  const lock = await importKey(base64UrlToBytes(piece));
+  const copy = await lockDataKey(lock, DOMAINS.browserCopy, dataKey);
+  await saveCopy(copy);
+  return copy;
+}
+
+/** Decrypt the vault an answer carries and make it this tab's. */
+async function openVault(
+  dataKey: Uint8Array,
+  answer: Pick<VaultResponse, "user_id" | "username" | "ciphertext_vault">,
+  copy: Uint8Array,
+): Promise<VaultSessionInfo> {
+  const key = await importKey(dataKey);
+  const blob = base64UrlToBytes(answer.ciphertext_vault);
+  const session = Object.freeze({
+    userId: answer.user_id,
+    username: answer.username,
+  });
+  setLive({
+    key,
+    map: await decryptVault(key, blob),
+    nonce: vaultNonce(blob),
+    session,
+    copy,
+  });
+  return session;
+}
 
 /**
  * Resolve `salt_M` + KDF params for the supplied username. The server
@@ -453,9 +213,9 @@ export async function fetchLoginParams(username: string): Promise<{
 }
 
 /**
- * Log the user in. Derives `auth_proof` + KEK from the password, posts
- * to `/api/auth/login`, decrypts the returned vault ciphertext, and
- * hydrates the in-memory cache.
+ * Log the user in: derive `auth_proof` + KEK from the password, post to
+ * `/api/auth/login`, open the locked data key and with it the vault, and keep
+ * this browser's own copy for the next page load.
  *
  * The password is NOT retained — the caller MUST clear its React state
  * the moment this resolves (the LoginGate test net pins that contract).
@@ -465,10 +225,8 @@ export async function fetchLoginParams(username: string): Promise<{
  *     locked account; the wire is intentionally opaque about which).
  *     The caller MUST surface a generic "login refused" notice.
  *   - `ApiError(429)` — too many failed sign-ins (this username or address).
- *   - `InvalidPasswordError` — server accepted the proof but AES-GCM
- *     rejected the ciphertext. In practice this is unreachable (proof
- *     and KEK derive from the same password); it surfaces as a hard
- *     reset on the SPA so a corrupted vault cannot pretend to log in.
+ *   - `InvalidPasswordError` — server accepted the proof but the data key or
+ *     the vault does not open: a corrupted vault cannot pretend to log in.
  */
 export async function loginUser(
   username: string,
@@ -484,28 +242,88 @@ export async function loginUser(
     username,
     auth_proof: bytesToBase64Url(authProof),
   });
-  const ciphertext = base64UrlToBytes(response.ciphertext_vault);
-  const iv = base64UrlToBytes(response.vault_iv);
-  const cleartext = await decryptVault(kek, ciphertext, iv);
-  liveKek = kek;
-  liveMap = cleartext;
-  liveSession = Object.freeze({
-    userId: response.user_id,
-    username: response.username,
-  });
-  notify();
-  return liveSession;
+  const dataKey = await openDataKey(
+    kek,
+    DOMAINS.passwordCopy,
+    base64UrlToBytes(response.locked_data_key),
+  );
+  try {
+    const copy = await keepBrowserCopy(dataKey, response.vault_unlock);
+    if (response.recovery_public_key !== null) {
+      await giveOrganisationACopy(dataKey, response.recovery_public_key);
+    }
+    const session = await openVault(dataKey, response, copy);
+    tellOtherTabs(session.userId);
+    return session;
+  } finally {
+    dataKey.fill(0);
+  }
+}
+
+/** The organisation-recoverable mode (D61). A failure is made good at the next sign-in. */
+async function giveOrganisationACopy(
+  dataKey: Uint8Array,
+  publicKey: string,
+): Promise<void> {
+  try {
+    const copy = await lockForOrganisation(
+      base64UrlToBytes(publicKey),
+      dataKey,
+    );
+    await storeEscrowCopyRequest({ escrow_data_key: bytesToBase64Url(copy) });
+  } catch {
+    // It must not keep the person out of their own vault.
+  }
+}
+
+/**
+ * Open the vault again after a page load, without a password. Resolves to
+ * `false` when somebody has to sign in: this browser keeps no copy, the session
+ * has ended, or the copy belongs to an earlier one. The request also renews the
+ * session cookie's 400 days.
+ *
+ * Any other failure throws the `ApiError`: the session may well be alive, so the
+ * caller must offer to try again, not a sign-in form.
+ */
+export async function restoreVault(): Promise<boolean> {
+  if (live !== null) {
+    return true;
+  }
+  const copy = await readCopy();
+  if (copy === null) {
+    return false;
+  }
+  try {
+    const answer = await readVaultRequest();
+    const lock = await importKey(base64UrlToBytes(answer.vault_unlock));
+    const dataKey = await openDataKey(lock, DOMAINS.browserCopy, copy);
+    try {
+      await openVault(dataKey, answer, copy);
+    } finally {
+      dataKey.fill(0);
+    }
+    return true;
+  } catch (exc) {
+    if (exc instanceof InvalidPasswordError || sessionHasEnded(exc)) {
+      return false;
+    }
+    throw exc;
+  }
+}
+
+function sessionHasEnded(exc: unknown): boolean {
+  return exc instanceof ApiError && exc.code === "session_required";
 }
 
 // ---------------------------------------------------------------------------
-// Enrolment flow — token → fresh salt → derive → encrypt empty → POST
+// Enrolment flow — token → data key → lock it → encrypt an empty vault → POST
 // ---------------------------------------------------------------------------
 
 /**
  * Complete enrolment with the operator-issued single-use token. Refuses a
- * password the rules do not allow (`PasswordRefusedError`). Derives
- * everything client-side, encrypts an empty vault, and posts. On
- * success the user is NOT auto-logged-in — they redirect to the login
+ * password the rules do not allow (`PasswordRefusedError`). Makes the person's
+ * data key, encrypts an empty vault with it, locks it with the password, and
+ * posts. On success the user is NOT auto-logged-in — they redirect to the login
  * surface and complete a normal login round-trip. That keeps the
  * enrolment endpoint's response shape minimal and lets the login flow
  * remain the single seam that hydrates the in-memory cache.
@@ -522,13 +340,16 @@ export async function enrolUser(
     saltM,
     iterations,
   );
-  const encrypted = await encryptVault(kek, EMPTY_VAULT);
+  const dataKey = newDataKey();
+  const locked = await lockDataKey(kek, DOMAINS.passwordCopy, dataKey);
+  const vault = await encryptVault(await importKey(dataKey), EMPTY_VAULT);
+  dataKey.fill(0);
   const response = await enrolUserRequest({
     token,
     salt_m: bytesToBase64Url(saltM),
     auth_proof: bytesToBase64Url(authProof),
-    ciphertext_vault: bytesToBase64Url(encrypted.ciphertext),
-    vault_iv: bytesToBase64Url(encrypted.iv),
+    ciphertext_vault: bytesToBase64Url(vault),
+    locked_data_key: bytesToBase64Url(locked),
     kdf_algo: DEFAULT_KDF_ALGO,
     pbkdf2_iterations: iterations,
   });
@@ -539,124 +360,188 @@ export async function enrolUser(
 // Mutation seam — read live → mutate → re-encrypt → POST /api/auth/vault
 // ---------------------------------------------------------------------------
 
+/** How often a change starts again because another tab or browser was faster. */
+const MAX_ATTEMPTS = 4;
+
 /**
- * Apply `updater` to the live cleartext map, re-encrypt under the
- * in-memory KEK with a fresh IV, and ship the new ciphertext to
- * `/api/auth/vault`. On a successful POST the in-memory map is
- * replaced; on failure the prior state is preserved (atomic from the
- * SPA's perspective).
+ * Apply `updater` to the vault, encrypt it with a fresh nonce and store it at
+ * `/api/auth/vault`. The in-memory map is replaced only after the server stored
+ * it; on failure the prior state is preserved.
+ *
+ * The vault stays open for months in several tabs and browsers. If one of them
+ * changed it since this tab read it, the server refuses, and `updater` runs again
+ * on the newer vault, so nobody's change is lost. It may therefore run more
+ * than once.
  *
  * Throws `VaultLockedError` when the vault is locked (logged out).
  */
 export async function mutateVault(
   updater: (current: VaultCleartext) => VaultCleartext,
 ): Promise<void> {
-  if (liveKek === null || liveMap === null) {
+  for (let attempt = 1; ; attempt += 1) {
+    const before = live;
+    if (before === null) {
+      throw new VaultLockedError();
+    }
+    const map = updater(before.map);
+    const blob = await encryptVault(before.key, map);
+    try {
+      await updateVaultRequest({
+        ciphertext_vault: bytesToBase64Url(blob),
+        replaces: before.nonce,
+      });
+    } catch (exc) {
+      const changed = exc instanceof ApiError && exc.code === "vault_changed";
+      if (!changed || attempt === MAX_ATTEMPTS) {
+        throw exc;
+      }
+      await rereadVault();
+      continue;
+    }
+    // Signed out, or another change went through, while the request was out.
+    if (live === before) {
+      setLive({ ...before, map, nonce: vaultNonce(blob) });
+    }
+    return;
+  }
+}
+
+/** The stored vault and the session's piece, if this tab's person is still signed in. */
+async function readOwnVault(): Promise<VaultResponse> {
+  const answer = await readVaultRequest();
+  if (live === null || live.session.userId !== answer.user_id) {
+    // Somebody else signed in on this browser: this tab is no longer theirs.
+    setLive(null);
     throw new VaultLockedError();
   }
-  const next = updater(liveMap);
-  const encrypted = await encryptVault(liveKek, next);
-  await updateVaultRequest({
-    ciphertext_vault: bytesToBase64Url(encrypted.ciphertext),
-    vault_iv: bytesToBase64Url(encrypted.iv),
-  });
-  liveMap = next;
-  notify();
+  return answer;
+}
+
+/** Take over the stored vault. Locks the tab if its data key no longer opens it. */
+async function rereadVault(): Promise<void> {
+  const before = live;
+  const answer = await readOwnVault();
+  if (before === null) {
+    throw new VaultLockedError();
+  }
+  const blob = base64UrlToBytes(answer.ciphertext_vault);
+  try {
+    const map = await decryptVault(before.key, blob);
+    setLive({ ...before, map, nonce: vaultNonce(blob) });
+  } catch {
+    // The account was recovered: it has a new data key.
+    setLive(null);
+    throw new VaultLockedError();
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Password change — derive old + new client-side, atomic server rotate
+// Password change — prove the old one, lock the same data key with the new one
 // ---------------------------------------------------------------------------
 
+/** The data key in clear, from this browser's copy. The caller wipes it. */
+async function dataKeyFromCopy(): Promise<Uint8Array> {
+  const { vault_unlock: piece } = await readOwnVault();
+  const lock = await importKey(base64UrlToBytes(piece));
+  // Another tab may have stored a newer copy; a browser that stores none has
+  // only the one in memory.
+  for (const copy of [await readCopy(), live?.copy ?? null]) {
+    if (copy !== null) {
+      try {
+        return await openDataKey(lock, DOMAINS.browserCopy, copy);
+      } catch {
+        // Locked with an earlier session's piece.
+      }
+    }
+  }
+  throw new VaultLockedError();
+}
+
 /**
- * Atomic password change. Derives the old `auth_proof` to prove
- * possession of the current password, derives a new `salt_M` + KEK +
- * `auth_proof_new` from the new password, re-encrypts the vault under
- * the new KEK, and ships the whole payload in a single POST.
+ * Change the password. Derives the old `auth_proof` to prove possession of the
+ * current password, and locks the data key with a key made from the new one. The
+ * vault is not sent: its key stays the same (D11).
  *
  * A new password the rules do not allow is refused before anything is sent
  * (`PasswordRefusedError`).
  *
- * On success the in-memory KEK is replaced — the caller stays signed
- * in. On failure the prior KEK + map remain authoritative.
+ * The server ends every session of the account and gives this browser a new
+ * one, so the caller stays signed in and everybody else's copy is useless.
  */
 export async function changePassword(
   oldPassword: string,
   newPassword: string,
 ): Promise<void> {
-  if (liveKek === null || liveMap === null || liveSession === null) {
+  if (live === null) {
     throw new VaultLockedError();
   }
-  requireAcceptablePassword(newPassword, liveSession.username);
-  // Derive the OLD proof so the server can validate it the same way
-  // the login surface would.
-  const oldParams = await fetchLoginParams(liveSession.username);
-  const oldDerived = await derivePasswordMaterial(
+  const { username } = live.session;
+  requireAcceptablePassword(newPassword, username);
+  const oldParams = await fetchLoginParams(username);
+  const { authProof: oldProof } = await derivePasswordMaterial(
     oldPassword,
     oldParams.saltM,
     oldParams.iterations,
   );
   // Mint a fresh salt for the new password — never reuse the old one.
-  const newSalt = randomBytes(SALT_BYTES);
-  const newIterations = DEFAULT_PBKDF2_ITERATIONS;
-  const newDerived = await derivePasswordMaterial(
+  const salt = randomBytes(SALT_BYTES);
+  const { authProof, kek } = await derivePasswordMaterial(
     newPassword,
-    newSalt,
-    newIterations,
+    salt,
+    DEFAULT_PBKDF2_ITERATIONS,
   );
-  // Re-encrypt the live cleartext map under the new KEK. The IV is
-  // fresh; the salt rotation makes a stolen `auth_hash` from before the
-  // change unusable against the new vault.
-  const encrypted = await encryptVault(newDerived.kek, liveMap);
-  await changePasswordRequest({
-    auth_proof_old: bytesToBase64Url(oldDerived.authProof),
-    auth_proof_new: bytesToBase64Url(newDerived.authProof),
-    salt_m: bytesToBase64Url(newSalt),
-    ciphertext_vault: bytesToBase64Url(encrypted.ciphertext),
-    vault_iv: bytesToBase64Url(encrypted.iv),
-    kdf_algo: DEFAULT_KDF_ALGO,
-    pbkdf2_iterations: newIterations,
-  });
-  // Replace the in-memory KEK only AFTER the server commits — a
-  // failure leaves us holding the old KEK + map (still valid).
-  liveKek = newDerived.kek;
-  notify();
+  const dataKey = await dataKeyFromCopy();
+  try {
+    const locked = await lockDataKey(kek, DOMAINS.passwordCopy, dataKey);
+    const response = await changePasswordRequest({
+      auth_proof_old: bytesToBase64Url(oldProof),
+      auth_proof_new: bytesToBase64Url(authProof),
+      salt_m: bytesToBase64Url(salt),
+      locked_data_key: bytesToBase64Url(locked),
+      kdf_algo: DEFAULT_KDF_ALGO,
+      pbkdf2_iterations: DEFAULT_PBKDF2_ITERATIONS,
+    });
+    const copy = await keepBrowserCopy(dataKey, response.vault_unlock);
+    if (live !== null) {
+      setLive({ ...live, copy });
+    }
+  } finally {
+    dataKey.fill(0);
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Sign-out — DELETE /api/auth/session + wipe local state
+// Sign-out — wipe local state + DELETE /api/auth/session
 // ---------------------------------------------------------------------------
 
 /**
- * Drop the in-memory KEK + cleartext map and end the server session, or every
- * session of the account with `everywhere`. The in-memory state is wiped before
- * the request fires, so a slow or failed response cannot leave secrets
- * reachable from a stale render.
+ * Lock this browser's tabs, delete its copy of the data key and end the server
+ * session, or every session of the account with `everywhere`. Everything local
+ * goes before the request fires, so a slow or failed response cannot leave
+ * secrets reachable from a stale render.
  *
  * Resolves to whether the server confirmed it. A session has no time limit by
  * default (D130), so after a failure it is still open: the caller must say so.
  */
 export async function signOutUser(everywhere = false): Promise<boolean> {
   resetLocalState();
+  tellOtherTabs(null);
+  await deleteCopy();
   try {
     await (everywhere ? signOutEverywhereRequest() : signOutRequest());
     return true;
   } catch (exc) {
     // The session had already ended: what the person asked for.
-    return exc instanceof ApiError && exc.code === "session_required";
+    return sessionHasEnded(exc);
   }
 }
 
 /**
- * Hard reset — drop in-memory state without making a network call.
- * Used by the test net + the outer admin-tier sign-out path (admin
- * sign-out wipes the user-tier session as a side effect).
+ * Lock this tab — drop the data key and the opened vault without a network
+ * call. Also what `api.ts` does when the server says the session has ended.
  */
 export function resetLocalState(): void {
-  liveKek = null;
-  liveMap = null;
-  liveSession = null;
-  notify();
+  setLive(null);
 }
 
 // ---------------------------------------------------------------------------
@@ -668,25 +553,10 @@ export function resetLocalState(): void {
  * `{}` when the vault is locked.
  */
 export function readProviders(): Readonly<Record<string, VaultProviderEntry>> {
-  if (liveMap === null) {
-    return EMPTY_VAULT.providers;
-  }
-  return liveMap.providers;
+  return (live?.map ?? EMPTY_VAULT).providers;
 }
 
 /** Read the EDGAR identity slot or `null` if not set / vault locked. */
 export function readEdgarIdentity(): VaultEdgarIdentity | null {
-  if (liveMap === null) {
-    return null;
-  }
-  return liveMap.edgar;
+  return live?.map.edgar ?? null;
 }
-
-// Re-export the base64url helpers — tests need them to round-trip
-// fixtures without re-implementing the alphabet.
-export const _internals = {
-  bytesToBase64Url,
-  base64UrlToBytes,
-  HKDF_AUTH_INFO,
-  HKDF_KEK_INFO,
-} as const;

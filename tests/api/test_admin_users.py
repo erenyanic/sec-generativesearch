@@ -34,7 +34,7 @@ from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import KEY_RING, PostgresDatabase, enrol_account
 
 _PEPPER = "pepper-not-a-secret"
 _API_KEY = "test-api-key-not-a-secret"  # pragma: allowlist secret
@@ -70,7 +70,7 @@ def admin_app(admin_env: None, app_pool: PostgresPool, empty_tables: PostgresDat
 
     app = create_app()
     registry = MetadataRegistry(app_pool)
-    user_store = UserStore(registry)
+    user_store = UserStore(registry, key_ring=KEY_RING)
     app.state.registry = registry
     app.state.session_store = SessionStore(registry)
     app.state.rate_counters = RateCounterStore(registry)

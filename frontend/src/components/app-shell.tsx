@@ -41,11 +41,10 @@ export function AppShell({ children }: AppShellProps): JSX.Element {
       return;
     }
     setSigningOut(true);
-    // Drop the in-memory user vault FIRST (wipes the KEK + cleartext map
-    // before any network hop) and revoke the backend user session via
-    // DELETE /api/auth/session. `signOutUser` wipes local state before
-    // it awaits the network, so a slow / failed call cannot leave the
-    // cleartext keys reachable from a stale render.
+    // Lock the vault FIRST (this tab, the browser's other tabs and its stored
+    // copy of the data key, before any network hop) and revoke the backend
+    // user session via DELETE /api/auth/session, so a slow / failed call
+    // cannot leave the cleartext keys reachable from a stale render.
     if (!(await signOutUser(everywhere))) {
       // The session has no time limit by default, so it is still open. Say
       // so and let the person try again, instead of showing a sign-in form
@@ -69,10 +68,10 @@ export function AppShell({ children }: AppShellProps): JSX.Element {
     // server-side store entries are already revoked.
     //
     // The HARD navigation is load-bearing and must NOT become
-    // `router.push()`. `user-vault.ts` holds the KEK and the decrypted
+    // `router.push()`. `user-vault.ts` held the data key and the decrypted
     // provider-key map in MODULE MEMORY; only a full document teardown
-    // discards them. A soft client-side navigation keeps the module graph
-    // alive, so the KEK would survive "sign out" in the tab's JS heap.
+    // is sure to discard them. A soft client-side navigation keeps the module
+    // graph alive, so they could survive "sign out" in the tab's JS heap.
     // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- see above: full teardown of in-memory vault state
     window.location.assign("/");
   }, [signingOut]);

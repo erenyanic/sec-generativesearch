@@ -37,6 +37,8 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
 
 from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
@@ -52,12 +54,20 @@ from sec_generative_search.core.user_auth import (
     AccountRole,
     mint_enrolment_token,
 )
+from sec_generative_search.core.vault_formats import RecoveryPublicKey
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import (
+    KEY_RING,
+    LOCKED_KEY,
+    PostgresDatabase,
+    enrol_account,
+    use_link,
+    vault_blob,
+)
 
 _PEPPER = "pepper-not-a-secret"
 
@@ -95,7 +105,7 @@ def auth_app(auth_env: None, app_pool: PostgresPool, empty_tables: PostgresDatab
     # The registry on the module's PostgreSQL database, its tables emptied.
     registry = MetadataRegistry(app_pool)
 
-    user_store = UserStore(registry)
+    user_store = UserStore(registry, key_ring=KEY_RING)
 
     app.state.registry = registry
     app.state.session_store = SessionStore(registry)
@@ -213,7 +223,8 @@ class TestLoginOpaqueFailure:
         assert response.status_code == 200
         body = response.json()
         assert body["username"] == "alice"
-        assert body["ciphertext_vault"] == _b64(b"ct-initial")
+        assert body["ciphertext_vault"] == _b64(vault_blob(b"ct-initial"))
+        assert body["locked_data_key"] == _b64(LOCKED_KEY)
         # Cookie must carry HttpOnly + Secure + SameSite=Strict.
         cookie = response.headers["set-cookie"].lower()
         assert "httponly" in cookie
@@ -334,8 +345,8 @@ class TestEnrolmentRoute:
             "token": token,
             "salt_m": _b64(b"s" * SALT_BYTES),
             "auth_proof": _b64(b"p" * 32),
-            "ciphertext_vault": _b64(b"ct"),
-            "vault_iv": _b64(b"i" * 12),
+            "ciphertext_vault": _b64(vault_blob(b"ct")),
+            "locked_data_key": _b64(LOCKED_KEY),
             "kdf_algo": "pbkdf2-sha256",
             "pbkdf2_iterations": 600_000,
         }
@@ -353,8 +364,8 @@ class TestEnrolmentRoute:
             "token": auth_app.state.user_store.invite("alice", AccountRole.USER).token,
             "salt_m": _b64(b"s" * SALT_BYTES),
             "auth_proof": _b64(b"p" * 32),
-            "ciphertext_vault": _b64(b"ct"),
-            "vault_iv": _b64(b"i" * 12),
+            "ciphertext_vault": _b64(vault_blob(b"ct")),
+            "locked_data_key": _b64(LOCKED_KEY),
             "kdf_algo": "pbkdf2-sha256",
             "pbkdf2_iterations": 599_999,
         }
@@ -362,7 +373,7 @@ class TestEnrolmentRoute:
         body["pbkdf2_iterations"] = 600_000
         assert auth_client.post("/api/auth/enrol", json=body).status_code == 201
         body = {"auth_proof_old": body["auth_proof"], "auth_proof_new": _b64(b"n" * 32), **body}
-        del body["token"], body["auth_proof"]
+        del body["token"], body["auth_proof"], body["ciphertext_vault"]
         login = {"username": "alice", "auth_proof": body["auth_proof_old"]}
         assert auth_client.post("/api/auth/login", json=login).status_code == 200
         weak = {**body, "pbkdf2_iterations": 599_999}
@@ -375,8 +386,8 @@ class TestEnrolmentRoute:
             "token": token,
             "salt_m": _b64(b"s" * SALT_BYTES),
             "auth_proof": _b64(b"p" * 32),
-            "ciphertext_vault": _b64(b"ct"),
-            "vault_iv": _b64(b"i" * 12),
+            "ciphertext_vault": _b64(vault_blob(b"ct")),
+            "locked_data_key": _b64(LOCKED_KEY),
             "kdf_algo": "pbkdf2-sha256",
             "pbkdf2_iterations": 600_000,
         }
@@ -390,8 +401,8 @@ class TestEnrolmentRoute:
             "token": token,
             "salt_m": _b64(b"s" * SALT_BYTES),
             "auth_proof": _b64(b"p" * 32),
-            "ciphertext_vault": _b64(b"ct"),
-            "vault_iv": _b64(b"i" * 12),
+            "ciphertext_vault": _b64(vault_blob(b"ct")),
+            "locked_data_key": _b64(LOCKED_KEY),
             "kdf_algo": "pbkdf2-sha256",
             "pbkdf2_iterations": 600_000,
         }
@@ -419,8 +430,8 @@ class TestEnrolmentRoute:
                     "token": token,
                     "salt_m": _b64(b"s" * SALT_BYTES),
                     "auth_proof": _b64(b"p" * 32),
-                    "ciphertext_vault": _b64(b"ct"),
-                    "vault_iv": _b64(b"i" * 12),
+                    "ciphertext_vault": _b64(vault_blob(b"ct")),
+                    "locked_data_key": _b64(LOCKED_KEY),
                     "kdf_algo": "pbkdf2-sha256",
                     "pbkdf2_iterations": 600_000,
                 },
@@ -447,8 +458,8 @@ class TestEnrolmentRoute:
             "token": token,
             "salt_m": _b64(b"s" * 10),  # decodes to 10 bytes — wrong width
             "auth_proof": _b64(b"p" * 32),
-            "ciphertext_vault": _b64(b"ct"),
-            "vault_iv": _b64(b"i" * 12),
+            "ciphertext_vault": _b64(vault_blob(b"ct")),
+            "locked_data_key": _b64(LOCKED_KEY),
             "kdf_algo": "pbkdf2-sha256",
             "pbkdf2_iterations": 600_000,
         }
@@ -478,8 +489,8 @@ class TestVaultUpdate:
         response = auth_client.post(
             "/api/auth/vault",
             json={
-                "ciphertext_vault": _b64(b"new-ct"),
-                "vault_iv": _b64(b"j" * 12),
+                "ciphertext_vault": _b64(vault_blob(b"new-ct")),
+                "replaces": _b64(b"i" * 12),
             },
         )
         assert response.status_code == 401
@@ -490,8 +501,8 @@ class TestVaultUpdate:
         response = auth_client.post(
             "/api/auth/vault",
             json={
-                "ciphertext_vault": _b64(b"updated-ciphertext"),
-                "vault_iv": _b64(b"j" * 12),
+                "ciphertext_vault": _b64(vault_blob(b"updated-ciphertext")),
+                "replaces": _b64(b"i" * 12),
             },
         )
         assert response.status_code == 200
@@ -501,7 +512,7 @@ class TestVaultUpdate:
             "/api/auth/login",
             json={"username": "alice", "auth_proof": _b64(b"p" * 32)},
         )
-        assert r.json()["ciphertext_vault"] == _b64(b"updated-ciphertext")
+        assert r.json()["ciphertext_vault"] == _b64(vault_blob(b"updated-ciphertext"))
 
     def test_wrong_iv_length_rejected(self, auth_app, auth_client: TestClient) -> None:
         self._login(auth_app, auth_client)
@@ -510,13 +521,39 @@ class TestVaultUpdate:
         response = auth_client.post(
             "/api/auth/vault",
             json={
-                "ciphertext_vault": _b64(b"updated-ciphertext"),
-                "vault_iv": _b64(b"\x00" * 8),
+                "ciphertext_vault": _b64(vault_blob(b"updated-ciphertext")),
+                "replaces": _b64(b"\x00" * 8),
             },
         )
         # Pydantic locks the encoded length; if a string passes Pydantic
         # but the byte width is wrong, the decoder catches it.
         assert response.status_code in {400, 422}
+
+    @pytest.mark.decision("D8")
+    def test_a_change_made_from_an_older_vault_is_refused(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        self._login(auth_app, auth_client)
+        first, second = (vault_blob(x, nonce=x * 12) for x in (b"1", b"2"))
+        body = {"ciphertext_vault": _b64(first), "replaces": _b64(b"i" * 12)}
+        assert auth_client.post("/api/auth/vault", json=body).status_code == 200
+        body = {"ciphertext_vault": _b64(second), "replaces": _b64(b"i" * 12)}
+        refused = auth_client.post("/api/auth/vault", json=body)
+        assert (refused.status_code, refused.json()["error"]) == (409, "vault_changed")
+        assert auth_client.get("/api/auth/vault").json()["ciphertext_vault"] == _b64(first)
+
+    @pytest.mark.decision("D11", "D115")
+    def test_a_blob_in_an_unknown_format_is_refused(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        self._login(auth_app, auth_client)
+        body = {"ciphertext_vault": _b64(b"\x02" + b"v" * 40), "replaces": _b64(b"i" * 12)}
+        refused = auth_client.post("/api/auth/vault", json=body)
+        assert (refused.status_code, refused.json()["error"]) == (400, "invalid_payload")
+        body = {**_password_body(b"p" * 32, b"n" * 32), "locked_data_key": _b64(b"\x02" * 61)}
+        refused = auth_client.post("/api/auth/password", json=body)
+        assert (refused.status_code, refused.json()["error"]) == (400, "invalid_payload")
+        assert _signed_in(auth_client)
 
 
 # ---------------------------------------------------------------------------
@@ -579,7 +616,7 @@ def _vault_update_as(auth_client: TestClient, session_id: str) -> int:
     auth_client.cookies.set(SESSION_COOKIE_NAME, session_id)
     response = auth_client.post(
         "/api/auth/vault",
-        json={"ciphertext_vault": _b64(b"attacker-ct"), "vault_iv": _b64(b"\x01" * 12)},
+        json={"ciphertext_vault": _b64(vault_blob(b"ct")), "replaces": _b64(b"i" * 12)},
     )
     return response.status_code
 
@@ -649,8 +686,8 @@ class TestUserTierDisabled:
                 "token": token,
                 "salt_m": _b64(b"s" * SALT_BYTES),
                 "auth_proof": _b64(b"p" * 32),
-                "ciphertext_vault": _b64(b"ct"),
-                "vault_iv": _b64(b"i" * 12),
+                "ciphertext_vault": _b64(vault_blob(b"ct")),
+                "locked_data_key": _b64(LOCKED_KEY),
                 "kdf_algo": "pbkdf2-sha256",
                 "pbkdf2_iterations": 600_000,
             },
@@ -769,8 +806,7 @@ def _password_body(old: bytes, new: bytes) -> dict[str, object]:
         "auth_proof_old": _b64(old),
         "auth_proof_new": _b64(new),
         "salt_m": _b64(b"t" * SALT_BYTES),
-        "ciphertext_vault": _b64(b"rewrapped"),
-        "vault_iv": _b64(b"k" * 12),
+        "locked_data_key": _b64(b"\x01" + b"n" * 60),
         "kdf_algo": "pbkdf2-sha256",
         "pbkdf2_iterations": 600_000,
     }
@@ -785,7 +821,7 @@ def _sign_in_again(auth_app, proof: bytes = b"p" * 32) -> TestClient:
 
 
 def _signed_in(client: TestClient) -> bool:
-    body = {"ciphertext_vault": _b64(b"ct"), "vault_iv": _b64(b"i" * 12)}
+    body = {"ciphertext_vault": _b64(vault_blob(b"ct")), "replaces": _b64(b"i" * 12)}
     status = client.post("/api/auth/vault", json=body).status_code
     assert status in {200, 401}
     return status == 200
@@ -860,7 +896,8 @@ class TestServerSideSessions:
         thief = _sign_in_again(auth_app)
         body = _password_body(b"p" * 32, b"n" * 32)
         response = auth_client.post("/api/auth/password", json=body)
-        assert (response.status_code, response.json()) == (200, {"rotated": True})
+        assert response.status_code == 200
+        assert response.json()["rotated"] is True
         assert not _signed_in(thief)
         # The browser that changed it stays signed in, under a new ID.
         assert _signed_in(auth_client)
@@ -887,8 +924,8 @@ class TestServerSideSessions:
             "token": link.token,
             "salt_m": _b64(b"s" * SALT_BYTES),
             "auth_proof": _b64(b"n" * 32),
-            "ciphertext_vault": _b64(b"empty"),
-            "vault_iv": _b64(b"i" * 12),
+            "ciphertext_vault": _b64(vault_blob(b"empty")),
+            "locked_data_key": _b64(LOCKED_KEY),
             "kdf_algo": "pbkdf2-sha256",
             "pbkdf2_iterations": 600_000,
         }
@@ -922,3 +959,216 @@ class TestServerSideSessions:
         assert "Rate limit exceeded: validate, user_id=1 on" in logged
         assert session_id[:6] not in logged and key[:8] not in logged
         assert mask_secret(session_id) not in logged
+
+
+# ---------------------------------------------------------------------------
+# The vault across page loads (D8, D11, D61, D130; WI-2.6)
+# ---------------------------------------------------------------------------
+
+
+def _cookie(response) -> tuple[str, int]:
+    """The ID and the ``Max-Age`` of the one session cookie *response* sets."""
+    (header,) = response.headers.get_list("set-cookie")
+    jar = SimpleCookie()
+    jar.load(header)
+    return jar[SESSION_COOKIE_NAME].value, int(jar[SESSION_COOKIE_NAME]["max-age"])
+
+
+@pytest.mark.security
+@pytest.mark.decision("D8", "D11", "D130")
+class TestVaultAcrossPageLoads:
+    def _login(self, auth_app, client: TestClient) -> dict[str, object]:
+        _enrol_user(auth_app, auth_proof=b"p" * 32)
+        body = {"username": "alice", "auth_proof": _b64(b"p" * 32)}
+        response = client.post("/api/auth/login", json=body)
+        assert response.status_code == 200
+        return response.json()
+
+    def test_a_page_load_gets_the_piece_and_renews_the_same_cookie(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        signed_in = self._login(auth_app, auth_client)
+        raw_id = auth_client.cookies[SESSION_COOKIE_NAME]
+        for _ in range(2):
+            loaded = auth_client.get("/api/auth/vault")
+            assert loaded.status_code == 200
+            assert loaded.headers["Cache-Control"] == "no-store"
+            assert loaded.json()["vault_unlock"] == signed_in["vault_unlock"]
+            assert _cookie(loaded) == (raw_id, 400 * 24 * 3600)
+            attributes = loaded.headers["set-cookie"].lower()
+            for attribute in ("httponly", "secure", "samesite=strict", "path=/"):
+                assert attribute in attributes
+            assert raw_id not in loaded.text
+            # With it, a stolen session could guess at the password offline.
+            assert "locked_data_key" not in loaded.json()
+            assert signed_in["locked_data_key"] not in loaded.text
+
+    def test_a_set_absolute_limit_is_not_extended(
+        self, auth_app, auth_client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("API_SESSION_ABSOLUTE_SECONDS", "7200")
+        reload_settings()
+        auth_app.state.session_store = SessionStore(auth_app.state.registry)
+        _enrol_user(auth_app, auth_proof=b"p" * 32)
+        body = {"username": "alice", "auth_proof": _b64(b"p" * 32)}
+        raw_id, age = _cookie(auth_client.post("/api/auth/login", json=body))
+        assert 7190 <= age <= 7200
+        with auth_app.state.registry.pool.connection() as conn:
+            conn.execute(
+                "UPDATE sessions SET created_at = created_at - interval '90 minutes', "
+                "absolute_expires_at = absolute_expires_at - interval '90 minutes'"
+            )
+        same_id, age = _cookie(auth_client.get("/api/auth/vault"))
+        assert same_id == raw_id
+        assert 1790 <= age <= 1800
+        with auth_app.state.registry.pool.connection() as conn:
+            conn.execute("UPDATE sessions SET absolute_expires_at = now()")
+        assert auth_client.get("/api/auth/vault").status_code == 401
+
+    @pytest.mark.parametrize(
+        "end",
+        ["sign_out", "everywhere", "password_change", "recovery", "deletion", "idle_limit"],
+    )
+    def test_whatever_ends_the_session_takes_the_piece_with_it(
+        self, auth_app, auth_client: TestClient, end: str
+    ) -> None:
+        signed_in = self._login(auth_app, auth_client)
+        user_id = signed_in["user_id"]
+        old_id = auth_client.cookies[SESSION_COOKIE_NAME]
+        phone = _sign_in_again(auth_app)
+        store: UserStore = auth_app.state.user_store
+        pool = auth_app.state.registry.pool
+        with pool.connection() as conn:
+            row = conn.execute(
+                "SELECT vault_unlock FROM sessions WHERE id_hash = %s",
+                (bytes.fromhex(session_key(old_id)),),
+            ).fetchone()
+        piece = bytes(row[0])
+        assert _b64(piece) == signed_in["vault_unlock"]
+
+        if end == "sign_out":
+            auth_client.delete("/api/auth/session")
+        elif end == "everywhere":
+            phone.delete("/api/auth/sessions")
+        elif end == "password_change":
+            body = _password_body(b"p" * 32, b"n" * 32)
+            changed = phone.post("/api/auth/password", json=body)
+            assert changed.status_code == 200
+            # The browser that changed it goes on with a new piece.
+            fresh = changed.json()["vault_unlock"]
+            assert fresh != signed_in["vault_unlock"]
+            assert phone.get("/api/auth/vault").json()["vault_unlock"] == fresh
+        elif end == "recovery":
+            use_link(store, store.recover("alice"), auth_proof=b"n" * 32)
+        elif end == "deletion":
+            assert store.delete_user(user_id)
+        else:
+            with pool.connection() as conn:
+                conn.execute("UPDATE sessions SET idle_expires_at = now()")
+            assert auth_client.get("/api/auth/vault").status_code == 401
+            auth_app.state.session_store.delete_expired()
+
+        thief = TestClient(auth_app, base_url="https://testserver")
+        thief.cookies.set(SESSION_COOKIE_NAME, old_id)
+        refused = thief.get("/api/auth/vault")
+        assert (refused.status_code, refused.json()["error"]) == (401, "session_required")
+        with pool.connection() as conn:
+            left = conn.execute(
+                "SELECT count(*) FROM sessions WHERE vault_unlock = %s", (piece,)
+            ).fetchone()
+        assert left == (0,)
+
+    def test_a_password_change_does_not_touch_the_vault(
+        self, auth_app, auth_client: TestClient
+    ) -> None:
+        signed_in = self._login(auth_app, auth_client)
+        body = _password_body(b"p" * 32, b"n" * 32)
+        assert "ciphertext_vault" not in body
+        assert auth_client.post("/api/auth/password", json=body).status_code == 200
+        again = {"username": "alice", "auth_proof": _b64(b"n" * 32)}
+        after = auth_client.post("/api/auth/login", json=again).json()
+        assert after["ciphertext_vault"] == signed_in["ciphertext_vault"]
+        assert after["locked_data_key"] == body["locked_data_key"]
+
+    def test_no_key_piece_or_vault_reaches_a_log_line(
+        self, auth_app, auth_client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        package_logger = logging.getLogger(LOGGER_NAME)
+        prior, package_logger.propagate = package_logger.propagate, True
+        try:
+            with caplog.at_level(logging.DEBUG, logger=LOGGER_NAME):
+                seen = self._login(auth_app, auth_client)
+                auth_client.get("/api/auth/vault")
+                body = _password_body(b"p" * 32, b"n" * 32)
+                fresh = auth_client.post("/api/auth/password", json=body).json()
+        finally:
+            package_logger.propagate = prior
+        assert "password_change" in caplog.text
+        for secret in (
+            seen["vault_unlock"],
+            seen["locked_data_key"],
+            seen["ciphertext_vault"],
+            fresh["vault_unlock"],
+            body["locked_data_key"],
+        ):
+            assert secret not in caplog.text
+            assert base64.urlsafe_b64decode(secret + "==").hex()[:16] not in caplog.text
+
+
+@pytest.fixture(scope="module")
+def recovery_keys() -> tuple[RecoveryPublicKey, RecoveryPublicKey]:
+    """The organisation's key and somebody else's, as the server holds them."""
+    keys = (rsa.generate_private_key(65537, 3072).public_key() for _ in range(2))
+    ours, other = (
+        RecoveryPublicKey(k.public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo), 384)
+        for k in keys
+    )
+    return ours, other
+
+
+@pytest.mark.security
+@pytest.mark.decision("D61", "D134")
+class TestEscrowSeam:
+    @staticmethod
+    def _copy(key: RecoveryPublicKey) -> dict[str, str]:
+        return {"escrow_data_key": _b64(b"\x01" + key.fingerprint + b"e" * 384)}
+
+    @staticmethod
+    def _stored(auth_app) -> bytes | None:
+        with auth_app.state.registry.pool.connection() as conn:
+            (value,) = conn.execute("SELECT escrow_data_key FROM users").fetchone()
+        return value if value is None else bytes(value)
+
+    def _login(self, auth_app, client: TestClient) -> dict[str, object]:
+        _enrol_user(auth_app, auth_proof=b"p" * 32)
+        body = {"username": "alice", "auth_proof": _b64(b"p" * 32)}
+        return client.post("/api/auth/login", json=body).json()
+
+    def test_nothing_is_asked_for_or_kept_while_the_mode_is_off(
+        self, auth_app, auth_client: TestClient, recovery_keys
+    ) -> None:
+        """A configured key changes nothing by itself: the mode is the admin's choice."""
+        auth_app.state.recovery_public_key = recovery_keys[0]
+        assert self._login(auth_app, auth_client)["recovery_public_key"] is None
+        refused = auth_client.post("/api/auth/escrow", json=self._copy(recovery_keys[0]))
+        assert (refused.status_code, refused.json()["error"]) == (409, "recovery_off")
+        assert self._stored(auth_app) is None
+
+    def test_with_the_mode_on_a_sign_in_leaves_a_copy_for_the_current_key_only(
+        self, auth_app, auth_client: TestClient, recovery_keys
+    ) -> None:
+        ours, other = recovery_keys
+        auth_app.state.recovery_public_key = ours
+        auth_app.state.organisation_recoverable = True
+        assert self._login(auth_app, auth_client)["recovery_public_key"] == _b64(ours.spki)
+        refused = auth_client.post("/api/auth/escrow", json=self._copy(other))
+        assert (refused.status_code, refused.json()["error"]) == (400, "invalid_payload")
+        assert self._stored(auth_app) is None
+        assert auth_client.post("/api/auth/escrow", json=self._copy(ours)).json() == {
+            "stored": True
+        }
+        assert self._stored(auth_app) == b"\x01" + ours.fingerprint + b"e" * 384
+        # A new password keeps the data key, so the copy stays good.
+        body = _password_body(b"p" * 32, b"n" * 32)
+        assert auth_client.post("/api/auth/password", json=body).status_code == 200
+        assert self._stored(auth_app) is not None

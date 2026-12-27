@@ -41,7 +41,7 @@ from sec_generative_search.database.metadata import _scrub_error_message
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import KEY_RING, PostgresDatabase, enrol_account, vault_blob
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -703,9 +703,9 @@ class TestDurability:
         settings = get_settings()
         monkeypatch.setattr(settings.database, "persist_provider_credentials", True)
         monkeypatch.setattr(settings.api, "auth_pepper", "pepper-not-a-secret")
-        users = UserStore(registry)
+        users = UserStore(registry, key_ring=KEY_RING)
         user_id = enrol_account(users, username="durable")
-        users.update_vault(user_id, ciphertext_vault=b"w", vault_iv=b"j" * 12)
+        users.update_vault(user_id, ciphertext_vault=vault_blob(b"w"), replaces=b"i" * 12)
         users._record_failure(user_id, datetime.now(UTC))
         users.unlock(user_id)
         SessionStore(registry).create(user_id)

@@ -27,6 +27,7 @@ from sec_generative_search.api.policies import (
 )
 from sec_generative_search.api.schemas import (
     EnrolmentCompleteRequest,
+    EscrowCopyRequest,
     PasswordChangeRequest,
     VaultUpdateRequest,
 )
@@ -103,7 +104,6 @@ class TestVaultBodies:
         [
             ("/api/auth/enrol", EnrolmentCompleteRequest),
             ("/api/auth/vault", VaultUpdateRequest),
-            ("/api/auth/password", PasswordChangeRequest),
         ],
     )
     def test_the_cap_fits_the_largest_vault_and_little_more(
@@ -112,6 +112,16 @@ class TestVaultBodies:
         largest = _largest(model)
         assert largest > 65536
         assert largest <= resolve_policy(path, "POST").max_body_bytes <= 2 * largest
+
+    @pytest.mark.decision("D11", "D61")
+    @pytest.mark.parametrize(
+        ("path", "model"),
+        [("/api/auth/password", PasswordChangeRequest), ("/api/auth/escrow", EscrowCopyRequest)],
+    )
+    def test_a_body_without_a_vault_gets_no_room_for_one(
+        self, path: str, model: type[BaseModel]
+    ) -> None:
+        assert _largest(model) <= resolve_policy(path, "POST").max_body_bytes <= 2048
 
 
 class TestPathBoundary:

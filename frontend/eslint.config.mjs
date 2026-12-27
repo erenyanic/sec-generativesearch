@@ -6,6 +6,16 @@
 import nextConfig from "eslint-config-next";
 import nextCoreWebVitals from "eslint-config-next/core-web-vitals";
 
+const BANNED_STORAGE = ["localStorage", "sessionStorage", "indexedDB", "caches", "cookieStore"];
+const message =
+  "Nothing is stored in the browser, except the locked key in src/lib/vault-copy.ts (D8).";
+const asGlobal = (name) => ({ name, message });
+const asProperties = (property) => [
+  { object: "window", property, message },
+  { object: "globalThis", property, message },
+  { object: "self", property, message },
+];
+
 const config = [
   ...nextConfig,
   ...nextCoreWebVitals,
@@ -26,33 +36,21 @@ const config = [
       "no-implied-eval": "error",
       "no-new-func": "error",
       "no-script-url": "error",
-      // Keep provider keys in `sessionStorage` so they disappear when the
-      // tab closes; `localStorage` would persist across browser restarts
-      // and across tabs, widening the exfiltration window if an injected
-      // script ever reached this surface. Update the storage-discipline
-      // regression test in lockstep with any change here.
+      // Nothing is kept in the browser's storage (D8). The one exception is
+      // the locked copy of the vault's data key in `src/lib/vault-copy.ts`,
+      // below. Update the storage-discipline test together with any change.
+      "no-restricted-globals": ["error", ...BANNED_STORAGE.map(asGlobal)],
+      "no-restricted-properties": ["error", ...BANNED_STORAGE.flatMap(asProperties)],
+    },
+  },
+  {
+    // The one documented exception (D8): this file may open IndexedDB, and still
+    // nothing else.
+    files: ["src/lib/vault-copy.ts"],
+    rules: {
       "no-restricted-globals": [
         "error",
-        {
-          name: "localStorage",
-          message:
-            "Use sessionStorage (via src/lib/provider-keys.ts) — provider keys must not persist across tabs / restarts.",
-        },
-      ],
-      "no-restricted-properties": [
-        "error",
-        {
-          object: "window",
-          property: "localStorage",
-          message:
-            "Use sessionStorage (via src/lib/provider-keys.ts) — provider keys must not persist across tabs / restarts.",
-        },
-        {
-          object: "globalThis",
-          property: "localStorage",
-          message:
-            "Use sessionStorage (via src/lib/provider-keys.ts) — provider keys must not persist across tabs / restarts.",
-        },
+        ...BANNED_STORAGE.filter((name) => name !== "indexedDB").map(asGlobal),
       ],
     },
   },

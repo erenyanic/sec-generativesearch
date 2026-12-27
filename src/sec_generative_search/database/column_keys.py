@@ -51,8 +51,9 @@ def load_column_master_key(settings: DatabaseSettings) -> MasterKey:
         raise ConfigurationError(
             "Column encryption has no master key: set DB_COLUMN_MASTER_KEY_FILE.",
             details=(
-                "The stored provider keys are encrypted under it; the process refuses "
-                "to start without it. deploy/create-secrets.sh makes the file."
+                "The stored provider keys and the vaults' password-locked keys are encrypted "
+                "under it; the process refuses to start without it. "
+                "deploy/create-secrets.sh makes the file."
             ),
         )
     return load_master_key(Path(settings.column_master_key_file))

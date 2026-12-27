@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
 from fastapi import Depends, HTTPException, Request, Response, Security
@@ -62,6 +63,7 @@ from sec_generative_search.providers.factory import default_api_key_resolver
 
 if TYPE_CHECKING:
     from sec_generative_search.api.tasks import TaskManager
+    from sec_generative_search.core.vault_formats import RecoveryPublicKey
     from sec_generative_search.database import (
         ChromaDBClient,
         FilingStore,
@@ -94,6 +96,7 @@ __all__ = [
     "get_filing_store",
     "get_machine_token_store",
     "get_rate_counters",
+    "get_recovery_public_key",
     "get_registry",
     "get_retrieval_service",
     "get_session_store",
@@ -109,6 +112,7 @@ __all__ = [
     "require_session",
     "require_session_store",
     "require_user_store",
+    "session_required",
     "set_session_cookie",
     "verify_admin_key",
     "verify_api_key",
@@ -134,19 +138,25 @@ _COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60
 # ---------------------------------------------------------------------------
 
 
-def set_session_cookie(response: Response, raw_id: str) -> None:
+def set_session_cookie(response: Response, raw_id: str, *, ends_at: datetime | None = None) -> None:
     """Hand the browser its session ID, with unconditional security attributes.
 
     ``Secure`` and ``HttpOnly`` are unconditional.  ``SameSite=Strict``
     is the strongest mode there is: another site's page cannot make a
     browser send the cookie.  The one place the cookie is set; never
     re-fork it.
+
+    A page load sets it again, so the browser's 400 days start anew.  *ends_at* is
+    the session's absolute end, if it has one: the cookie never promises more.
     """
-    absolute = get_settings().api.session_absolute_seconds
+    max_age = _COOKIE_MAX_AGE_SECONDS
+    if ends_at is not None:
+        left = int((ends_at - datetime.now(UTC)).total_seconds())
+        max_age = min(max(left, 1), max_age)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=raw_id,
-        max_age=min(absolute or _COOKIE_MAX_AGE_SECONDS, _COOKIE_MAX_AGE_SECONDS),
+        max_age=max_age,
         path="/",
         httponly=True,
         secure=True,
@@ -426,7 +436,8 @@ async def get_current_session(request: Request) -> Session | None:
     return _session_of(request)
 
 
-def _session_required() -> HTTPException:
+def session_required() -> HTTPException:
+    """The answer to a request without a live session."""
     return http_error(
         status_code=401,
         error="session_required",
@@ -440,7 +451,7 @@ async def require_session(
 ) -> Session:
     """The live session, or ``401 session_required``."""
     if session is None:
-        raise _session_required()
+        raise session_required()
     return session
 
 
@@ -507,7 +518,7 @@ async def enforce_route_role(connection: HTTPConnection) -> None:
     _check_api_key(request, request.headers.get("X-API-Key"))
     session = _session_of(request)
     if session is None:
-        raise _session_required()
+        raise session_required()
     if role is RouteRole.ADMIN and not session.is_admin:
         audit_log(
             "admin_role_denied",
@@ -565,6 +576,19 @@ def get_user_store(request: Request):
 def get_machine_token_store(request: Request) -> MachineTokenStore:
     """The store of machines' access tokens."""
     return request.app.state.machine_tokens
+
+
+def get_recovery_public_key(request: Request) -> RecoveryPublicKey | None:
+    """The key an extra copy of each data key is locked with, or ``None``.
+
+    ``None`` unless the organisation-recoverable mode is on.  The lifespan keeps it
+    off until step 3's settings let an admin choose it (D134).
+    """
+    state = request.app.state
+    if not getattr(state, "organisation_recoverable", False):
+        return None
+    key: RecoveryPublicKey | None = getattr(state, "recovery_public_key", None)
+    return key
 
 
 def get_rate_counters(request: Request) -> RateCounterStore:

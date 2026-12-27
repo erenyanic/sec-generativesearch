@@ -46,7 +46,7 @@ from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import MemoryRateCounters, PostgresDatabase, enrol_account, signed_in
+from tests.conftest import KEY_RING, MemoryRateCounters, PostgresDatabase, enrol_account, signed_in
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D4", "D25")]
 
@@ -275,7 +275,7 @@ def _login_app(pool: PostgresPool) -> FastAPI:
     app.state.registry = registry
     app.state.session_store = SessionStore(registry)
     app.state.rate_counters = RateCounterStore(registry)
-    app.state.user_store = UserStore(registry)
+    app.state.user_store = UserStore(registry, key_ring=KEY_RING)
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     return app

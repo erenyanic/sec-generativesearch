@@ -4,22 +4,14 @@
 // (`user-vault.ts`). It is no longer the `sessionStorage` seam — the
 // keys live, in cleartext, only inside the in-memory vault snapshot
 // while the user is logged in. The ciphertext is persisted server-side
-// in `users.ciphertext_vault`; the server cannot read it (Pattern D).
-//
-// Storage discipline
-// ------------------
-// Pre-13.11 this file was the SOLE sanctioned `sessionStorage` reader.
-// Post-13.11 it touches neither `sessionStorage` nor `localStorage`:
-// the cleartext map is held by `user-vault.ts` in module memory and
-// dies with the tab (or on sign-out). The storage-discipline
-// regression net is relaxed in lockstep — `localStorage` stays banned
-// project-wide; `sessionStorage` is no longer used anywhere.
+// in `users.ciphertext_vault`; the server cannot read it. Nothing here
+// touches the browser's storage.
 //
 // Trust boundary
 // --------------
 // The browser tab is the only place these keys live in cleartext. They
-// are encrypted client-side under the user's KEK before they ever leave
-// the tab. When a page performs a downstream call to a metered provider
+// are encrypted client-side under the user's data key before they are
+// stored. When a page performs a downstream call to a metered provider
 // (RAG / search / validate), the browser attaches
 // `X-Provider-Key-{provider}` headers built from this cache; the Next.js
 // proxy forwards them verbatim and the backend uses each key for the
@@ -125,7 +117,7 @@ export function loadProviderKeys(): ProviderKeyMap {
 
 /**
  * Persist a provider key into the user vault. Re-encrypts the whole
- * vault under the in-memory KEK with a fresh IV and uploads it to
+ * vault under the in-memory data key with a fresh nonce and uploads it to
  * `POST /api/auth/vault`. Validation errors (invalid slug, empty / over-
  * length key) throw **synchronously**; the AES-GCM seal + upload are
  * deferred onto the returned promise.
@@ -175,8 +167,8 @@ export function removeProviderKey(provider: string): Promise<void> {
  * providers section). This is the "Clear all keys" action on the
  * Provider Settings page — a deliberate, persistent wipe.
  *
- * NOTE: this is NOT the sign-out path. Sign-out drops the in-memory KEK
- * via `user-vault.ts::signOutUser` and leaves the ciphertext intact for
+ * NOTE: this is NOT the sign-out path. Sign-out drops the in-memory data
+ * key via `user-vault.ts::signOutUser` and leaves the ciphertext intact for
  * the next login. Use this only when the user explicitly wants their
  * stored keys gone server-side.
  */

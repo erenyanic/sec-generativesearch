@@ -31,6 +31,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sec_generative_search.config import settings_catalogue as cat
 from sec_generative_search.config.settings_catalogue import provider_key, validate_section
 from sec_generative_search.core.types import DeploymentProfile
+from sec_generative_search.core.user_auth import Peppers, parse_peppers
 
 # Load .env into os.environ BEFORE nested BaseSettings classes are
 # instantiated as default values in the Settings class body.  Without
@@ -710,8 +711,13 @@ class ApiSettings(BaseSettings):
     # useless artefact for offline attack — without the
     # pepper, ``HMAC(pepper, auth_proof)`` collapses to ``SHA256``-shaped
     # output an attacker could brute-force from a stolen DB.
+    # One pepper per line, ``version:pepper``; read them through ``peppers``.
     auth_pepper: str | None = cat.API_AUTH_PEPPER.default
     auth_pepper_file: str | None = cat.API_AUTH_PEPPER_FILE.default
+
+    # The public half of the organisation's recovery key (D61), a PEM file.  Used only
+    # in the organisation-recoverable mode, which an admin can choose from step 3.
+    recovery_public_key_file: str | None = cat.API_RECOVERY_PUBLIC_KEY_FILE.default
 
     # Per-session EDGAR credentials requirement.
     edgar_session_required: bool = cat.API_EDGAR_SESSION_REQUIRED.default
@@ -794,7 +800,17 @@ class ApiSettings(BaseSettings):
         ``users`` table needs the pepper.
         """
         self.auth_pepper = resolve_auth_pepper_from_values(self.auth_pepper, self.auth_pepper_file)
+        if self.auth_pepper is not None:
+            try:
+                parse_peppers(self.auth_pepper)
+            except ValueError as exc:
+                raise ValueError(f"API_AUTH_PEPPER[_FILE]: {exc}.") from None
         return self
+
+    @property
+    def peppers(self) -> Peppers | None:
+        """Every login pepper by version (D61); ``None`` when none is configured."""
+        return None if self.auth_pepper is None else parse_peppers(self.auth_pepper)
 
     @model_validator(mode="after")
     def _resolve_demo_reset_token(self) -> "ApiSettings":

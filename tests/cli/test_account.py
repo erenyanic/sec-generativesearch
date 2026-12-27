@@ -25,7 +25,14 @@ from sec_generative_search.database.rate_counters import (
     Subject,
 )
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account, use_link
+from tests.conftest import (
+    KEY_RING,
+    LOCKED_KEY,
+    PostgresDatabase,
+    enrol_account,
+    use_link,
+    vault_blob,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D1", "D133")]
 
@@ -47,7 +54,7 @@ def store(
     }.items():
         clean_env.setenv(name, value)
     reload_settings()
-    yield UserStore(MetadataRegistry(app_pool))
+    yield UserStore(MetadataRegistry(app_pool), key_ring=KEY_RING)
     close_process_pool()
 
 
@@ -70,8 +77,8 @@ def test_the_first_admin_is_made_from_the_server_and_only_once(store: UserStore)
         payload,
         salt_m=b"s" * 16,
         auth_proof=b"a" * 32,
-        ciphertext_vault=b"ct",
-        vault_iv=b"i" * 12,
+        ciphertext_vault=vault_blob(b"ct"),
+        locked_data_key=LOCKED_KEY,
         kdf_algo="pbkdf2-sha256",
         pbkdf2_iterations=600_000,
     )
@@ -92,7 +99,7 @@ def test_recover_acts_on_the_named_account_only(store: UserStore) -> None:
     enrol_account(store, username="bob")
     payload = verify_enrolment_token(_token(_run("recover", "alice")), _PEPPER)
     assert (payload.username, payload.role) == ("alice", AccountRole.USER)
-    assert store.verify_login("bob", b"a" * 32).ciphertext_vault == b"ct-initial"
+    assert store.verify_login("bob", b"a" * 32).ciphertext_vault == vault_blob(b"ct-initial")
     assert store.verify_login("alice", b"a" * 32).user_id == alice
 
 
@@ -114,7 +121,7 @@ def test_unlock_ends_the_lock_and_changes_nothing_else(store: UserStore) -> None
     assert "token=" not in result.output
     assert counters.hit(LOGIN_BUCKET, Subject.USERNAME, "root", 1) == 0
     payload = store.verify_login("root", b"a" * 32)
-    assert (payload.user_id, payload.ciphertext_vault) == (root, b"ct-initial")
+    assert (payload.user_id, payload.ciphertext_vault) == (root, vault_blob(b"ct-initial"))
     record = store.get_by_id(root)
     assert record is not None and record.role is AccountRole.ADMIN
     # Nobody else's.

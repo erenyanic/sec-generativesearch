@@ -28,6 +28,8 @@ import type {
   EdgarIdentityRequest,
   EnrolmentCompleteRequest,
   EnrolmentCompleteResponse,
+  EscrowCopyRequest,
+  EscrowCopyResponse,
   FilingListResponse,
   IngestCancelResponse,
   IngestRequest,
@@ -50,11 +52,13 @@ import type {
   StatusResponse,
   TaskListResponse,
   TaskStatusResponse,
+  VaultResponse,
   VaultUpdateRequest,
   VaultUpdateResponse,
   paths,
 } from "@/lib/api-types";
 import { providerKeyHeaders } from "@/lib/provider-keys";
+import { resetLocalState } from "@/lib/user-vault";
 
 // Wire types come from `api-types.ts`, generated from the backend's OpenAPI
 // schema (D34): never hand-write one here. The next three are the shapes the
@@ -135,6 +139,18 @@ function toApiError(res: Response, body: unknown): ApiError {
   );
 }
 
+/**
+ * The error to throw for a failed response. When the session has ended, whoever
+ * ended it, the open vault goes with it (D8): the page then shows the sign-in form.
+ */
+function failure(res: Response, body: unknown): ApiError {
+  const error = toApiError(res, body);
+  if (error.code === "session_required") {
+    resetLocalState();
+  }
+  return error;
+}
+
 const PROXY_PREFIX = "/api/admin/";
 
 function buildProxyUrl(path: string): string {
@@ -153,7 +169,7 @@ function buildProxyUrl(path: string): string {
 interface ApiFetchOptions extends RequestInit {
   /**
    * Attach `X-Provider-Key-{provider}` headers from the browser-side
-   * `sessionStorage` store. Default `false` — most endpoints are
+   * vault. Default `false` — most endpoints are
    * server-side admin proxy routes that do not need a downstream
    * provider call. Set to `true` for the RAG / search / validation
    * paths that actually invoke an upstream provider so the backend
@@ -203,7 +219,7 @@ async function apiFetch<T>(
     }
   }
   if (!res.ok) {
-    throw toApiError(res, body);
+    throw failure(res, body);
   }
   return body as T;
 }
@@ -427,8 +443,16 @@ export function loginParamsRequest(
 }
 
 /**
+ * The encrypted vault and the piece that opens this browser's copy of its key.
+ * A page load calls it; the answer renews the session cookie.
+ */
+export function readVaultRequest(): Promise<VaultResponse> {
+  return apiFetch<VaultResponse>("auth/vault");
+}
+
+/**
  * Submit the derived `auth_proof` to mint a session + receive the
- * ciphertext vault. The password itself is NEVER on the wire —
+ * encrypted vault and the locked data key. The password itself is NEVER on the wire —
  * `auth_proof` is the HKDF output the browser already derived.
  */
 export function loginRequest(
@@ -457,9 +481,8 @@ export function enrolUserRequest(
 }
 
 /**
- * Atomic password change. Validates `auth_proof_old`, rotates
- * `salt_M` / `auth_hash`, re-uploads the re-encrypted vault under the
- * new KEK — all in a single SQL transaction on the backend.
+ * Atomic password change. Validates `auth_proof_old`, then replaces `salt_M`,
+ * `auth_hash` and the copy of the data key that the password locks.
  */
 export function changePasswordRequest(
   body: PasswordChangeRequest,
@@ -471,14 +494,23 @@ export function changePasswordRequest(
 }
 
 /**
- * Re-upload the vault ciphertext + a fresh 12-byte IV. The IV is the
- * caller's responsibility — `user-vault.ts::encryptVault` mints a
- * fresh one per write because AES-GCM IV reuse is catastrophic.
+ * Replace the vault. `replaces` names the vault the change was made from; if
+ * another tab or browser was faster, the answer is `409 vault_changed`.
  */
 export function updateVaultRequest(
   body: VaultUpdateRequest,
 ): Promise<VaultUpdateResponse> {
   return apiFetch<VaultUpdateResponse>("auth/vault", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Store the copy of the data key that only the organisation can open (D61). */
+export function storeEscrowCopyRequest(
+  body: EscrowCopyRequest,
+): Promise<EscrowCopyResponse> {
+  return apiFetch<EscrowCopyResponse>("auth/escrow", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -675,7 +707,7 @@ export async function streamRagAnswer(
         // Body was not JSON — fall through to status-only envelope.
       }
     }
-    throw toApiError(res, parsed);
+    throw failure(res, parsed);
   }
 
   if (res.body === null) {

@@ -17,7 +17,7 @@ from sec_generative_search.database.machine_tokens import TOKEN_PREFIX, MachineT
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import KEY_RING, PostgresDatabase, enrol_account
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D45")]
 
@@ -32,7 +32,7 @@ def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> Metadata
 
 @pytest.fixture
 def users(registry: MetadataRegistry) -> UserStore:
-    return UserStore(registry, api_settings=ApiSettings(auth_pepper="p"))
+    return UserStore(registry, api_settings=ApiSettings(auth_pepper="p"), key_ring=KEY_RING)
 
 
 @pytest.fixture

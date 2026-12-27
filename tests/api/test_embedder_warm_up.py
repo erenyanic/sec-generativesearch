@@ -59,6 +59,7 @@ class _HostedLikeEmbedder:
 def _settings(*, warm_on_boot: bool) -> Any:
     return SimpleNamespace(
         embedding=SimpleNamespace(provider="local", model_name=_MODEL, warm_on_boot=warm_on_boot),
+        api=SimpleNamespace(recovery_public_key_file=None),
     )
 
 

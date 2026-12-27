@@ -101,7 +101,7 @@ _KIB = 1024
 _MIB = 1024 * 1024
 
 # A body that carries a person's vault: the schemas allow 64 KiB of base64url for
-# it, plus the salt, proofs, IV and a link's token.
+# it, plus the salt, proof, locked data key and a link's token.
 _VAULT_BODY = 96 * _KIB
 
 
@@ -155,7 +155,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     (
         "/api/auth/password",
         "POST",
-        RoutePolicy(RouteRole.USER, rate_category="session", max_body_bytes=_VAULT_BODY),
+        RoutePolicy(RouteRole.USER, rate_category="session", max_body_bytes=1 * _KIB),
     ),
     (
         "/api/auth/session",
@@ -177,6 +177,18 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         "/api/auth/vault",
         "POST",
         RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=_VAULT_BODY),
+    ),
+    # A page load: the vault, the session's unlocking piece and a renewed cookie.
+    (
+        "/api/auth/vault",
+        "GET",
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
+    ),
+    # The organisation's locked copy of one's data key; refused unless that mode is on.
+    (
+        "/api/auth/escrow",
+        "POST",
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=2 * _KIB),
     ),
     # Admin user management. ``delete`` bucket reuses the
     # destructive-tier rate so a leaking admin key cannot churn user

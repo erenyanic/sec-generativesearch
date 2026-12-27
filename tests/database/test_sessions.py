@@ -14,7 +14,7 @@ from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import KEY_RING, PostgresDatabase, enrol_account
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D2", "D9", "D130")]
 
@@ -28,7 +28,9 @@ def registry(app_pool: PostgresPool, empty_tables: PostgresDatabase) -> Metadata
 
 @pytest.fixture
 def user_id(registry: MetadataRegistry) -> int:
-    return enrol_account(UserStore(registry, api_settings=ApiSettings(auth_pepper="p")))
+    return enrol_account(
+        UserStore(registry, api_settings=ApiSettings(auth_pepper="p"), key_ring=KEY_RING)
+    )
 
 
 def _store(registry: MetadataRegistry, *, idle: int = 0, absolute: int = 0) -> SessionStore:
@@ -122,6 +124,32 @@ def test_signing_in_ends_the_browsers_old_session_and_clears_expired_ones(
     assert len(_rows(registry)) == 1
 
 
+@pytest.mark.decision("D8")
+def test_each_session_has_a_piece_of_its_own_until_it_ends(
+    registry: MetadataRegistry, user_id: int
+) -> None:
+    store = _store(registry, idle=600, absolute=3600)
+    first, second = (store.create(user_id, now=_NOW) for _ in range(2))
+    one, two = (store.vault_unlock(session_key(raw), now=_NOW) for raw in (first, second))
+    assert one is not None and two is not None
+    assert len(one.piece) == len(two.piece) == 32 and one.piece != two.piece
+    assert one.ends_at == _NOW + timedelta(hours=1)
+    # It stays the same for the life of the session: the browser's copy depends on it.
+    store.resolve(first, now=_NOW + timedelta(minutes=5))
+    later = store.vault_unlock(session_key(first), now=_NOW + timedelta(minutes=5))
+    assert later is not None and later.piece == one.piece
+    assert one.piece.hex() not in repr(one) and "piece" not in repr(one)
+
+    # Refused the moment the session expires, and gone at the next clean-up.
+    expired = _NOW + timedelta(minutes=10)
+    assert store.vault_unlock(session_key(second), now=expired) is None
+    assert store.delete_expired(now=expired) == 1
+    assert [bytes(row[6]) for row in _rows(registry)] == [one.piece]  # type: ignore[arg-type]
+    assert store.end(first)
+    assert store.vault_unlock(session_key(first), now=expired) is None
+    assert _rows(registry) == []
+
+
 def test_the_database_refuses_a_session_without_an_account(
     registry: MetadataRegistry, user_id: int
 ) -> None:
@@ -145,6 +173,8 @@ def test_an_outage_is_never_no_session(
         lambda: store.create(user_id),
         lambda: store.end(raw),
         lambda: store.end_all(user_id),
+        lambda: store.vault_unlock(session_key(raw)),
+        lambda: store.delete_expired(),
     ):
         with pytest.raises(DatabaseUnavailableError):
             action()

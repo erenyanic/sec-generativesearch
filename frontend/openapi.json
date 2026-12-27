@@ -486,7 +486,7 @@
       },
       "EnrolmentCompleteRequest": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/auth/enrol``.\n\nCloses the enrolment loop: the user has visited\n``/enrol#token=…``, typed their password twice, derived\n``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty\nvault, and now ships the artefacts. The route validates the token\nagainst its pending record and creates the account.",
+        "description": "Body for ``POST /api/auth/enrol``.\n\nCloses the enrolment loop: the user has visited\n``/enrol#token=…``, typed their password twice, derived\n``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty\nvault under a new data key, and now ships the artefacts. The route validates the token\nagainst its pending record and creates the account.",
         "properties": {
           "auth_proof": {
             "maxLength": 44,
@@ -496,8 +496,9 @@
             "type": "string"
           },
           "ciphertext_vault": {
+            "description": "The vault, encrypted under the person's data key. Opaque to the server.",
             "maxLength": 65536,
-            "minLength": 1,
+            "minLength": 39,
             "pattern": "^[A-Za-z0-9_\\-]+$",
             "title": "Ciphertext Vault",
             "type": "string"
@@ -505,6 +506,14 @@
           "kdf_algo": {
             "pattern": "^(pbkdf2-sha256)$",
             "title": "Kdf Algo",
+            "type": "string"
+          },
+          "locked_data_key": {
+            "description": "The data key, locked with a key made from the password.",
+            "maxLength": 82,
+            "minLength": 82,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Locked Data Key",
             "type": "string"
           },
           "pbkdf2_iterations": {
@@ -525,13 +534,6 @@
             "minLength": 1,
             "title": "Token",
             "type": "string"
-          },
-          "vault_iv": {
-            "maxLength": 16,
-            "minLength": 16,
-            "pattern": "^[A-Za-z0-9_\\-]+$",
-            "title": "Vault Iv",
-            "type": "string"
           }
         },
         "required": [
@@ -539,7 +541,7 @@
           "salt_m",
           "auth_proof",
           "ciphertext_vault",
-          "vault_iv",
+          "locked_data_key",
           "kdf_algo",
           "pbkdf2_iterations"
         ],
@@ -569,6 +571,40 @@
           "username"
         ],
         "title": "EnrolmentCompleteResponse",
+        "type": "object"
+      },
+      "EscrowCopyRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/escrow``.",
+        "properties": {
+          "escrow_data_key": {
+            "description": "The data key, locked with the organisation's public recovery key.",
+            "maxLength": 1410,
+            "minLength": 556,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Escrow Data Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "escrow_data_key"
+        ],
+        "title": "EscrowCopyRequest",
+        "type": "object"
+      },
+      "EscrowCopyResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for a stored escrow copy.",
+        "properties": {
+          "stored": {
+            "title": "Stored",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stored"
+        ],
+        "title": "EscrowCopyResponse",
         "type": "object"
       },
       "FilingListResponse": {
@@ -997,12 +1033,35 @@
       },
       "LoginResponse": {
         "additionalProperties": false,
-        "description": "Response envelope for a successful ``POST /api/auth/login``.\n\nCarries the ciphertext + IV the browser needs to decrypt the vault\nlocally. The server cannot decrypt — the KEK was derived\nclient-side and never crossed the wire.",
+        "description": "Response envelope for a successful ``POST /api/auth/login``.\n\nCarries what the browser needs to open the vault locally. The server\ncannot — the key that opens ``locked_data_key`` was derived\nclient-side and never crossed the wire.",
         "properties": {
           "ciphertext_vault": {
+            "description": "The vault, encrypted under the person's data key. Opaque to the server.",
+            "maxLength": 65536,
+            "minLength": 39,
             "pattern": "^[A-Za-z0-9_\\-]+$",
             "title": "Ciphertext Vault",
             "type": "string"
+          },
+          "locked_data_key": {
+            "description": "The data key, locked with a key made from the password.",
+            "maxLength": 82,
+            "minLength": 82,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Locked Data Key",
+            "type": "string"
+          },
+          "recovery_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organisation's public recovery key (SPKI, base64url), only in the organisation-recoverable mode: the browser then sends a copy of the data key locked with it to ``POST /api/auth/escrow``.",
+            "title": "Recovery Public Key"
           },
           "user_id": {
             "title": "User Id",
@@ -1012,11 +1071,9 @@
             "title": "Username",
             "type": "string"
           },
-          "vault_iv": {
-            "maxLength": 16,
-            "minLength": 16,
-            "pattern": "^[A-Za-z0-9_\\-]+$",
-            "title": "Vault Iv",
+          "vault_unlock": {
+            "description": "The session's piece that opens this browser's locked copy of the data key. Useless without that copy, and gone when the session ends.",
+            "title": "Vault Unlock",
             "type": "string"
           }
         },
@@ -1024,7 +1081,9 @@
           "user_id",
           "username",
           "ciphertext_vault",
-          "vault_iv"
+          "locked_data_key",
+          "vault_unlock",
+          "recovery_public_key"
         ],
         "title": "LoginResponse",
         "type": "object"
@@ -1358,7 +1417,7 @@
       },
       "PasswordChangeRequest": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/auth/password``.\n\nAtomic: validates ``auth_proof_old`` against the current\n``auth_hash``, then replaces ``salt_M`` / ``auth_hash`` / vault in a\nsingle transaction. ``kdf_algo`` rotation is forward-only; the\nroute enforces algo monotonicity.",
+        "description": "Body for ``POST /api/auth/password``.\n\nAtomic: validates ``auth_proof_old`` against the current\n``auth_hash``, then replaces ``salt_M``, ``auth_hash`` and the copy of\nthe data key that the password locks. The vault is not sent: its key\ndoes not change. ``kdf_algo`` rotation is forward-only; the route\nenforces algo monotonicity.",
         "properties": {
           "auth_proof_new": {
             "maxLength": 44,
@@ -1374,16 +1433,17 @@
             "title": "Auth Proof Old",
             "type": "string"
           },
-          "ciphertext_vault": {
-            "maxLength": 65536,
-            "minLength": 1,
-            "pattern": "^[A-Za-z0-9_\\-]+$",
-            "title": "Ciphertext Vault",
-            "type": "string"
-          },
           "kdf_algo": {
             "pattern": "^(pbkdf2-sha256)$",
             "title": "Kdf Algo",
+            "type": "string"
+          },
+          "locked_data_key": {
+            "description": "The data key, locked with a key made from the password.",
+            "maxLength": 82,
+            "minLength": 82,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Locked Data Key",
             "type": "string"
           },
           "pbkdf2_iterations": {
@@ -1398,21 +1458,13 @@
             "pattern": "^[A-Za-z0-9_\\-]+$",
             "title": "Salt M",
             "type": "string"
-          },
-          "vault_iv": {
-            "maxLength": 16,
-            "minLength": 16,
-            "pattern": "^[A-Za-z0-9_\\-]+$",
-            "title": "Vault Iv",
-            "type": "string"
           }
         },
         "required": [
           "auth_proof_old",
           "salt_m",
           "auth_proof_new",
-          "ciphertext_vault",
-          "vault_iv",
+          "locked_data_key",
           "kdf_algo",
           "pbkdf2_iterations"
         ],
@@ -1426,10 +1478,16 @@
           "rotated": {
             "title": "Rotated",
             "type": "boolean"
+          },
+          "vault_unlock": {
+            "description": "The session's piece that opens this browser's locked copy of the data key. Useless without that copy, and gone when the session ends.",
+            "title": "Vault Unlock",
+            "type": "string"
           }
         },
         "required": [
-          "rotated"
+          "rotated",
+          "vault_unlock"
         ],
         "title": "PasswordChangeResponse",
         "type": "object"
@@ -2667,28 +2725,65 @@
         "title": "ValidationError",
         "type": "object"
       },
-      "VaultUpdateRequest": {
+      "VaultResponse": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/auth/vault`` — re-upload an updated ciphertext.\n\nUsed by the provider-key write path and the EDGAR-identity update\npath. The IV is fresh per call (the client never reuses an IV\nagainst a given key — load-bearing for AES-GCM security).",
+        "description": "Response of ``GET /api/auth/vault``: a page load, without a password.\n\nNever ``locked_data_key``: a stolen session must not allow guessing at\nthe password offline.",
         "properties": {
           "ciphertext_vault": {
+            "description": "The vault, encrypted under the person's data key. Opaque to the server.",
             "maxLength": 65536,
-            "minLength": 1,
+            "minLength": 39,
             "pattern": "^[A-Za-z0-9_\\-]+$",
             "title": "Ciphertext Vault",
             "type": "string"
           },
-          "vault_iv": {
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "vault_unlock": {
+            "description": "The session's piece that opens this browser's locked copy of the data key. Useless without that copy, and gone when the session ends.",
+            "title": "Vault Unlock",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "username",
+          "ciphertext_vault",
+          "vault_unlock"
+        ],
+        "title": "VaultResponse",
+        "type": "object"
+      },
+      "VaultUpdateRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/auth/vault`` — re-upload an updated ciphertext.\n\nUsed by the provider-key write path and the EDGAR-identity update\npath. The nonce inside the blob is fresh per call (the client never\nreuses one against a given key — load-bearing for AES-GCM security).",
+        "properties": {
+          "ciphertext_vault": {
+            "description": "The vault, encrypted under the person's data key. Opaque to the server.",
+            "maxLength": 65536,
+            "minLength": 39,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Ciphertext Vault",
+            "type": "string"
+          },
+          "replaces": {
+            "description": "The nonce (bytes 1 to 12) of the vault this one was made from. If the stored vault is another by now, the answer is ``409 vault_changed``.",
             "maxLength": 16,
             "minLength": 16,
             "pattern": "^[A-Za-z0-9_\\-]+$",
-            "title": "Vault Iv",
+            "title": "Replaces",
             "type": "string"
           }
         },
         "required": [
           "ciphertext_vault",
-          "vault_iv"
+          "replaces"
         ],
         "title": "VaultUpdateRequest",
         "type": "object"
@@ -3119,6 +3214,49 @@
         ]
       }
     },
+    "/api/auth/escrow": {
+      "post": {
+        "description": "Refused unless the organisation-recoverable mode is on (D61, D134).\n\nThe server cannot open the copy. It checks that it was made for the current key.",
+        "operationId": "store_escrow_copy_api_auth_escrow_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EscrowCopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EscrowCopyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Store the copy of the data key locked for the organisation",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      }
+    },
     "/api/auth/login": {
       "post": {
         "description": "Validate the supplied ``auth_proof`` against the stored ``auth_hash``.\n\nWire contract on failure: every error mode (unknown user, wrong\nproof, locked account) returns the same opaque 401\n``login_refused`` envelope. The audit log carries enough detail to\ndistinguish them; the response does not.",
@@ -3207,7 +3345,7 @@
     },
     "/api/auth/password": {
       "post": {
-        "description": "Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.\n\nEvery session of the account ends with the change (D2); this browser gets a\nnew one, so the person who changed the password stays signed in.",
+        "description": "Validate ``auth_proof_old``, then replace salt, hash and the locked data key.\n\nThe vault is not touched (D11). Every session of the account ends with the\nchange (D2), and every browser's copy of the data key with it; this browser\ngets a new session, so the person who changed the password stays signed in.",
         "operationId": "change_password_api_auth_password_post",
         "requestBody": {
           "content": {
@@ -3299,8 +3437,29 @@
       }
     },
     "/api/auth/vault": {
+      "get": {
+        "description": "What a page load needs to go on without a password (D8).\n\nSets the same session ID in a fresh cookie, because browsers forget one after\n400 days whatever the server's limit is (D130). An absolute limit is not\nextended: the cookie gets only the time that is left.",
+        "operationId": "read_vault_api_auth_vault_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "The encrypted vault and what unlocks this browser's copy of its key",
+        "tags": [
+          "auth",
+          "auth"
+        ]
+      },
       "post": {
-        "description": "Replace the ciphertext + IV under the active session's user_id.\n\nThe route is the seam for the provider-key write path AND the\nEDGAR-identity update path: both flow through \"decrypt vault →\nmutate → re-encrypt → upload\". The IV is fresh per call (load-\nbearing for AES-GCM security — IV reuse against the same key\nbreaks confidentiality and integrity).",
+        "description": "Replace the vault of the active session's account.\n\nThe route is the seam for the provider-key write path AND the\nEDGAR-identity update path: both flow through \"decrypt vault →\nmutate → re-encrypt → upload\". Another tab or browser may have done\nthe same meanwhile; then nothing is written and the browser starts\nagain from the newer vault.",
         "operationId": "update_vault_api_auth_vault_post",
         "requestBody": {
           "content": {
@@ -3334,7 +3493,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Re-upload an updated vault ciphertext blob",
+        "summary": "Replace the vault, unless it changed since it was read",
         "tags": [
           "auth",
           "auth"

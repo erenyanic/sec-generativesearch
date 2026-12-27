@@ -34,17 +34,14 @@ import {
 } from "@/lib/api";
 import type { QueryPlanSchema } from "@/lib/api-types";
 import {
-  derivePasswordMaterial,
-  encryptVault,
+  isUnlocked,
   loginUser,
   resetLocalState,
-  _internals,
   type VaultCleartext,
 } from "@/lib/user-vault";
+import { makeAccount } from "./_vault-harness";
 
 const originalFetch = globalThis.fetch;
-
-const TEST_ITERATIONS = 1_000;
 
 // Seed the in-memory vault with provider keys by performing a real
 // login round-trip (the login + params seams are spied so no PBKDF2
@@ -64,20 +61,9 @@ async function seedVaultWithProviders(
     ),
     edgar: null,
   };
-  const saltBytes = new Uint8Array(16).fill(0x61);
-  const { kek } = await derivePasswordMaterial("pw", saltBytes, TEST_ITERATIONS);
-  const blob = await encryptVault(kek, cleartext);
-  vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-    salt_m: _internals.bytesToBase64Url(saltBytes),
-    kdf_algo: "pbkdf2-sha256",
-    pbkdf2_iterations: TEST_ITERATIONS,
-  });
-  vi.spyOn(apiModule, "loginRequest").mockResolvedValue({
-    user_id: 1,
-    username: "pat",
-    ciphertext_vault: _internals.bytesToBase64Url(blob.ciphertext),
-    vault_iv: _internals.bytesToBase64Url(blob.iv),
-  });
+  const account = await makeAccount("pw", cleartext);
+  vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue(account.params);
+  vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
   await loginUser("pat", "pw");
 }
 
@@ -757,7 +743,7 @@ describe("auth client routing", () => {
       salt_m: "salt",
       auth_proof: "proof",
       ciphertext_vault: "cipher",
-      vault_iv: "iv",
+      locked_data_key: "locked",
       kdf_algo: "pbkdf2-sha256",
       pbkdf2_iterations: 600_000,
     });
@@ -775,14 +761,31 @@ describe("auth client routing", () => {
       auth_proof_old: "old",
       auth_proof_new: "new",
       salt_m: "s",
-      ciphertext_vault: "c",
-      vault_iv: "iv",
+      locked_data_key: "locked",
       kdf_algo: "pbkdf2-sha256",
       pbkdf2_iterations: 600_000,
     });
-    await updateVaultRequest({ ciphertext_vault: "c", vault_iv: "iv" });
+    await updateVaultRequest({ ciphertext_vault: "c", replaces: "n" });
     expect(calls[0]?.url).toBe("/api/admin/auth/password");
     expect(calls[1]?.url).toBe("/api/admin/auth/vault");
+  });
+
+  it("[D8] locks the vault on session_required, from a plain call and a stream", async () => {
+    const ended = { error: "session_required", message: "No active session." };
+    const calls: [string, () => Promise<unknown>][] = [
+      ["plain", () => getStatus()],
+      ["stream", () => streamRagAnswer({ plan: SAMPLE_PLAN }, {})],
+    ];
+    for (const [name, call] of calls) {
+      await seedVaultWithProviders({ openai: "sk-open" });
+      // Another refusal says nothing about the session.
+      recordingFetch(new Response(JSON.stringify({ error: "unauthorised" }), { status: 401 }));
+      await expect(call(), name).rejects.toMatchObject({ status: 401 });
+      expect(isUnlocked(), name).toBe(true);
+      recordingFetch(new Response(JSON.stringify(ended), { status: 401 }));
+      await expect(call(), name).rejects.toMatchObject({ code: "session_required" });
+      expect(isUnlocked(), name).toBe(false);
+    }
   });
 
   it("hits DELETE /api/admin/auth/session on sign-out", async () => {

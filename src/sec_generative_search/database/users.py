@@ -10,7 +10,7 @@ server-side seam for:
 - roles (D1), and the rule that the last admin is never demoted or deleted,
 - login (server validates ``auth_proof`` against ``auth_hash``; client
   decrypts the ciphertext blob locally),
-- vault mutation (re-encrypted blob + fresh IV on every write),
+- vault mutation (a whole new blob with a fresh nonce on every write),
 - account lockout (consecutive-failure → soft-lock state machine).
 
 Design notes:
@@ -29,9 +29,23 @@ Design notes:
   requests at once cannot each remove "the other" admin.
 
 - **Server zero-knowledge of password and KEK.** The store never
-  receives the user password or the AES-GCM key. It only stores
+  receives the user password or an AES-GCM key. It only stores
   ``salt_M``, ``HMAC-SHA256(server_pepper, auth_proof)`` (the
-  ``auth_hash`` column), and the opaque ciphertext blob.
+  ``auth_hash`` column), the opaque vault, and locked copies of the data
+  key that encrypts it (D11; the formats are in ``core/vault_formats.py``).
+
+- **A password change touches no vault.** It replaces the copy of the data
+  key that the old password locked, and nothing else.
+
+- **The password's copy of the data key is column-encrypted.** Its salt is
+  in the same row, so without that a copy of the table would let anybody
+  test passwords against it, pepper or not. The column master key is a file
+  outside the database (D6; ``core/envelope.py``). A copy that does not
+  decrypt raises; it never reads as a wrong password.
+
+- **A new pepper replaces the old one sign-in by sign-in (D61).** Each hash
+  records its pepper's version. When somebody proves their password against
+  an older one, the hash is made again with the newest in the same step.
 
 - **Pepper is mandatory at runtime.** The store does NOT validate the
   pepper itself (that lives on
@@ -43,11 +57,10 @@ Design notes:
 - **Uses the registry's pool.** The registry is the process's handle on
   the database; the store takes a connection from its pool per call.
 
-- **No second crypto layer over the vault blob.** AES-GCM under the
-  browser-derived KEK is the load-bearing seal; disk encryption (an
-  install requirement, D6) protects the database files around it.
-  Encrypting it again on the server would conflict with the "server
-  holds no KEK" property.
+- **No second crypto layer over the vault blob.** AES-GCM under the data
+  key, which only the browser can open, is the load-bearing seal; disk
+  encryption (an install requirement, D6) protects the database files
+  around it.
 
 - **A failed login is recorded by one atomic update.** Two of them on
   two connections at once both count; neither overwrites the other.
@@ -77,7 +90,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 import psycopg
 
@@ -86,6 +99,7 @@ from sec_generative_search.config.settings import (
     DatabaseSettings,
     get_settings,
 )
+from sec_generative_search.core.envelope import ColumnKeyRing
 from sec_generative_search.core.exceptions import (
     AccountExistsError,
     AccountNotFoundError,
@@ -96,7 +110,7 @@ from sec_generative_search.core.exceptions import (
     LastAdminError,
 )
 from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import mask_secret
+from sec_generative_search.core.security import mask_secret, secure_compare
 from sec_generative_search.core.user_auth import (
     AUTH_HASH_BYTES,
     DEFAULT_ENROLMENT_TTL_SECONDS,
@@ -104,11 +118,13 @@ from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     AccountRole,
     EnrolmentTokenPayload,
+    Peppers,
     derive_auth_hash,
     mint_enrolment_token,
     verify_auth_hash,
     verify_enrolment_token,
 )
+from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
 from sec_generative_search.database.rate_counters import forget_failed_logins
@@ -196,8 +212,12 @@ class LoginPayload:
 
     user_id: int
     ciphertext_vault: bytes
-    vault_iv: bytes
+    #: The data key, locked with the password that was just proven.
+    locked_data_key: bytes
 
+
+#: Where the password's copy of the data key is stored; part of its associated data.
+_COPY_COLUMN: Final = {"table": "password_credentials", "column": "locked_data_key"}
 
 _RECORD_COLUMNS = "id, username, role, created_at, last_login"
 
@@ -220,6 +240,7 @@ class UserStore:
         *,
         api_settings: ApiSettings | None = None,
         db_settings: DatabaseSettings | None = None,
+        key_ring: ColumnKeyRing | None = None,
         lockout_threshold: int = DEFAULT_LOCKOUT_THRESHOLD,
         lockout_window_minutes: int = DEFAULT_LOCKOUT_WINDOW_MINUTES,
     ) -> None:
@@ -227,6 +248,9 @@ class UserStore:
         self._api_settings = api_settings or settings.api
         self._db_settings = db_settings or settings.database
         self._pool = registry.pool
+        # The process's own by default, opened when first needed: the server's
+        # account commands make links and end locks without it.
+        self._key_ring = key_ring
 
         self._lockout_threshold = lockout_threshold
         self._lockout_window = timedelta(minutes=lockout_window_minutes)
@@ -244,6 +268,7 @@ class UserStore:
                 "or mint enrolment tokens without the pepper.  Configure "
                 "the pepper before restarting the API."
             )
+        self._report_pepper_versions()
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -260,10 +285,62 @@ class UserStore:
             last_login=_iso(row[4]),
         )
 
+    def _peppers(self) -> Peppers:
+        """Every pepper by version, read from the settings on each call."""
+        peppers = self._api_settings.peppers
+        if peppers is None:
+            raise ConfigurationError("API_AUTH_PEPPER (or API_AUTH_PEPPER_FILE) is not set.")
+        return peppers
+
     def _pepper(self) -> str | None:
-        """Cached settings-side pepper (refreshed on every call so
-        operator rotation through a settings reload takes effect)."""
-        return self._api_settings.auth_pepper
+        """The pepper in use, for a new hash or a link's signature."""
+        peppers = self._api_settings.peppers
+        return None if peppers is None else peppers.current
+
+    def _report_pepper_versions(self) -> None:
+        """Say at start how far a pepper rotation has come, and whether a line went too early."""
+        peppers = self._api_settings.peppers
+        if peppers is None:
+            return
+        try:
+            with self._pool.connection() as conn:
+                used = {
+                    int(version): int(count)
+                    for version, count in conn.execute(
+                        "SELECT pepper_version, count(*) FROM password_credentials "
+                        "GROUP BY pepper_version"
+                    )
+                }
+        except psycopg.Error as exc:
+            raise database_error("Failed to check the pepper versions", exc) from None
+        missing = sum(count for version, count in used.items() if version not in peppers.by_version)
+        if missing:
+            logger.error(
+                "%d accounts cannot sign in: their password hashes were made with a pepper "
+                "that is no longer in API_AUTH_PEPPER_FILE. Put its line back, or recover them.",
+                missing,
+            )
+        for version in sorted(set(peppers.by_version) - {peppers.current_version}):
+            if used.get(version):
+                logger.warning(
+                    "%d accounts still use pepper version %d and move at their next sign-in "
+                    "with a password. Keep its line in API_AUTH_PEPPER_FILE until then.",
+                    used[version],
+                    version,
+                )
+            else:
+                logger.info(
+                    "No account uses pepper version %d any more: its line can be removed.", version
+                )
+
+    def _seal_copy(self, copy: bytes, user_id: int) -> bytes:
+        """Column-encrypt the password's copy of the data key, for this account's row only."""
+        ring = self._key_ring or process_key_ring(self._pool)
+        return ring.encrypt(copy, row_id=str(user_id), **_COPY_COLUMN)
+
+    def _open_copy(self, stored: bytes, user_id: int) -> bytes:
+        ring = self._key_ring or process_key_ring(self._pool)
+        return ring.decrypt(stored, row_id=str(user_id), **_COPY_COLUMN)
 
     @staticmethod
     def _lock_admin_set(conn: psycopg.Connection[Any]) -> None:
@@ -409,7 +486,7 @@ class UserStore:
         salt_m: bytes,
         auth_proof: bytes,
         ciphertext_vault: bytes,
-        vault_iv: bytes,
+        locked_data_key: bytes,
         kdf_algo: str,
         pbkdf2_iterations: int,
     ) -> int:
@@ -430,7 +507,8 @@ class UserStore:
         if len(salt_m) != SALT_BYTES:
             raise ValueError(f"salt_m must be {SALT_BYTES} bytes; got {len(salt_m)}.")
 
-        auth_hash = derive_auth_hash(auth_proof, self._pepper())
+        peppers = self._peppers()
+        auth_hash = derive_auth_hash(auth_proof, peppers.current)
         try:
             with self._pool.connection() as conn:
                 if invitation.role is AccountRole.ADMIN:
@@ -452,10 +530,11 @@ class UserStore:
                     raise EnrolmentTokenError("An admin account already exists.")
 
                 if purpose == "recovery":
+                    # A new data key comes with it, so a copy of the old one goes.
                     row = conn.execute(
-                        "UPDATE users SET ciphertext_vault = %s, vault_iv = %s "
+                        "UPDATE users SET ciphertext_vault = %s, escrow_data_key = NULL "
                         "WHERE username = %s RETURNING id",
-                        (ciphertext_vault, vault_iv, invitation.username),
+                        (ciphertext_vault, invitation.username),
                     ).fetchone()
                     if row is None:
                         raise EnrolmentTokenError("The account no longer exists.")
@@ -463,27 +542,33 @@ class UserStore:
                     end_sessions_of(conn, int(row[0]))
                 else:
                     row = conn.execute(
-                        "INSERT INTO users (username, role, ciphertext_vault, vault_iv) "
-                        "VALUES (%s, %s, %s, %s) ON CONFLICT (username) DO NOTHING RETURNING id",
-                        (
-                            invitation.username,
-                            invitation.role.value,
-                            ciphertext_vault,
-                            vault_iv,
-                        ),
+                        "INSERT INTO users (username, role, ciphertext_vault) "
+                        "VALUES (%s, %s, %s) ON CONFLICT (username) DO NOTHING RETURNING id",
+                        (invitation.username, invitation.role.value, ciphertext_vault),
                     ).fetchone()
                     if row is None:
                         raise AccountExistsError("An account with this username already exists.")
                 user_id = int(row[0])
                 conn.execute(
                     "INSERT INTO password_credentials "
-                    "(user_id, salt_m, auth_hash, kdf_algo, pbkdf2_iterations) "
-                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET "
+                    "(user_id, salt_m, auth_hash, pepper_version, locked_data_key, "
+                    "kdf_algo, pbkdf2_iterations) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (user_id) DO UPDATE SET "
                     "salt_m = EXCLUDED.salt_m, auth_hash = EXCLUDED.auth_hash, "
+                    "pepper_version = EXCLUDED.pepper_version, "
+                    "locked_data_key = EXCLUDED.locked_data_key, "
                     "kdf_algo = EXCLUDED.kdf_algo, "
                     "pbkdf2_iterations = EXCLUDED.pbkdf2_iterations, "
                     "failed_logins = '{}', locked_until = NULL",
-                    (user_id, salt_m, auth_hash, kdf_algo, pbkdf2_iterations),
+                    (
+                        user_id,
+                        salt_m,
+                        auth_hash,
+                        peppers.current_version,
+                        self._seal_copy(locked_data_key, user_id),
+                        kdf_algo,
+                        pbkdf2_iterations,
+                    ),
                 )
         except psycopg.Error as exc:
             raise database_error("Failed to complete the enrolment", exc) from None
@@ -605,9 +690,10 @@ class UserStore:
            password → ``AuthError``.
         2. Refuse if the row is currently locked.
         3. Read the stored ``auth_hash`` and compare against
-           ``derive_auth_hash(auth_proof, pepper)`` in constant time.
-        4. On success: forget the failures, refresh ``last_login``,
-           return the payload.
+           ``derive_auth_hash(auth_proof, pepper)`` in constant time, with
+           the pepper of the version stored beside it.
+        4. On success: forget the failures, refresh ``last_login``, move the
+           hash to the newest pepper, return the payload.
         5. On failure: record it; set ``locked_until`` if the last 15
            minutes hold as many as the threshold.
 
@@ -622,7 +708,8 @@ class UserStore:
         try:
             with self._pool.connection() as conn:
                 row = conn.execute(
-                    "SELECT c.auth_hash, u.ciphertext_vault, u.vault_iv, u.id, c.locked_until "
+                    "SELECT c.auth_hash, u.ciphertext_vault, c.locked_data_key, u.id, "
+                    "c.locked_until, c.pepper_version "
                     "FROM users u JOIN password_credentials c ON c.user_id = u.id "
                     "WHERE u.username = %s",
                     (username,),
@@ -643,15 +730,50 @@ class UserStore:
             self._record_failure(user_id, current)
             raise AuthError("Login refused.")
 
-        if not verify_auth_hash(stored_hash, auth_proof, self._pepper()):
+        peppers = self._peppers()
+        pepper = peppers.by_version.get(int(row[5]))
+        if pepper is None:
+            # Not the person's mistake, so it does not count towards a lock.
+            logger.error("user_id=%d cannot sign in: pepper version %d is missing", user_id, row[5])
+            raise AuthError("Login refused.")
+        if not verify_auth_hash(stored_hash, auth_proof, pepper):
             self._record_failure(user_id, current)
             raise AuthError("Login refused.")
 
+        locked_data_key = self._open_copy(bytes(row[2]), user_id)
         self._record_success(user_id, current)
+        if row[5] != peppers.current_version:
+            self._move_to_current_pepper(user_id, stored_hash, auth_proof, peppers)
         return LoginPayload(
             user_id=user_id,
             ciphertext_vault=bytes(row[1]),
-            vault_iv=bytes(row[2]),
+            locked_data_key=locked_data_key,
+        )
+
+    def _move_to_current_pepper(
+        self, user_id: int, stored_hash: bytes, auth_proof: bytes, peppers: Peppers
+    ) -> None:
+        """Store the hash of a password that was just proven under the newest pepper (D61).
+
+        Only over the hash it was proven against, so it never undoes a password
+        change that happened in between.
+        """
+        try:
+            with self._pool.connection() as conn:
+                conn.execute(
+                    "UPDATE password_credentials SET auth_hash = %s, pepper_version = %s "
+                    "WHERE user_id = %s AND auth_hash = %s",
+                    (
+                        derive_auth_hash(auth_proof, peppers.current),
+                        peppers.current_version,
+                        user_id,
+                        stored_hash,
+                    ),
+                )
+        except psycopg.Error as exc:
+            raise database_error("Failed to renew the password hash", exc) from None
+        audit_log(
+            "pepper_rehash", detail=f"user_id={user_id} pepper_version={peppers.current_version}"
         )
 
     def _record_failure(self, user_id: int, now: datetime) -> None:
@@ -740,21 +862,22 @@ class UserStore:
         user_id: int,
         *,
         ciphertext_vault: bytes,
-        vault_iv: bytes,
+        replaces: bytes,
     ) -> bool:
-        """Replace the vault blob + IV under an existing auth_hash.
+        """Replace the vault, if it is still the one the browser changed.
 
-        Used both by the provider-key write path and by the EDGAR
-        identity routes. The IV must always rotate (the route enforces
-        a fresh 12-byte random IV on every call); this layer does not
-        compare against the prior IV.
+        *replaces* is that vault's nonce. A vault stays open for as long as the
+        session, in several tabs and browsers at once, so without this check one
+        of them would write back an old copy and drop another's keys. ``False``
+        when the vault has changed since, or the account is gone.
         """
         try:
             with self._pool.connection() as conn:
                 updated = (
                     conn.execute(
-                        "UPDATE users SET ciphertext_vault = %s, vault_iv = %s WHERE id = %s",
-                        (ciphertext_vault, vault_iv, user_id),
+                        "UPDATE users SET ciphertext_vault = %s "
+                        "WHERE id = %s AND substring(ciphertext_vault FROM 2 FOR 12) = %s",
+                        (ciphertext_vault, user_id, replaces),
                     ).rowcount
                     > 0
                 )
@@ -770,18 +893,22 @@ class UserStore:
         *,
         salt_m: bytes,
         auth_proof: bytes,
-        ciphertext_vault: bytes,
-        vault_iv: bytes,
+        locked_data_key: bytes,
+        replaces: bytes,
         kdf_algo: str,
         pbkdf2_iterations: int,
     ) -> bool:
-        """Atomically replace ``salt_m`` / ``auth_hash`` / vault.
+        """Replace the password: ``salt_m``, ``auth_hash`` and its copy of the data key.
 
-        Password change re-derives ``salt_M``, the KEK, and the
-        ciphertext blob client-side; the server-side write must land
-        all of them in one transaction so a partial update cannot lock
-        the user out. Every session of the account ends in the same
-        transaction (D2); the caller opens a new one for this browser.
+        The vault stays as it is, because the data key does (D11). One
+        statement writes all of them, so a partial update cannot lock the
+        user out. Every session of the account ends in the same transaction
+        (D2), and with it every browser's copy of the data key (D8); the
+        caller opens a new one for this browser.
+
+        *replaces* is the locked copy that came with the old password's proof.
+        ``False`` when it is no longer the stored one: the account was
+        recovered or its password changed in the meantime.
 
         ``kdf_algo`` is forward-only — the route layer enforces that
         the new algorithm sorts ``>=`` the current one (or is the same).
@@ -789,21 +916,31 @@ class UserStore:
         if len(salt_m) != SALT_BYTES:
             raise ValueError(f"salt_m must be {SALT_BYTES} bytes; got {len(salt_m)}.")
 
-        auth_hash = derive_auth_hash(auth_proof, self._pepper())
+        peppers = self._peppers()
         try:
             with self._pool.connection() as conn:
-                updated = (
-                    conn.execute(
-                        "UPDATE password_credentials SET salt_m = %s, auth_hash = %s, "
-                        "kdf_algo = %s, pbkdf2_iterations = %s WHERE user_id = %s",
-                        (salt_m, auth_hash, kdf_algo, pbkdf2_iterations, user_id),
-                    ).rowcount
-                    > 0
+                row = conn.execute(
+                    "SELECT locked_data_key FROM password_credentials WHERE user_id = %s "
+                    "FOR UPDATE",
+                    (user_id,),
+                ).fetchone()
+                updated = row is not None and secure_compare(
+                    self._open_copy(bytes(row[0]), user_id), replaces
                 )
                 if updated:
                     conn.execute(
-                        "UPDATE users SET ciphertext_vault = %s, vault_iv = %s WHERE id = %s",
-                        (ciphertext_vault, vault_iv, user_id),
+                        "UPDATE password_credentials SET salt_m = %s, auth_hash = %s, "
+                        "pepper_version = %s, locked_data_key = %s, "
+                        "kdf_algo = %s, pbkdf2_iterations = %s WHERE user_id = %s",
+                        (
+                            salt_m,
+                            derive_auth_hash(auth_proof, peppers.current),
+                            peppers.current_version,
+                            self._seal_copy(locked_data_key, user_id),
+                            kdf_algo,
+                            pbkdf2_iterations,
+                            user_id,
+                        ),
                     )
                     end_sessions_of(conn, user_id)
         except psycopg.Error as exc:
@@ -813,31 +950,41 @@ class UserStore:
         return updated
 
     # ------------------------------------------------------------------
-    # Vault read (for in-band EDGAR + provider-key seams)
+    # Vault read (a page load, and a browser whose copy is out of date)
     # ------------------------------------------------------------------
 
-    def fetch_vault(self, user_id: int) -> LoginPayload | None:
-        """Return the current ciphertext + IV for an authenticated user.
+    def fetch_vault(self, user_id: int) -> bytes | None:
+        """The encrypted vault of a signed-in account.
 
-        Distinct from :meth:`verify_login` — this is the seam used by
-        re-encryption flows. The route fetches the blob server-side,
-        but the server cannot decrypt without the KEK. Returns ``None``
-        for an unknown id or an account without a vault.
+        Never the locked copy of the data key: with that, whoever holds a
+        stolen session could guess at the password offline. It leaves the
+        server only after a password proof (:meth:`verify_login`).
+        ``None`` for an unknown id or an account without a vault.
         """
         try:
             with self._pool.connection() as conn:
                 row = conn.execute(
-                    "SELECT ciphertext_vault, vault_iv FROM users WHERE id = %s", (user_id,)
+                    "SELECT ciphertext_vault FROM users WHERE id = %s", (user_id,)
                 ).fetchone()
         except psycopg.Error as exc:
             raise database_error("Failed to read vault", exc) from None
-        if row is None or row[0] is None:
-            return None
-        return LoginPayload(
-            user_id=user_id,
-            ciphertext_vault=bytes(row[0]),
-            vault_iv=bytes(row[1]),
-        )
+        return None if row is None or row[0] is None else bytes(row[0])
+
+    def store_escrow_copy(self, user_id: int, escrow_data_key: bytes) -> None:
+        """Keep the copy of the data key that only the organisation can open (D61).
+
+        The caller has checked that the organisation-recoverable mode is on and
+        that the copy was made for the organisation's current key.
+        """
+        try:
+            with self._pool.connection() as conn:
+                conn.execute(
+                    "UPDATE users SET escrow_data_key = %s WHERE id = %s",
+                    (escrow_data_key, user_id),
+                )
+        except psycopg.Error as exc:
+            raise database_error("Failed to store the recovery copy", exc) from None
+        audit_log("escrow_copy_stored", detail=f"user_id={user_id}")
 
     def __repr__(self) -> str:
         return "UserStore()"

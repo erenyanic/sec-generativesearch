@@ -31,6 +31,10 @@ Design notes:
   requires recovering the PBKDF2 input — paid client-side at 600 000
   iterations. The pepper turns a stolen ``auth_hash`` column into a
   useless artefact for offline attack until the pepper also leaks.
+- **Peppers are versioned (D61).** :class:`Peppers` holds every pepper of
+  the installation; each stored hash records the version it was made
+  with. The newest one makes new hashes, decoy salts and link signatures;
+  an older one only checks a hash until its owner signs in again.
 - **No bcrypt / argon2 dependency.** The client-side PBKDF2 cost IS the
   work-factor; the server's job is only to store + compare. A second
   KDF layer here would re-introduce a dependency we deliberately do
@@ -56,9 +60,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from sec_generative_search.core.exceptions import (
@@ -76,10 +82,12 @@ __all__ = [
     "USERNAME_PATTERN",
     "AccountRole",
     "EnrolmentTokenPayload",
+    "Peppers",
     "decoy_salt",
     "derive_auth_hash",
     "mint_enrolment_token",
     "normalise_username",
+    "parse_peppers",
     "verify_auth_hash",
     "verify_enrolment_token",
 ]
@@ -140,6 +148,53 @@ class AccountRole(StrEnum):
 
     ADMIN = "admin"
     USER = "user"
+
+
+# ---------------------------------------------------------------------------
+# Peppers
+# ---------------------------------------------------------------------------
+
+_VERSIONED_PEPPER = re.compile(r"([0-9]{1,6}):(.*)")
+
+
+@dataclass(frozen=True)
+class Peppers:
+    """The installation's login peppers by version. The highest version is in use."""
+
+    by_version: Mapping[int, str] = field(repr=False)
+
+    @property
+    def current_version(self) -> int:
+        return max(self.by_version)
+
+    @property
+    def current(self) -> str:
+        return self.by_version[self.current_version]
+
+
+def parse_peppers(text: str) -> Peppers:
+    """Read the content of the pepper file: one pepper per line, as ``version:pepper``.
+
+    A line without a version is version 1, which is what ``create-secrets.sh``
+    writes. To rotate, a line ``2:<new pepper>`` is added and the first one stays
+    until everybody has signed in again.
+
+    Raises :class:`ValueError`; its message never quotes the content.
+    """
+    peppers: dict[int, str] = {}
+    for line in filter(None, map(str.strip, text.splitlines())):
+        versioned = _VERSIONED_PEPPER.fullmatch(line)
+        version, pepper = (
+            (1, line) if versioned is None else (int(versioned[1]), versioned[2].strip())
+        )
+        if version < 1 or not pepper:
+            raise ValueError("a pepper needs a version of at least 1 and a value")
+        if version in peppers:
+            raise ValueError("two peppers have the same version (a line without one is version 1)")
+        peppers[version] = pepper
+    if not peppers:
+        raise ValueError("there is no pepper")
+    return Peppers(peppers)
 
 
 # Token envelope version.  Bumped if the payload structure or signing

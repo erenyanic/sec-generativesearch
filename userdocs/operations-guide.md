@@ -24,6 +24,28 @@ Every account has its own limits, admins too, so one person cannot use up anothe
 
 The counts survive a restart. After a crash of the database server they start again from zero, which harms nothing. The lock after 10 failed sign-ins is kept separately and survives a crash; see "When an account is locked out" in the install guide.
 
+## The login pepper
+
+The pepper is the secret file `api_auth_pepper` (setting `API_AUTH_PEPPER_FILE`). Every password check mixes it in, so the stored password hashes are of no use without it. Together with the column master key (install guide), it keeps whoever has only a copy of the database from trying out passwords. Both files are on the server: whoever takes them along with the database can try passwords, slowly, and a long password is the protection there. `deploy/create-secrets.sh` makes it. Without it nobody can sign in: keep a copy somewhere other than your database backups.
+
+Replace it if somebody may have seen it. Nobody loses their password or vault:
+
+1. Add a second line with a new pepper to the file. Leave the first line as it is.
+
+   ```bash
+   chmod u+w deploy/secrets/api_auth_pepper
+   printf '2:%s\n' "$(openssl rand -hex 32)" >> deploy/secrets/api_auth_pepper
+   chmod a-w deploy/secrets/api_auth_pepper
+   ```
+
+2. Restart the API, then nginx: `docker compose -f deploy/docker-compose.yml restart api`, and the same with `nginx`.
+3. Each account moves to the new pepper the next time its owner signs in with their password. People who stay signed in do not move until then; "Sign out everywhere" and a new sign-in moves an account at once.
+4. At each start the API log says how many accounts still use an older pepper. When it says that no account uses version 1 any more, delete the first line and restart both again. If you delete it earlier, the remaining accounts can no longer sign in with their password, and the log says how many they are. Put the line back, or let each of them set a new password with `sec-rag account recover`, which empties their vault.
+
+The next time, use `3:` and so on. The line with the highest number is the one in use; a line without a number counts as 1. The API refuses to start if two lines have the same number.
+
+Invitations and recovery links that are still open stop working when a new pepper comes into use. Make new ones.
+
 ## Access tokens for machines
 
 A program that calls the installation, such as a monitoring server, has no account. It uses an access token that an admin makes for it.

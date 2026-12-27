@@ -223,10 +223,9 @@ decisions = []
 reason = "One loading placeholder; convention."
 
 [files."frontend/tests/security/storage-discipline.test.ts"]
-class = "rewrite"
-step = "2"
+class = "keep"
 decisions = ["D008"]
-reason = "Browser storage ban; the one browser-database exception at WI-2.6."
+reason = "Browser storage ban, with the one browser-database exception (WI-2.6)."
 
 [files."frontend/tests/security/trusted-types.test.ts"]
 class = "keep"
@@ -234,10 +233,14 @@ decisions = ["D123"]
 reason = "No Trusted Types default policy; pages stay dynamic for the nonce (SV-F8, WI-0.6)."
 
 [files."frontend/tests/security/user-vault.test.ts"]
-class = "rewrite"
-step = "2"
+class = "keep"
 decisions = ["D008", "D011"]
-reason = "Browser vault; unlock across reloads and the data key at WI-2.6."
+reason = "Browser vault: page loads, tabs, password change, sign-out (WI-2.6)."
+
+[files."frontend/tests/security/vault-crypto.test.ts"]
+class = "keep"
+decisions = ["D011", "D061", "D115"]
+reason = "The vault's formats against the shared known-answer vectors (WI-2.6)."
 
 [files."frontend/tests/security/welcome-gate.test.tsx"]
 class = "retire"
@@ -604,6 +607,11 @@ class = "rewrite"
 step = "2"
 decisions = ["D011", "D061"]
 reason = "Password hashing and HMAC separators; versioned pepper at WI-2.6."
+
+[files."tests/core/test_vault_formats.py"]
+class = "keep"
+decisions = ["D008", "D011", "D061", "D115"]
+reason = "The browser's blob formats against the shared known-answer vectors; the public recovery key (WI-2.6)."
 
 [files."tests/database/test_client.py"]
 class = "retire"

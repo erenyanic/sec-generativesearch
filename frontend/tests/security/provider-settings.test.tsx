@@ -36,16 +36,12 @@ import ProviderSettingsPage from "@/app/(app)/providers/page";
 import * as apiModule from "@/lib/api";
 import { loadProviderKeys } from "@/lib/provider-keys";
 import {
-  derivePasswordMaterial,
-  encryptVault,
   loginUser,
   resetLocalState,
-  _internals,
 } from "@/lib/user-vault";
+import { makeAccount } from "./_vault-harness";
 
 const originalFetch = globalThis.fetch;
-
-const TEST_ITERATIONS = 1_000;
 
 const CATALOGUE = {
   providers: [
@@ -60,20 +56,9 @@ const CATALOGUE = {
 // are spied directly so they never collide with the catalogue fetch
 // mock.
 async function unlockVault(): Promise<void> {
-  const saltBytes = new Uint8Array(16).fill(0x42);
-  const { kek } = await derivePasswordMaterial("pw", saltBytes, TEST_ITERATIONS);
-  const blob = await encryptVault(kek, { providers: {}, edgar: null });
-  vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue({
-    salt_m: _internals.bytesToBase64Url(saltBytes),
-    kdf_algo: "pbkdf2-sha256",
-    pbkdf2_iterations: TEST_ITERATIONS,
-  });
-  vi.spyOn(apiModule, "loginRequest").mockResolvedValue({
-    user_id: 1,
-    username: "pat",
-    ciphertext_vault: _internals.bytesToBase64Url(blob.ciphertext),
-    vault_iv: _internals.bytesToBase64Url(blob.iv),
-  });
+  const account = await makeAccount("pw", { providers: {}, edgar: null });
+  vi.spyOn(apiModule, "loginParamsRequest").mockResolvedValue(account.params);
+  vi.spyOn(apiModule, "loginRequest").mockResolvedValue(account.login);
   vi.spyOn(apiModule, "updateVaultRequest").mockResolvedValue({ updated: true });
   await loginUser("pat", "pw");
 }

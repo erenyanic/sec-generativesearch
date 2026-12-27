@@ -1494,8 +1494,36 @@ _KDF_ALGO_PATTERN = r"^(pbkdf2-sha256)$"
 # the JSON layer as base64url strings.  Length bounds defend against
 # absurdly-large declared payloads; the route layer further validates
 # decoded-length where the shape is fixed (16-byte salts, 32-byte
-# proofs, 12-byte IVs).
+# proofs, locked data keys).
 _BASE64URL_PATTERN = r"^[A-Za-z0-9_\-]+$"
+
+# The encrypted blobs of a person's vault. Each starts with the version of its
+# format (``core/vault_formats.py``), which the route checks.
+_Vault = Annotated[
+    str,
+    Field(
+        min_length=39,
+        max_length=65536,
+        pattern=_BASE64URL_PATTERN,
+        description="The vault, encrypted under the person's data key. Opaque to the server.",
+    ),
+]
+_LockedDataKey = Annotated[
+    str,
+    Field(
+        min_length=82,
+        max_length=82,
+        pattern=_BASE64URL_PATTERN,
+        description="The data key, locked with a key made from the password.",
+    ),
+]
+_VaultUnlock = Annotated[
+    str,
+    Field(
+        description="The session's piece that opens this browser's locked copy of the data "
+        "key. Useless without that copy, and gone when the session ends.",
+    ),
+]
 
 #: A username in a request body, in its one spelling before anything reads it.
 _Username = Annotated[
@@ -1557,15 +1585,34 @@ class LoginRequest(_BaseModel):
 class LoginResponse(_BaseModel):
     """Response envelope for a successful ``POST /api/auth/login``.
 
-    Carries the ciphertext + IV the browser needs to decrypt the vault
-    locally. The server cannot decrypt — the KEK was derived
+    Carries what the browser needs to open the vault locally. The server
+    cannot — the key that opens ``locked_data_key`` was derived
     client-side and never crossed the wire.
     """
 
     user_id: int
     username: str
-    ciphertext_vault: str = Field(pattern=_BASE64URL_PATTERN)
-    vault_iv: str = Field(min_length=16, max_length=16, pattern=_BASE64URL_PATTERN)
+    ciphertext_vault: _Vault
+    locked_data_key: _LockedDataKey
+    vault_unlock: _VaultUnlock
+    recovery_public_key: str | None = Field(
+        description="The organisation's public recovery key (SPKI, base64url), only in the "
+        "organisation-recoverable mode: the browser then sends a copy of the data key "
+        "locked with it to ``POST /api/auth/escrow``.",
+    )
+
+
+class VaultResponse(_BaseModel):
+    """Response of ``GET /api/auth/vault``: a page load, without a password.
+
+    Never ``locked_data_key``: a stolen session must not allow guessing at
+    the password offline.
+    """
+
+    user_id: int
+    username: str
+    ciphertext_vault: _Vault
+    vault_unlock: _VaultUnlock
 
 
 class EnrolmentCompleteRequest(_BaseModel):
@@ -1574,15 +1621,15 @@ class EnrolmentCompleteRequest(_BaseModel):
     Closes the enrolment loop: the user has visited
     ``/enrol#token=…``, typed their password twice, derived
     ``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty
-    vault, and now ships the artefacts. The route validates the token
+    vault under a new data key, and now ships the artefacts. The route validates the token
     against its pending record and creates the account.
     """
 
     token: str = Field(min_length=1, max_length=512)
     salt_m: str = Field(min_length=22, max_length=24, pattern=_BASE64URL_PATTERN)
     auth_proof: str = Field(min_length=43, max_length=44, pattern=_BASE64URL_PATTERN)
-    ciphertext_vault: str = Field(min_length=1, max_length=65536, pattern=_BASE64URL_PATTERN)
-    vault_iv: str = Field(min_length=16, max_length=16, pattern=_BASE64URL_PATTERN)
+    ciphertext_vault: _Vault
+    locked_data_key: _LockedDataKey
     kdf_algo: str = Field(pattern=_KDF_ALGO_PATTERN)
     pbkdf2_iterations: int = Field(ge=PBKDF2_ITERATIONS, le=10_000_000)
 
@@ -1606,16 +1653,16 @@ class PasswordChangeRequest(_BaseModel):
     """Body for ``POST /api/auth/password``.
 
     Atomic: validates ``auth_proof_old`` against the current
-    ``auth_hash``, then replaces ``salt_M`` / ``auth_hash`` / vault in a
-    single transaction. ``kdf_algo`` rotation is forward-only; the
-    route enforces algo monotonicity.
+    ``auth_hash``, then replaces ``salt_M``, ``auth_hash`` and the copy of
+    the data key that the password locks. The vault is not sent: its key
+    does not change. ``kdf_algo`` rotation is forward-only; the route
+    enforces algo monotonicity.
     """
 
     auth_proof_old: str = Field(min_length=43, max_length=44, pattern=_BASE64URL_PATTERN)
     salt_m: str = Field(min_length=22, max_length=24, pattern=_BASE64URL_PATTERN)
     auth_proof_new: str = Field(min_length=43, max_length=44, pattern=_BASE64URL_PATTERN)
-    ciphertext_vault: str = Field(min_length=1, max_length=65536, pattern=_BASE64URL_PATTERN)
-    vault_iv: str = Field(min_length=16, max_length=16, pattern=_BASE64URL_PATTERN)
+    locked_data_key: _LockedDataKey
     kdf_algo: str = Field(pattern=_KDF_ALGO_PATTERN)
     pbkdf2_iterations: int = Field(ge=PBKDF2_ITERATIONS, le=10_000_000)
 
@@ -1624,6 +1671,7 @@ class PasswordChangeResponse(_BaseModel):
     """Response envelope for a successful password change."""
 
     rotated: bool
+    vault_unlock: _VaultUnlock
 
 
 class SignOutEverywhereResponse(_BaseModel):
@@ -1636,12 +1684,35 @@ class VaultUpdateRequest(_BaseModel):
     """Body for ``POST /api/auth/vault`` — re-upload an updated ciphertext.
 
     Used by the provider-key write path and the EDGAR-identity update
-    path. The IV is fresh per call (the client never reuses an IV
-    against a given key — load-bearing for AES-GCM security).
+    path. The nonce inside the blob is fresh per call (the client never
+    reuses one against a given key — load-bearing for AES-GCM security).
     """
 
-    ciphertext_vault: str = Field(min_length=1, max_length=65536, pattern=_BASE64URL_PATTERN)
-    vault_iv: str = Field(min_length=16, max_length=16, pattern=_BASE64URL_PATTERN)
+    ciphertext_vault: _Vault
+    replaces: str = Field(
+        min_length=16,
+        max_length=16,
+        pattern=_BASE64URL_PATTERN,
+        description="The nonce (bytes 1 to 12) of the vault this one was made from. If the "
+        "stored vault is another by now, the answer is ``409 vault_changed``.",
+    )
+
+
+class EscrowCopyRequest(_BaseModel):
+    """Body for ``POST /api/auth/escrow``."""
+
+    escrow_data_key: str = Field(
+        min_length=556,
+        max_length=1410,
+        pattern=_BASE64URL_PATTERN,
+        description="The data key, locked with the organisation's public recovery key.",
+    )
+
+
+class EscrowCopyResponse(_BaseModel):
+    """Response envelope for a stored escrow copy."""
+
+    stored: bool
 
 
 class VaultUpdateResponse(_BaseModel):

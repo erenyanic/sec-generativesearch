@@ -45,7 +45,7 @@ from sec_generative_search.config.settings import DatabaseSettings, reload_setti
 from sec_generative_search.core.exceptions import DatabaseError, DatabaseUnavailableError
 from sec_generative_search.core.user_auth import SALT_BYTES
 from sec_generative_search.database import postgres
-from tests.conftest import PostgresDatabase, enrol_account
+from tests.conftest import LOCKED_KEY, PostgresDatabase, enrol_account, vault_blob
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D074")]
 
@@ -304,7 +304,7 @@ def client(
     with TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     ) as test_client:
-        enrol_account(app.state.user_store, auth_proof=_PROOF, ciphertext_vault=b"ct")
+        enrol_account(app.state.user_store, auth_proof=_PROOF)
         app.state.encrypted_credential_store.set("__admin__", "openai", _STORED_KEY)
         yield test_client
 
@@ -319,14 +319,14 @@ _PLAN = {
     "intent": "find revenue",
     "suggested_answer_mode": "concise",
 }
-_VAULT = {"ciphertext_vault": _b64(b"new"), "vault_iv": _b64(b"j" * 12)}
+_VAULT = {"ciphertext_vault": _b64(vault_blob(b"new")), "replaces": _b64(b"i" * 12)}
 _PASSWORD = {
     "auth_proof_old": _b64(_PROOF),
     "auth_proof_new": _b64(b"n" * 32),
     "salt_m": _b64(b"t" * SALT_BYTES),
     "kdf_algo": "pbkdf2-sha256",
     "pbkdf2_iterations": 600_000,
-    **_VAULT,
+    "locked_data_key": _b64(LOCKED_KEY),
 }
 _LOGIN = {"username": "alice", "auth_proof": _b64(_PROOF)}
 # Every kind of route that needs PostgreSQL.  The three answer routes read the stored key
@@ -339,6 +339,7 @@ _NEEDS_THE_DATABASE: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/auth/login-params", {"username": "alice"}),
     ("POST", "/api/auth/login", _LOGIN),
     ("POST", "/api/auth/login", {**_LOGIN, "auth_proof": _b64(b"wrong" * 6 + b"xx")}),
+    ("GET", "/api/auth/vault", None),
     ("POST", "/api/auth/vault", _VAULT),
     ("POST", "/api/auth/password", _PASSWORD),
     ("POST", "/api/session/edgar", {"name": "Ada", "email": "ada@example.com"}),
@@ -600,7 +601,7 @@ def test_an_outage_while_the_user_store_opens_refuses_the_start(
     app_module = importlib.import_module("sec_generative_search.api.app")
     closed: list[bool] = []
 
-    def unreachable(_registry: object) -> None:
+    def unreachable(_registry: object, **_kwargs: object) -> None:
         raise DatabaseUnavailableError("Failed to count users")
 
     clean_env.chdir(tmp_path)

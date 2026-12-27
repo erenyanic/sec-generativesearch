@@ -193,6 +193,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/escrow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Store the copy of the data key locked for the organisation
+         * @description Refused unless the organisation-recoverable mode is on (D61, D134).
+         *
+         *     The server cannot open the copy. It checks that it was made for the current key.
+         */
+        post: operations["store_escrow_copy_api_auth_escrow_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/login": {
         parameters: {
             query?: never;
@@ -258,10 +280,11 @@ export interface paths {
         put?: never;
         /**
          * Atomic password change
-         * @description Validate ``auth_proof_old``, then atomically rotate salt + hash + vault.
+         * @description Validate ``auth_proof_old``, then replace salt, hash and the locked data key.
          *
-         *     Every session of the account ends with the change (D2); this browser gets a
-         *     new one, so the person who changed the password stays signed in.
+         *     The vault is not touched (D11). Every session of the account ends with the
+         *     change (D2), and every browser's copy of the data key with it; this browser
+         *     gets a new session, so the person who changed the password stays signed in.
          */
         post: operations["change_password_api_auth_password_post"];
         delete?: never;
@@ -321,17 +344,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * The encrypted vault and what unlocks this browser's copy of its key
+         * @description What a page load needs to go on without a password (D8).
+         *
+         *     Sets the same session ID in a fresh cookie, because browsers forget one after
+         *     400 days whatever the server's limit is (D130). An absolute limit is not
+         *     extended: the cookie gets only the time that is left.
+         */
+        get: operations["read_vault_api_auth_vault_get"];
         put?: never;
         /**
-         * Re-upload an updated vault ciphertext blob
-         * @description Replace the ciphertext + IV under the active session's user_id.
+         * Replace the vault, unless it changed since it was read
+         * @description Replace the vault of the active session's account.
          *
          *     The route is the seam for the provider-key write path AND the
          *     EDGAR-identity update path: both flow through "decrypt vault →
-         *     mutate → re-encrypt → upload". The IV is fresh per call (load-
-         *     bearing for AES-GCM security — IV reuse against the same key
-         *     breaks confidentiality and integrity).
+         *     mutate → re-encrypt → upload". Another tab or browser may have done
+         *     the same meanwhile; then nothing is written and the browser starts
+         *     again from the newer vault.
          */
         post: operations["update_vault_api_auth_vault_post"];
         delete?: never;
@@ -1324,24 +1355,30 @@ export interface components {
          *     Closes the enrolment loop: the user has visited
          *     ``/enrol#token=…``, typed their password twice, derived
          *     ``salt_M``/``auth_proof``/``kek`` client-side, encrypted an empty
-         *     vault, and now ships the artefacts. The route validates the token
+         *     vault under a new data key, and now ships the artefacts. The route validates the token
          *     against its pending record and creates the account.
          */
         EnrolmentCompleteRequest: {
             /** Auth Proof */
             auth_proof: string;
-            /** Ciphertext Vault */
+            /**
+             * Ciphertext Vault
+             * @description The vault, encrypted under the person's data key. Opaque to the server.
+             */
             ciphertext_vault: string;
             /** Kdf Algo */
             kdf_algo: string;
+            /**
+             * Locked Data Key
+             * @description The data key, locked with a key made from the password.
+             */
+            locked_data_key: string;
             /** Pbkdf2 Iterations */
             pbkdf2_iterations: number;
             /** Salt M */
             salt_m: string;
             /** Token */
             token: string;
-            /** Vault Iv */
-            vault_iv: string;
         };
         /**
          * EnrolmentCompleteResponse
@@ -1360,6 +1397,25 @@ export interface components {
             user_id: number;
             /** Username */
             username: string;
+        };
+        /**
+         * EscrowCopyRequest
+         * @description Body for ``POST /api/auth/escrow``.
+         */
+        EscrowCopyRequest: {
+            /**
+             * Escrow Data Key
+             * @description The data key, locked with the organisation's public recovery key.
+             */
+            escrow_data_key: string;
+        };
+        /**
+         * EscrowCopyResponse
+         * @description Response envelope for a stored escrow copy.
+         */
+        EscrowCopyResponse: {
+            /** Stored */
+            stored: boolean;
         };
         /**
          * FilingListResponse
@@ -1654,19 +1710,35 @@ export interface components {
          * LoginResponse
          * @description Response envelope for a successful ``POST /api/auth/login``.
          *
-         *     Carries the ciphertext + IV the browser needs to decrypt the vault
-         *     locally. The server cannot decrypt — the KEK was derived
+         *     Carries what the browser needs to open the vault locally. The server
+         *     cannot — the key that opens ``locked_data_key`` was derived
          *     client-side and never crossed the wire.
          */
         LoginResponse: {
-            /** Ciphertext Vault */
+            /**
+             * Ciphertext Vault
+             * @description The vault, encrypted under the person's data key. Opaque to the server.
+             */
             ciphertext_vault: string;
+            /**
+             * Locked Data Key
+             * @description The data key, locked with a key made from the password.
+             */
+            locked_data_key: string;
+            /**
+             * Recovery Public Key
+             * @description The organisation's public recovery key (SPKI, base64url), only in the organisation-recoverable mode: the browser then sends a copy of the data key locked with it to ``POST /api/auth/escrow``.
+             */
+            recovery_public_key: string | null;
             /** User Id */
             user_id: number;
             /** Username */
             username: string;
-            /** Vault Iv */
-            vault_iv: string;
+            /**
+             * Vault Unlock
+             * @description The session's piece that opens this browser's locked copy of the data key. Useless without that copy, and gone when the session ends.
+             */
+            vault_unlock: string;
         };
         /**
          * MachineTokenCreateRequest
@@ -1864,25 +1936,27 @@ export interface components {
          * @description Body for ``POST /api/auth/password``.
          *
          *     Atomic: validates ``auth_proof_old`` against the current
-         *     ``auth_hash``, then replaces ``salt_M`` / ``auth_hash`` / vault in a
-         *     single transaction. ``kdf_algo`` rotation is forward-only; the
-         *     route enforces algo monotonicity.
+         *     ``auth_hash``, then replaces ``salt_M``, ``auth_hash`` and the copy of
+         *     the data key that the password locks. The vault is not sent: its key
+         *     does not change. ``kdf_algo`` rotation is forward-only; the route
+         *     enforces algo monotonicity.
          */
         PasswordChangeRequest: {
             /** Auth Proof New */
             auth_proof_new: string;
             /** Auth Proof Old */
             auth_proof_old: string;
-            /** Ciphertext Vault */
-            ciphertext_vault: string;
             /** Kdf Algo */
             kdf_algo: string;
+            /**
+             * Locked Data Key
+             * @description The data key, locked with a key made from the password.
+             */
+            locked_data_key: string;
             /** Pbkdf2 Iterations */
             pbkdf2_iterations: number;
             /** Salt M */
             salt_m: string;
-            /** Vault Iv */
-            vault_iv: string;
         };
         /**
          * PasswordChangeResponse
@@ -1891,6 +1965,11 @@ export interface components {
         PasswordChangeResponse: {
             /** Rotated */
             rotated: boolean;
+            /**
+             * Vault Unlock
+             * @description The session's piece that opens this browser's locked copy of the data key. Useless without that copy, and gone when the session ends.
+             */
+            vault_unlock: string;
         };
         /**
          * ProviderHealthResponse
@@ -2624,18 +2703,47 @@ export interface components {
             type: string;
         };
         /**
+         * VaultResponse
+         * @description Response of ``GET /api/auth/vault``: a page load, without a password.
+         *
+         *     Never ``locked_data_key``: a stolen session must not allow guessing at
+         *     the password offline.
+         */
+        VaultResponse: {
+            /**
+             * Ciphertext Vault
+             * @description The vault, encrypted under the person's data key. Opaque to the server.
+             */
+            ciphertext_vault: string;
+            /** User Id */
+            user_id: number;
+            /** Username */
+            username: string;
+            /**
+             * Vault Unlock
+             * @description The session's piece that opens this browser's locked copy of the data key. Useless without that copy, and gone when the session ends.
+             */
+            vault_unlock: string;
+        };
+        /**
          * VaultUpdateRequest
          * @description Body for ``POST /api/auth/vault`` — re-upload an updated ciphertext.
          *
          *     Used by the provider-key write path and the EDGAR-identity update
-         *     path. The IV is fresh per call (the client never reuses an IV
-         *     against a given key — load-bearing for AES-GCM security).
+         *     path. The nonce inside the blob is fresh per call (the client never
+         *     reuses one against a given key — load-bearing for AES-GCM security).
          */
         VaultUpdateRequest: {
-            /** Ciphertext Vault */
+            /**
+             * Ciphertext Vault
+             * @description The vault, encrypted under the person's data key. Opaque to the server.
+             */
             ciphertext_vault: string;
-            /** Vault Iv */
-            vault_iv: string;
+            /**
+             * Replaces
+             * @description The nonce (bytes 1 to 12) of the vault this one was made from. If the stored vault is another by now, the answer is ``409 vault_changed``.
+             */
+            replaces: string;
         };
         /**
          * VaultUpdateResponse
@@ -2674,6 +2782,8 @@ export type EdgarIdentityRegisterResponse = components['schemas']['EdgarIdentity
 export type EdgarIdentityRequest = components['schemas']['EdgarIdentityRequest'];
 export type EnrolmentCompleteRequest = components['schemas']['EnrolmentCompleteRequest'];
 export type EnrolmentCompleteResponse = components['schemas']['EnrolmentCompleteResponse'];
+export type EscrowCopyRequest = components['schemas']['EscrowCopyRequest'];
+export type EscrowCopyResponse = components['schemas']['EscrowCopyResponse'];
 export type FilingListResponse = components['schemas']['FilingListResponse'];
 export type FilingSchema = components['schemas']['FilingSchema'];
 export type GpuStatusResponse = components['schemas']['GpuStatusResponse'];
@@ -2719,6 +2829,7 @@ export type TaskStatusResponse = components['schemas']['TaskStatusResponse'];
 export type TokenPermission = components['schemas']['TokenPermission'];
 export type TokenUsageSchema = components['schemas']['TokenUsageSchema'];
 export type ValidationError = components['schemas']['ValidationError'];
+export type VaultResponse = components['schemas']['VaultResponse'];
 export type VaultUpdateRequest = components['schemas']['VaultUpdateRequest'];
 export type VaultUpdateResponse = components['schemas']['VaultUpdateResponse'];
 export type $defs = Record<string, never>;
@@ -2990,6 +3101,39 @@ export interface operations {
             };
         };
     };
+    store_escrow_copy_api_auth_escrow_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EscrowCopyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EscrowCopyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     login_api_auth_login_post: {
         parameters: {
             query?: never;
@@ -3127,6 +3271,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignOutEverywhereResponse"];
+                };
+            };
+        };
+    };
+    read_vault_api_auth_vault_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VaultResponse"];
                 };
             };
         };

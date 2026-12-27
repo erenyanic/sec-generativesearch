@@ -8,16 +8,19 @@
 //
 // Lifecycle
 // ---------
-//   - Mount: probe the sign-in by hitting `/api/auth/login-params` for
-//     `__probe__`. A failure shows its message above the form. The app never
-//     opens without an account, because the backend refuses every page's
-//     requests without one (rule A).
-//   - Busy: the probe met "too many requests". Asks the person to slow down
-//     instead of showing a sign-in form that would fail the same way (D4).
+//   - Mount: open the vault again with this browser's copy of its key
+//     (`restoreVault`, D8). If that takes a sign-in, probe it by hitting
+//     `/api/auth/login-params` for `__probe__`. A failure shows its message
+//     above the form. The app never opens without an account, because the
+//     backend refuses every page's requests without one (rule A).
+//   - Retry: the server answered "too many requests" (D4), or could not say
+//     whether the session is alive (D74). Asks to try again instead of showing
+//     a sign-in form to somebody who may be signed in.
 //   - Locked: render the username + password form. Submission derives
-//     `auth_proof` + KEK in the tab, POSTs `/api/auth/login`, decrypts
-//     the vault, and hydrates the in-memory cache. The password React
-//     state is wiped the moment `loginUser` resolves.
+//     `auth_proof` + KEK in the tab, POSTs `/api/auth/login`, opens the
+//     data key and the vault, and hydrates the in-memory cache. The password
+//     React state is wiped the moment `loginUser` resolves. The form also
+//     comes back when the session ends while the page is open.
 //   - Unlocked: render children. The unlocked status is derived from
 //     the user-vault subscription at render time — no shadow state.
 //
@@ -26,7 +29,7 @@
 // The password is consumed once by `loginUser` (which feeds it into
 // PBKDF2 client-side) and then dropped — both via the cleared React
 // state AND by the function never holding a long-lived reference. The
-// derived KEK is held by `user-vault.ts` only.
+// derived KEK lives only as long as that call.
 
 import Link from "next/link";
 import {
@@ -44,13 +47,14 @@ import { ApiError, loginParamsRequest } from "@/lib/api";
 import {
   isUnlocked,
   loginUser,
+  restoreVault,
   snapshot,
   subscribe,
 } from "@/lib/user-vault";
 
 // `unlocked` is derived from the vault subscription at render time,
 // so this enum carries only the states that come from the probe.
-type ProbeStatus = "probing" | "busy" | "locked";
+type ProbeStatus = "probing" | "retry" | "locked";
 
 interface LoginGateProps {
   children: ReactNode;
@@ -81,11 +85,32 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
   const passwordFieldId = useId();
 
   // ---------------------------------------------------------------------
-  // Probe: figure out whether signing in is available.
+  // Open the vault again, or figure out whether signing in is available.
   // ---------------------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
+    const fail = (status: ProbeStatus, exc: unknown): void => {
+      if (cancelled) {
+        return;
+      }
+      setProbe(status);
+      setErrorMessage(
+        exc instanceof ApiError ? exc.message : "Could not reach the backend.",
+      );
+    };
     void (async () => {
+      try {
+        if (await restoreVault()) {
+          // Behind the open app: what to show if the vault locks later.
+          if (!cancelled) {
+            setProbe("locked");
+          }
+          return;
+        }
+      } catch (exc) {
+        fail("retry", exc);
+        return;
+      }
       try {
         // Username is the literal "__probe__"; the backend returns a
         // deterministic decoy salt for unknown usernames, so a 200 is
@@ -95,17 +120,10 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
           setProbe("locked");
         }
       } catch (exc) {
-        if (cancelled) {
-          return;
-        }
         // Locked, with the reason, so the operator can see what is wrong.
-        setProbe(
-          exc instanceof ApiError && exc.status === 429 ? "busy" : "locked",
-        );
-        setErrorMessage(
-          exc instanceof ApiError
-            ? exc.message
-            : "Could not reach the backend.",
+        fail(
+          exc instanceof ApiError && exc.status === 429 ? "retry" : "locked",
+          exc,
         );
       }
     })();
@@ -168,7 +186,7 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
     );
   }
 
-  if (probe === "busy") {
+  if (probe === "retry") {
     return (
       <main className="flex min-h-screen items-center justify-center px-6">
         <div className="w-full max-w-md space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow">
@@ -204,8 +222,8 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
         <header className="space-y-1">
           <h1 className="text-lg font-semibold tracking-tight">Sign in</h1>
           <p className="text-sm text-slate-600">
-            Your password unlocks your provider keys + EDGAR identity in
-            this tab. The server never sees the password.
+            Your password unlocks your provider keys and EDGAR identity on
+            this browser until you sign out. The server never sees the password.
           </p>
         </header>
 

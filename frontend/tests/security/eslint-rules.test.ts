@@ -40,13 +40,11 @@ describe("ESLint XSS-hygiene rules", () => {
 
   it("bans localStorage via no-restricted-globals", () => {
     expect(eslintSource).toContain(`"no-restricted-globals"`);
-    expect(eslintSource).toMatch(/name:\s*"localStorage"/);
+    expect(eslintSource).toMatch(/BANNED_STORAGE = \[[^\]]*"localStorage"/);
   });
 
   it("bans window.localStorage via no-restricted-properties", () => {
     expect(eslintSource).toContain(`"no-restricted-properties"`);
-    expect(eslintSource).toMatch(
-      /object:\s*"window"[\s\S]+?property:\s*"localStorage"/,
-    );
+    expect(eslintSource).toMatch(/object:\s*"window", property/);
   });
 });

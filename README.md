@@ -286,7 +286,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 The image ships CUDA torch because the on-device embedder is meant to run on a GPU; the stack reserves one NVIDIA GPU, which needs the NVIDIA Container Toolkit. For a CPU-only host, add `-f deploy/docker-compose.cpu.yml` (CPU torch, no reservation); embedding on a CPU is slow. `HF_TOKEN` is needed because the default embedding model is gated.
 
-The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_column_master_key` (it encrypts the stored provider keys: keep a copy apart from database backups), `api_auth_pepper`, and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects, or without the column master key. Only the API holds that key; the `migrate` job never does.
+The Compose stack reads its secrets from files in `deploy/secrets/` (git-ignored). `deploy/create-secrets.sh` creates them with random values and never changes an existing one: `db_column_master_key` (it encrypts the stored provider keys and part of every sign-in: keep a copy apart from database backups), `api_auth_pepper` (the operations guide says how to replace it), and one password per PostgreSQL role (`db_owner_password`, `db_app_password`, `db_maintenance_password`). The header of [`deploy/docker-compose.yml`](deploy/docker-compose.yml) lists the rest of what it needs, and the label SELinux hosts need with Podman. PostgreSQL publishes no port and sits on a network that only the API and the `migrate` job join. On every start the `migrate` job applies any new schema migrations, as the role that owns the database, and exits; then the API starts. The API connects as a role that can read and write rows but not change the schema, and refuses to start when the schema is at another version than the release expects, or without the column master key. Only the API holds that key; the `migrate` job never does.
 
 All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, the API image's hash-pinned dependency lock (`requirements.txt`) and the test and lint tools' lock (`requirements-dev.txt`), both recompiled with `compile-locks.sh` whenever `pyproject.toml` dependencies change, the Compose + nginx stack (`docker-compose.yml`, `nginx/`), the PostgreSQL role script (`postgres/`), and the Grafana dashboard (`grafana/`).
 
@@ -300,17 +300,18 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault; admins see all tasks. |
 | Access tokens for machines: one permission each, stored as a hash, revocable   | A monitoring server reads the metrics and nothing else; a copy of the token table opens nothing.     |
 | Two-tier API key (`API_KEY` + `API_ADMIN_KEY`), on top of the account          | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
-| Per-user vault (PBKDF2 → HKDF → AES-GCM)                                      | The server never holds your password or key-encryption key; provider keys are encrypted client-side. |
-| Stored provider keys column-encrypted (AES-256-GCM, envelope keys)            | A database dump, backup or SQL read without the master-key file yields no stored provider key.       |
+| Per-user vault under a random data key (AES-256-GCM), encrypted in the browser | The server stores only the encrypted vault and locked copies of its key; it never sees the password.  |
+| Vault unlock split between browser and session                                | Neither the browser's copy nor the session table opens a vault alone; ending the session ends it.    |
+| Stored provider keys and password-locked vault keys column-encrypted (AES-256-GCM, envelope keys) | A dump, backup or SQL read without the master-key file yields no provider key and no way to test passwords. |
 | Queries and chat never persisted                                              | No on-disk record of which companies you researched or what you asked.                               |
 | `sanitize_retrieved_context()` + `<UNTRUSTED_FILING_CONTEXT>` delimiters      | Defence-in-depth against prompt injection carried inside filing text.                                |
 | Citation integrity                                                            | Every citation must resolve to a retrieved chunk; unknown indices are dropped, never invented.       |
-| Per-request CSP nonce + Trusted Types; `localStorage`/`sessionStorage` banned | XSS-to-key-exfiltration in the browser tier.                                                         |
+| Per-request CSP nonce + Trusted Types; nothing stored in the browser but one locked key copy | XSS-to-key-exfiltration in the browser tier.                                          |
 | Per-session EDGAR identity                                                    | Prevents shared-identity rate-limit collapse in multi-tenant deployments.                            |
 | Server-side sessions, stored as hashes; cross-site origin check                | A copy of the session table signs nobody in; another site cannot act with a signed-in browser.       |
 | Content-free correlation IDs and metric labels                                | Ticker, query, and `session_id` never reach a log aggregator or metrics axis.                        |
 
-**Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. Column encryption protects the stored provider keys in a stolen database or backup, not on a compromised host, where the master-key file sits and the key is in memory; the other tables rely on the server's disk encryption, an install requirement. A malicious browser extension can read the in-memory vault. HTTPS and host security are prerequisites, not features.
+**Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. Column encryption protects the stored provider keys in a stolen database or backup, not on a compromised host, where the master-key file sits and the key is in memory; the other tables rely on the server's disk encryption, an install requirement. The vault stays open in a signed-in browser until sign-out, so whoever uses that browser, or a malicious extension in it, can read it. HTTPS and host security are prerequisites, not features.
 
 ---
 
@@ -368,7 +369,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3198 tests, of which 1477 are security-regression locks (`@pytest.mark.security`), and 507 more that need PostgreSQL, 394 of them security locks. **Frontend:** 363 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3220 tests, of which 1498 are security-regression locks (`@pytest.mark.security`), and 537 more that need PostgreSQL, 424 of them security locks. **Frontend:** 395 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

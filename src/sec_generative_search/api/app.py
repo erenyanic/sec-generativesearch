@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -81,6 +82,7 @@ from sec_generative_search.core.exceptions import (
 )
 from sec_generative_search.core.logging import get_logger
 from sec_generative_search.core.types import EmbedderStamp
+from sec_generative_search.core.vault_formats import load_recovery_public_key
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
 from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.credentials import EncryptedCredentialStore
@@ -150,12 +152,12 @@ async def _warm_embedder(embedder: object, model_name: str) -> None:
         ) from exc
 
 
-# How often old rate-limit windows are deleted.
+# How often old rate-limit windows and expired sessions are deleted.
 _CLEAN_UP_SECONDS = 60
 
 
-async def _clean_up_rate_counters(counters: RateCounterStore) -> None:
-    """Delete old rate-limit windows once a minute, for as long as the API runs (D25).
+async def _clean_up(counters: RateCounterStore, sessions: SessionStore) -> None:
+    """Delete old rate-limit windows (D25) and expired sessions (D8), once a minute.
 
     An outage skips a turn; the rows wait for the next one.
     """
@@ -163,8 +165,9 @@ async def _clean_up_rate_counters(counters: RateCounterStore) -> None:
         await asyncio.sleep(_CLEAN_UP_SECONDS)
         try:
             await run_check(counters.clean_up)
+            await run_check(sessions.delete_expired)
         except DatabaseError as exc:
-            logger.warning("Old rate-limit counters were not deleted: %s", exc.details)
+            logger.warning("Old counters or sessions were not deleted: %s", exc.details)
 
 
 @asynccontextmanager
@@ -173,6 +176,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     Order is load-bearing:
 
+    0. The organisation's public recovery key, if one is configured.
     1. Embedder — fails early on missing admin env var; optionally
        warmed (``EMBEDDING_WARM_ON_BOOT``), failing the boot on error.
     2. ``EmbedderStamp`` from the registry — the storage seal.
@@ -193,6 +197,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """
     settings = get_settings()
     logger.info("SEC-GenerativeSearch API starting up (v%s)", __version__)
+
+    # 0. The organisation's public recovery key, if configured: refuses to start on
+    # a file that is not one, above all on a private key.
+    recovery_key_file = settings.api.recovery_public_key_file
+    recovery_public_key = (
+        load_recovery_public_key(Path(recovery_key_file)) if recovery_key_file else None
+    )
 
     # 1. Embedder — administrative selection, default-env resolver only.
     embedder = build_embedder(settings.embedding)
@@ -267,7 +278,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # user-tier route then answers 503 ``user_tier_disabled``.
     user_store: UserStore | None = None
     try:
-        user_store = UserStore(registry)
+        user_store = UserStore(registry, key_ring=key_ring)
     except DatabaseUnavailableError:
         # An outage now must not turn sign-in off until the next restart (D74).
         close_process_pool()
@@ -317,6 +328,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.edgar_identity_store = edgar_identity_store
     app.state.encrypted_credential_store = encrypted_store
     app.state.user_store = user_store
+    app.state.recovery_public_key = recovery_public_key
+    # Until step 3's settings hold the admin's choice, the mode is Private (D134).
+    app.state.organisation_recoverable = False
     app.state.task_manager = task_manager
 
     logger.info(
@@ -338,7 +352,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         context_label="startup",
     )
 
-    clean_up = asyncio.create_task(_clean_up_rate_counters(rate_counters))
+    clean_up = asyncio.create_task(_clean_up(rate_counters, session_store))
     try:
         yield
     finally:

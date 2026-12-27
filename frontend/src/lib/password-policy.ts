@@ -6,7 +6,8 @@
 // changes their own browser's code, whose own vault is all that would suffer.
 //
 // The password also locks the vault. Somebody who steals the database and the
-// pepper can guess at both offline, so length is the protection that counts.
+// server's secret files can guess at both offline, so length is the protection that
+// counts.
 // There are no rules about digits or symbols.
 
 import { COMMON_PASSWORDS } from "@/lib/common-passwords";

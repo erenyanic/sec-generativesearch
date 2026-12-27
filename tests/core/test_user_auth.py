@@ -23,6 +23,7 @@ from sec_generative_search.core.user_auth import (
     decoy_salt,
     derive_auth_hash,
     mint_enrolment_token,
+    parse_peppers,
     verify_auth_hash,
     verify_enrolment_token,
 )
@@ -62,6 +63,45 @@ class TestDeriveAuthHash:
         """Empty string from a stripped pepper file must fail loud, not HMAC under ``b''``."""
         with pytest.raises(ConfigurationError, match="API_AUTH_PEPPER"):
             derive_auth_hash(b"proof", "")
+
+
+@pytest.mark.security
+@pytest.mark.decision("D61")
+class TestParsePeppers:
+    """The pepper file (D61): one pepper per line, the highest version in use."""
+
+    def test_a_file_from_create_secrets_is_version_1(self) -> None:
+        peppers = parse_peppers("0123abcd\n")
+        assert (peppers.current_version, peppers.current) == (1, "0123abcd")
+
+    def test_a_new_line_takes_over_and_the_old_one_stays(self) -> None:
+        for text in ("old\n2:new\n", "  2: new \r\n\n1:old"):
+            peppers = parse_peppers(text)
+            assert (peppers.current_version, peppers.current) == (2, "new")
+            assert dict(peppers.by_version) == {1: "old", 2: "new"}
+
+    def test_versions_go_by_number_not_by_position_or_text(self) -> None:
+        assert parse_peppers("10:ten\n9:nine").current == "ten"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "",
+            " \n ",
+            "2:",
+            "decoy-a\ndecoy-b",
+            "decoy-a\n1:decoy-b",
+            "2:decoy\n02:decoy",
+            "0:decoy",
+        ],
+    )
+    def test_a_doubtful_file_is_refused_without_quoting_it(self, text: str) -> None:
+        with pytest.raises(ValueError) as caught:
+            parse_peppers(text)
+        assert "decoy" not in str(caught.value)
+
+    def test_no_pepper_is_in_a_repr(self) -> None:
+        assert "decoy" not in repr(parse_peppers("decoy\n2:decoy-two"))
 
 
 @pytest.mark.security

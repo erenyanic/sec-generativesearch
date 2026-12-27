@@ -29,7 +29,7 @@ from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import PostgresDatabase, enrol_account, sign_in, signed_in
+from tests.conftest import KEY_RING, PostgresDatabase, enrol_account, sign_in, signed_in
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D45")]
 
@@ -228,7 +228,7 @@ def app(
     app.state.session_store = SessionStore(registry)
     app.state.machine_tokens = MachineTokenStore(registry)
     app.state.rate_counters = RateCounterStore(registry)
-    app.state.user_store = UserStore(registry)
+    app.state.user_store = UserStore(registry, key_ring=KEY_RING)
     yield app
     reload_settings()
 
