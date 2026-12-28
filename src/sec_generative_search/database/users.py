@@ -124,6 +124,7 @@ from sec_generative_search.core.user_auth import (
     verify_auth_hash,
     verify_enrolment_token,
 )
+from sec_generative_search.database.chats import set_chats_aside
 from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
@@ -540,6 +541,8 @@ class UserStore:
                         raise EnrolmentTokenError("The account no longer exists.")
                     # Whoever knew the old password is signed out everywhere.
                     end_sessions_of(conn, int(row[0]))
+                    # The new key opens none of the chats. They wait for the old password.
+                    set_chats_aside(conn, int(row[0]), datetime.now(UTC))
                 else:
                     row = conn.execute(
                         "INSERT INTO users (username, role, ciphertext_vault) "
@@ -645,7 +648,7 @@ class UserStore:
         return changed
 
     def delete_user(self, user_id: int) -> bool:
-        """Hard delete an account: its password, vault, sessions and any
+        """Hard delete an account: its password, vault, chats, sessions and any
         pending link go too.
 
         Operator-driven via ``DELETE /api/admin/users/{id}`` — the wipe

@@ -1389,8 +1389,8 @@ def chat(
     Each turn streams the answer via
     :meth:`RAGOrchestrator.generate_stream` and renders citations
     afterwards.  Conversation history is kept **in process memory only**
-    (``ConversationTurn`` is never persisted — chat history persistence
-    is out of scope by design).
+    and is gone when the command ends: stored chats are encrypted with a key
+    that only a person's browser has (``/api/chats``).
 
     Examples:
 
@@ -1454,7 +1454,7 @@ def chat(
     llm = _build_llm(registry, provider_name)
     orchestrator = RAGOrchestrator(retrieval=retrieval, llm=llm)
 
-    # In-memory history.  Never persisted, never logged, cleared on
+    # In-memory history.  Never stored, never logged, cleared on
     # ``/clear`` and dropped entirely when the process exits.
     history: list[ConversationTurn] = []
 

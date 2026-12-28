@@ -289,6 +289,21 @@ describe("path allow-list", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  it("[D10] lets a person's own chats through", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
+    const cookies = { [ADMIN_SESSION_COOKIE]: id };
+    for (const [method, segments] of [
+      ["GET", ["chats"]],
+      ["DELETE", ["chats", "x"]],
+      ["POST", ["chats", "x", "turns"]],
+    ] as const) {
+      expect((await callHandler(method, [...segments], { cookies })).status).toBe(200);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
   it("forwards auth/* routes to the backend /api/auth/* path", async () => {
     const fetchMock = vi.fn(
       async () => new Response("{}", { status: 200 }),

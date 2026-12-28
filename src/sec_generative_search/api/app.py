@@ -57,6 +57,7 @@ from sec_generative_search.api.middleware import (
 )
 from sec_generative_search.api.routes.auth import router as auth_router
 from sec_generative_search.api.routes.catalogue import router as catalogue_router
+from sec_generative_search.api.routes.chats import router as chats_router
 from sec_generative_search.api.routes.demo import router as demo_router
 from sec_generative_search.api.routes.filings import router as filings_router
 from sec_generative_search.api.routes.health import router as health_router
@@ -81,9 +82,11 @@ from sec_generative_search.core.exceptions import (
     DatabaseUnavailableError,
 )
 from sec_generative_search.core.logging import get_logger
+from sec_generative_search.core.security import ChatHistoryMode
 from sec_generative_search.core.types import EmbedderStamp
 from sec_generative_search.core.vault_formats import load_recovery_public_key
 from sec_generative_search.database import ChromaDBClient, FilingStore, MetadataRegistry
+from sec_generative_search.database.chats import ChatStore
 from sec_generative_search.database.column_keys import process_key_ring
 from sec_generative_search.database.credentials import EncryptedCredentialStore
 from sec_generative_search.database.machine_tokens import MachineTokenStore
@@ -156,8 +159,9 @@ async def _warm_embedder(embedder: object, model_name: str) -> None:
 _CLEAN_UP_SECONDS = 60
 
 
-async def _clean_up(counters: RateCounterStore, sessions: SessionStore) -> None:
-    """Delete old rate-limit windows (D25) and expired sessions (D8), once a minute.
+async def _clean_up(counters: RateCounterStore, sessions: SessionStore, chats: ChatStore) -> None:
+    """Delete old rate-limit windows (D25), expired sessions (D8) and the chats of
+    passwords that nobody remembered in time, once a minute.
 
     An outage skips a turn; the rows wait for the next one.
     """
@@ -166,8 +170,9 @@ async def _clean_up(counters: RateCounterStore, sessions: SessionStore) -> None:
         try:
             await run_check(counters.clean_up)
             await run_check(sessions.delete_expired)
+            await run_check(chats.delete_expired)
         except DatabaseError as exc:
-            logger.warning("Old counters or sessions were not deleted: %s", exc.details)
+            logger.warning("Old counters, sessions or chats were not deleted: %s", exc.details)
 
 
 @asynccontextmanager
@@ -194,6 +199,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
        ``RateCounterStore``, the rate-limit counters.
     8. ``EncryptedCredentialStore`` — optional, gated by settings.
     9. ``UserStore`` — the user tier, on the pool.
+    10. ``ChatStore`` — the chat history, on the pool.
     """
     settings = get_settings()
     logger.info("SEC-GenerativeSearch API starting up (v%s)", __version__)
@@ -289,6 +295,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         user_store = None
 
+    # 10. Everybody's chat history, encrypted by their browsers (D10).
+    chat_store = ChatStore(registry)
+
     # Background ingestion TaskManager. The fetcher / orchestrator chain
     # is built fresh per app — both are stateless apart from the
     # process-global ``edgar.set_identity`` mutation, which the manager
@@ -328,9 +337,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.edgar_identity_store = edgar_identity_store
     app.state.encrypted_credential_store = encrypted_store
     app.state.user_store = user_store
+    app.state.chat_store = chat_store
     app.state.recovery_public_key = recovery_public_key
-    # Until step 3's settings hold the admin's choice, the mode is Private (D134).
-    app.state.organisation_recoverable = False
+    # Until step 3's settings hold the admin's choice (D134).
+    app.state.chat_history_mode = ChatHistoryMode.PRIVATE
     app.state.task_manager = task_manager
 
     logger.info(
@@ -352,7 +362,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         context_label="startup",
     )
 
-    clean_up = asyncio.create_task(_clean_up(rate_counters, session_store))
+    clean_up = asyncio.create_task(_clean_up(rate_counters, session_store, chat_store))
     try:
         yield
     finally:
@@ -483,6 +493,7 @@ def create_app() -> FastAPI:
     app.include_router(filings_router, prefix="/api/filings", tags=["filings"])
     app.include_router(search_router, prefix="/api/search", tags=["search"])
     app.include_router(rag_router, prefix="/api/rag", tags=["rag"])
+    app.include_router(chats_router, prefix="/api/chats", tags=["chats"])
     app.include_router(ingest_router, prefix="/api/ingest", tags=["ingest"])
     app.include_router(resources_router, prefix="/api/resources", tags=["resources"])
     app.include_router(metrics_router, prefix="/api/metrics", tags=["metrics"])

@@ -4,11 +4,11 @@
 //
 // The page mirrors the CLI's `sec-rag rag chat` semantics:
 //
-//   - Conversation history is kept **in tab memory only** (a React
-//     useState array of `ChatTurn`). It is never written to
-//     `sessionStorage` / `localStorage`, never persisted server-side, and
-//     dies on tab close — matching the project's "chat history
-//     persistence is out of scope by design" stance.
+//   - Every committed turn is stored, encrypted in this browser with the
+//     person's own data key (`chat-history.ts`, D10), so a conversation
+//     survives a reload. `use-stored-conversation.ts` holds the turns and
+//     their stored copy, `history-panel.tsx` lists the conversations. A
+//     cancelled or failed answer is not stored.
 //   - Each user turn runs `POST /api/rag/plan` then `POST /api/rag/stream`
 //     against the backend, with the prior turns supplied as `history`
 //     in the stream body. The orchestrator strips retrieved-chunk +
@@ -53,33 +53,17 @@ import type {
   CitationSchema,
   ConversationTurnSchema,
   ProviderInfoSchema,
-  QueryPlanSchema,
 } from "@/lib/api-types";
 import { ModelPicker, type ModelPickerValue } from "@/components/model-picker";
+import { Skeleton } from "@/components/skeleton";
+import type { ChatTurn } from "@/lib/chat-history";
 import { formatUsd } from "@/lib/format";
 import { useBatchedStreamText } from "@/lib/use-batched-stream-text";
+import { isUnlocked } from "@/lib/user-vault";
 import { AnswerBody, SourcePanel } from "./answer-parts";
+import { HistoryPanel } from "./history-panel";
 import { INITIAL_STATE, reducer, type InFlightState } from "./reducer";
-
-// One committed conversation turn. Mirrors the wire-tier
-// `ConversationTurnSchema` for the `{query, answer}` round-trip plus
-// extra UI-only fields (citations, traceability) that never leave the
-// tab.
-interface ChatTurn {
-  id: string;
-  query: string;
-  answer: string;
-  citations: CitationSchema[];
-  plan: QueryPlanSchema;
-  provider: string;
-  model: string;
-  tokenTotal: number;
-  // Estimated USD cost of this turn (server-derived from token usage and
-  // the model's exact per-MTok cost). `null` when the model's cost is
-  // unknown — rendered as "—" and excluded from the session total.
-  costUsd: number | null;
-  refused: boolean;
-}
+import { useStoredConversation } from "./use-stored-conversation";
 
 // `InFlight` state + transition table live in `./reducer.ts` so the
 // transitions are unit-testable as a pure function. The page is a
@@ -96,7 +80,8 @@ const HISTORY_ANSWER_MAX_CHARS = 4096;
 
 export default function ChatPage(): JSX.Element {
   const [draft, setDraft] = useState("");
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const stored = useStoredConversation();
+  const { turns, commit, open, startNew } = stored;
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
   const [providers, setProviders] = useState<ProviderInfoSchema[]>([]);
   const [pickerValue, setPickerValue] = useState<ModelPickerValue>({
@@ -140,13 +125,17 @@ export default function ChatPage(): JSX.Element {
   }, []);
 
   const inFlight = state.kind === "planning" || state.kind === "streaming";
+  const busy = inFlight || !stored.ready;
 
   // Recent turns serialised for the wire. Truncated to the last
   // `HISTORY_MAX_TURNS` and answer field clipped to mirror the backend
   // bound — keeps the 64 KiB body cap honoured even after several
   // back-and-forths.
   const historyForWire: ConversationTurnSchema[] = useMemo(() => {
-    const slice = turns.slice(-HISTORY_MAX_TURNS);
+    // A stored turn that did not open has no text to send.
+    const slice = turns
+      .filter((turn) => turn.query !== "" && turn.answer !== "")
+      .slice(-HISTORY_MAX_TURNS);
     return slice.map((turn) => ({
       query: turn.query,
       answer:
@@ -156,10 +145,10 @@ export default function ChatPage(): JSX.Element {
     }));
   }, [turns]);
 
-  // Running session cost — accumulated entirely client-side from the
-  // per-turn `estimated_cost_usd` the backend returns on each `final`
-  // event. Never persisted, never sent back to the server (no per-user
-  // spend ledger in v1); dies with the tab like the rest of the history.
+  // Running cost of the turns on the page — accumulated entirely client-side
+  // from the per-turn `estimated_cost_usd` the backend returns on each `final`
+  // event. Stored only inside each encrypted turn, so the server cannot add
+  // it up.
   // Turns whose model has unknown pricing (`costUsd === null`) are counted
   // separately and surfaced as "—" rather than silently treated as $0.
   const sessionCost = useMemo(() => {
@@ -298,15 +287,11 @@ export default function ChatPage(): JSX.Element {
       // the CLI's "cancelled turns are never committed to history"
       // contract.
       const settled: ChatTurn = {
-        id:
-          typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID()
-            : `${Date.now().toString()}-${Math.random().toString(36).slice(2)}`,
+        id: crypto.randomUUID(),
         query,
         answer:
           final !== null ? (final as RagStreamFinalPayload).answer : answerMirror,
         citations: citationsMirror,
-        plan: planResponse.plan,
         provider:
           final !== null
             ? (final as RagStreamFinalPayload).provider
@@ -325,24 +310,24 @@ export default function ChatPage(): JSX.Element {
             : null,
         refused: final !== null ? (final as RagStreamFinalPayload).refused : false,
       };
-      setTurns((prev) => [...prev, settled]);
+      commit(settled);
       dispatch({ type: "RESET" });
       abortRef.current = null;
     },
-    [historyForWire, pickerValue, batchedDelta],
+    [historyForWire, pickerValue, batchedDelta, commit],
   );
 
   const handleSubmit = useCallback(
     (event: FormEvent<HTMLFormElement>) => {
       event.preventDefault();
       const trimmed = draft.trim();
-      if (trimmed.length === 0 || inFlight) {
+      if (trimmed.length === 0 || busy) {
         return;
       }
       setDraft("");
       void runTurn(trimmed);
     },
-    [draft, inFlight, runTurn],
+    [draft, busy, runTurn],
   );
 
   const handleCancel = useCallback(() => {
@@ -352,13 +337,36 @@ export default function ChatPage(): JSX.Element {
     dispatch({ type: "CANCEL" });
   }, [batchedDelta]);
 
-  const handleClear = useCallback(() => {
-    setTurns([]);
+  // Drop an unfinished answer before the page shows another conversation.
+  const leave = useCallback(() => {
     dispatch({ type: "RESET" });
     abortRef.current?.abort();
     abortRef.current = null;
     batchedDelta.reset();
   }, [batchedDelta]);
+
+  const handleNew = useCallback(() => {
+    leave();
+    startNew();
+  }, [leave, startNew]);
+
+  const handleOpen = useCallback(
+    (id: string) => {
+      leave();
+      open(id);
+    },
+    [leave, open],
+  );
+
+  const handleDeleted = useCallback(
+    (id: string | null) => {
+      if (id === null || id === stored.id) {
+        leave();
+        startNew(true);
+      }
+    },
+    [leave, startNew, stored.id],
+  );
 
   const handleRetry = useCallback(() => {
     if (state.kind !== "error") {
@@ -401,8 +409,9 @@ export default function ChatPage(): JSX.Element {
           <h1 className="text-2xl font-semibold tracking-tight">Chat</h1>
           <p className="text-sm text-slate-600">
             Multi-turn conversation over the ingested SEC filings.
-            History lives in this tab only — closing the tab or pressing
-            Escape twice clears it. Each turn re-retrieves fresh chunks.
+            Each turn re-retrieves fresh chunks. Your browser encrypts
+            every finished turn before it is stored, and only you can open
+            it again.
           </p>
           {turns.length > 0 ? (
             <p
@@ -428,24 +437,44 @@ export default function ChatPage(): JSX.Element {
                   pricing shown as —.
                 </>
               ) : null}
+              {stored.earlier > 0 ? <> Earlier turns are not counted.</> : null}
             </p>
           ) : null}
         </div>
         <button
           type="button"
-          onClick={handleClear}
-          disabled={turns.length === 0 && state.kind === "idle"}
+          onClick={handleNew}
+          disabled={turns.length === 0 && !busy && state.kind === "idle"}
           className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
         >
-          Clear history
+          New chat
         </button>
       </header>
+
+      {isUnlocked() ? (
+        <HistoryPanel
+          currentId={stored.id}
+          version={stored.version}
+          onOpen={handleOpen}
+          onDeleted={handleDeleted}
+        />
+      ) : null}
 
       <section
         aria-label="Conversation"
         className="space-y-4"
       >
-        {turns.length === 0 && state.kind === "idle" ? (
+        {stored.loading ? <Skeleton label="Opening the conversation…" /> : null}
+        {stored.earlier > 0 ? (
+          <button
+            type="button"
+            onClick={stored.showEarlier}
+            className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100"
+          >
+            Show earlier turns ({stored.earlier.toString()})
+          </button>
+        ) : null}
+        {turns.length === 0 && !stored.loading && state.kind === "idle" ? (
           <p className="rounded border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-sm text-slate-500">
             Ask anything about the filings you have ingested. Follow-up
             turns can reference earlier answers.
@@ -453,10 +482,17 @@ export default function ChatPage(): JSX.Element {
         ) : null}
         <ol className="space-y-4">
           {turns.map((turn, index) => (
-            <TurnCard key={turn.id} turn={turn} index={index + 1} />
+            <TurnCard
+              key={turn.id}
+              turn={turn}
+              index={stored.earlier + index + 1}
+            />
           ))}
           {state.kind === "planning" || state.kind === "streaming" ? (
-            <PendingTurn state={state} index={turns.length + 1} />
+            <PendingTurn
+              state={state}
+              index={stored.earlier + turns.length + 1}
+            />
           ) : null}
         </ol>
         {state.kind === "error" ? (
@@ -466,6 +502,22 @@ export default function ChatPage(): JSX.Element {
             retryable={state.retryable}
             onRetry={handleRetry}
           />
+        ) : null}
+        {stored.problem !== null ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-2">
+            <p role="status" className="text-sm text-amber-800">
+              {stored.problem.message}
+            </p>
+            {stored.problem.retry ? (
+              <button
+                type="button"
+                onClick={stored.retry}
+                className="rounded border border-amber-300 bg-white px-3 py-1 text-sm text-amber-800 hover:bg-amber-100"
+              >
+                Try again
+              </button>
+            ) : null}
+          </div>
         ) : null}
       </section>
 
@@ -516,7 +568,7 @@ export default function ChatPage(): JSX.Element {
             ) : null}
             <button
               type="submit"
-              disabled={inFlight || draft.trim().length === 0}
+              disabled={busy || draft.trim().length === 0}
               className="rounded bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
               {state.kind === "planning"
@@ -532,8 +584,8 @@ export default function ChatPage(): JSX.Element {
   );
 }
 
-// Memoised: a committed turn is immutable (`setTurns([...prev, settled])`
-// keeps every earlier object) and its index only changes on Clear, so while
+// Memoised: a committed turn is immutable (`commit` keeps every earlier
+// object) and its index does not change when one is added, so while
 // a later turn streams — one page render per animation frame — committed
 // cards skip reconciliation instead of costing O(turns) per frame
 // (F30).
@@ -553,6 +605,17 @@ const TurnCard = memo(function TurnCard({
     }
     return map;
   }, [turn.citations]);
+
+  if (turn.unreadable === true) {
+    return (
+      <li
+        className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        aria-label={`Turn ${index.toString()}`}
+      >
+        This stored turn cannot be read.
+      </li>
+    );
+  }
 
   return (
     <li

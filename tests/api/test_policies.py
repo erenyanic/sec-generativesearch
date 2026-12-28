@@ -26,12 +26,14 @@ from sec_generative_search.api.policies import (
     resolve_policy,
 )
 from sec_generative_search.api.schemas import (
+    ChatTurnRequest,
     EnrolmentCompleteRequest,
     EscrowCopyRequest,
     PasswordChangeRequest,
     VaultUpdateRequest,
 )
 from sec_generative_search.config.settings import ApiSettings
+from sec_generative_search.core.vault_formats import MAX_CHAT_ANSWER_BYTES, MAX_CHAT_QUESTION_BYTES
 
 
 class TestResolvePolicyHappyPaths:
@@ -112,6 +114,15 @@ class TestVaultBodies:
         largest = _largest(model)
         assert largest > 65536
         assert largest <= resolve_policy(path, "POST").max_body_bytes <= 2 * largest
+
+    @pytest.mark.decision("D10")
+    def test_the_cap_fits_the_largest_chat_turn_and_little_more(self) -> None:
+        largest = _largest(ChatTurnRequest)
+        assert largest > (MAX_CHAT_QUESTION_BYTES + MAX_CHAT_ANSWER_BYTES) * 4 / 3
+        cap = resolve_policy("/api/chats/x/turns", "POST").max_body_bytes
+        assert largest <= cap <= 1.1 * largest
+        # Everything else about chats has no body.
+        assert resolve_policy("/api/chats/x", "DELETE").max_body_bytes == 1024
 
     @pytest.mark.decision("D11", "D61")
     @pytest.mark.parametrize(

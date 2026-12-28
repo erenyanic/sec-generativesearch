@@ -4,7 +4,7 @@ The browser encrypts (``frontend/src/lib/vault-crypto.ts``); the server stores w
 it is given and can open none of it.  This module checks that a blob has a format
 the product knows before it is stored, and holds the organisation's *public*
 recovery key.  Each person has one random 256-bit data key (D11), which encrypts
-their vault.  The copies of it are locked in three ways:
+their vault and their chats (D10).  The copies of it are locked in three ways:
 
 - **password copy** (``password_credentials.locked_data_key``): with the key derived
   from the password.  A password change replaces only this.  ``UserStore``
@@ -24,6 +24,10 @@ new version, never an edit of this one.  The known-answer vectors in
   ``domain ‖ 00 ‖ 01``.  The domains are ``sec-gs/vault/v1``,
   ``sec-gs/vault-key/password/v1`` and ``sec-gs/vault-key/browser/v1``, so no blob
   opens as another kind;
+- a chat turn, two blobs with the data key: the same, but the associated data goes on
+  with ``conversation ID (16) ‖ turn ID (16)``, so no blob opens in another place.  The
+  question (``sec-gs/chat/question/v1``) is its text in UTF-8, the answer
+  (``sec-gs/chat/answer/v1``) a JSON object;
 - the escrow copy: ``01 ‖ SHA-256 of the public key's SPKI (32) ‖ RSA-OAEP(public key,
   data key)`` with SHA-256 and the label ``sec-gs/vault-key/escrow/v1 ‖ 00 ‖ 01``.
   The hash says which private key opens it.
@@ -50,9 +54,13 @@ from sec_generative_search.core.security import secure_compare
 __all__ = [
     "FORMAT_VERSION",
     "LOCKED_DATA_KEY_BYTES",
+    "MAX_CHAT_ANSWER_BYTES",
+    "MAX_CHAT_QUESTION_BYTES",
     "MAX_VAULT_BYTES",
     "UNLOCK_PIECE_BYTES",
     "RecoveryPublicKey",
+    "is_chat_answer",
+    "is_chat_question",
     "is_locked_data_key",
     "is_vault",
     "load_recovery_public_key",
@@ -68,6 +76,11 @@ _FINGERPRINT_BYTES: Final = 32
 
 #: The largest vault the server stores.
 MAX_VAULT_BYTES: Final = 48 * 1024
+
+#: The largest question and answer of a chat turn the server stores.  The answer carries
+#: the cited passages; the browser shortens those that do not fit.
+MAX_CHAT_QUESTION_BYTES: Final = 4 * 1024
+MAX_CHAT_ANSWER_BYTES: Final = 512 * 1024
 
 #: A data key locked with AES-256-GCM: version, nonce, key and tag.
 LOCKED_DATA_KEY_BYTES: Final = 1 + _NONCE_BYTES + _KEY_BYTES + _TAG_BYTES
@@ -85,6 +98,21 @@ def is_vault(blob: bytes) -> bool:
     return (
         1 + _NONCE_BYTES + _TAG_BYTES <= len(blob) <= MAX_VAULT_BYTES and blob[0] == FORMAT_VERSION
     )
+
+
+def _is_chat_blob(blob: bytes, largest: int) -> bool:
+    # At least one byte of text.
+    return _NONCE_BYTES + _TAG_BYTES + 2 <= len(blob) <= largest and blob[0] == FORMAT_VERSION
+
+
+def is_chat_question(blob: bytes) -> bool:
+    """Whether *blob* has the shape of a chat question in a known format."""
+    return _is_chat_blob(blob, MAX_CHAT_QUESTION_BYTES)
+
+
+def is_chat_answer(blob: bytes) -> bool:
+    """Whether *blob* has the shape of a chat answer in a known format."""
+    return _is_chat_blob(blob, MAX_CHAT_ANSWER_BYTES)
 
 
 def is_locked_data_key(blob: bytes) -> bool:

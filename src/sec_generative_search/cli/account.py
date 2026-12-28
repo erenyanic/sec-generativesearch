@@ -130,12 +130,16 @@ def first_admin(username: _Username, url: _BaseUrl = None) -> None:
 def recover(username: _Username, url: _BaseUrl = None) -> None:
     """Unlock one account and print a link to set its password again.
 
-    The old password and vault stay until the link is used. Using it empties
-    the vault: only the old password could open it.
+    The old password and vault stay until the link is used. Using it empties the
+    vault. The stored chats, which only the old password opens, wait 30 days for it
+    and are then deleted.
     """
     link = _run("Recovery refused", lambda store: store.recover(username))
     _print_link(link, url)
-    typer.echo("Using the link empties this account's vault (its stored provider keys).")
+    typer.echo(
+        "Using the link empties this account's vault (its stored provider keys) and "
+        "locks its stored chats, which are deleted after 30 days."
+    )
 
 
 @account_app.command("unlock")

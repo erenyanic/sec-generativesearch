@@ -8,7 +8,7 @@ How to sign in, add filings, search them and ask questions with cited answers.
 
 - Your username is the same in capitals and small letters: `Ada` and `ada` are one account.
 - A password has at least 15 characters. A few unrelated words work well. Well-known passwords, and ones made mostly from your username or the product's name, are refused.
-- The check runs in your browser, and the server never sees your password. If you lose it, nobody can open your vault: an admin can let you set a new password, but your vault starts empty.
+- The check runs in your browser, and the server never sees your password. If you lose it, nobody can open your vault: an admin can let you set a new password, but your vault starts empty, and your stored chats can only be opened with the old password (see "Your chats").
 
 ## Your vault
 
@@ -20,6 +20,19 @@ Your own LLM provider keys and your EDGAR identity are kept in your vault. Your 
 - In a private window, or if your browser is set to store nothing, you have to sign in again after every reload.
 - You can change your vault in several tabs and browsers; no change is lost.
 - Changing your password keeps everything in the vault.
+
+## Your chats
+
+The Chat page keeps your conversations, so you can go on with one later or on another computer. The list on the page shows them by their first question.
+
+- **Who can read them.** Your browser encrypts every question and answer before it is stored, with the same key as your vault. The stored text can only be opened by you, after you sign in. The server does see when you chatted, how many questions you asked and how long the texts are.
+- **While a question is answered,** the server and the LLM provider see it, together with up to ten earlier questions and answers of the same conversation. The server does not store them in readable form.
+- **What is stored:** finished answers, with their sources. An answer you cancelled, or one that failed, is not stored. Very long source passages may be shortened.
+- **Deleting.** You can delete one conversation or all of them on the Chat page. They are gone at once and cannot be brought back; copies in your company's backups stay encrypted and go when those backups expire. If the conversation is open in another tab, that tab can no longer add to it.
+- **If the page says that a turn is not stored yet,** it is still on the page. Choose "Try again", or ask the next question. Leaving the page loses it.
+- **Changing your password keeps your chats.** You open them with the new password.
+- **If you forgot your password** and set a new one with a link from an admin, your old chats disappear from the list, because only the old password opens them. They are kept for 30 days in case you remember it, and then deleted. The page where you enter the old password is not built yet.
+- Questions on the Ask page and searches are not stored. Neither are chats with `sec-rag rag chat` on the server.
 
 ## What you can do
 

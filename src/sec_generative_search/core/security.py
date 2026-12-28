@@ -12,6 +12,7 @@ Contents:
         - :func:`session_key`, :func:`session_reference` — the hash that
           stands for a session ID, and what a log line may say of it.
         - :class:`TokenPermission` — what a machine's access token may do.
+        - :class:`ChatHistoryMode` — who can open the stored chats.
     - :func:`sanitize_retrieved_context` — neutralise prompt-injection
             control tokens in retrieved filing text.
 
@@ -40,6 +41,7 @@ from enum import Enum, StrEnum
 from typing import cast
 
 __all__ = [
+    "ChatHistoryMode",
     "DataTier",
     "TokenPermission",
     "mask_secret",
@@ -118,6 +120,20 @@ class TokenPermission(StrEnum):
 
     #: Read the metrics.
     METRICS_READ = "metrics:read"
+
+
+class ChatHistoryMode(StrEnum):
+    """What the installation keeps of its people's chats (D10).
+
+    ``PRIVATE`` until step 3's settings let an admin choose (D134).
+    """
+
+    #: Nothing new is stored.  What is there can still be read and deleted.
+    OFF = "off"
+    #: Stored; only the person can open it.
+    PRIVATE = "private"
+    #: Stored, and the organisation holds a locked copy of each data key (D61).
+    ORGANISATION_RECOVERABLE = "organisation_recoverable"
 
 
 # ---------------------------------------------------------------------------

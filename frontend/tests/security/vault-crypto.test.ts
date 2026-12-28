@@ -6,10 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import vectors from "../fixtures/vault-vectors.json";
 import {
   base64UrlToBytes,
+  decryptChatText,
   decryptVault,
   DEFAULT_PBKDF2_ITERATIONS,
   derivePasswordMaterial,
   DOMAINS,
+  encryptChatText,
   encryptVault,
   HKDF_AUTH_INFO,
   HKDF_KEK_INFO,
@@ -85,6 +87,25 @@ describe("known-answer vectors", () => {
     expect(hex(await encryptVault(key, plaintext))).toBe(vectors.vault.blob);
   });
 
+  it.each([
+    ["question", DOMAINS.chatQuestion, vectors.chat.question],
+    ["answer", DOMAINS.chatAnswer, vectors.chat.answer],
+  ] as const)("[D10] opens and makes the %s of a chat turn", async (_, domain, vector) => {
+    expect(domain).toBe(vector.domain);
+    const key = await importKey(bytes(vectors.data_key));
+    const place = {
+      conversationId: vectors.chat.conversation_id,
+      turnId: vectors.chat.turn_id,
+    };
+    expect(await decryptChatText(key, domain, place, bytes(vector.blob))).toBe(
+      vector.plaintext,
+    );
+    pinRandom(bytes(vector.nonce));
+    expect(hex(await encryptChatText(key, domain, place, vector.plaintext))).toBe(
+      vector.blob,
+    );
+  });
+
   it("[D61] makes an escrow copy the private key opens, like the vector's", async () => {
     const source = vectors.escrow_copy;
     expect(DOMAINS.escrowCopy).toBe(source.domain);
@@ -115,7 +136,7 @@ describe("known-answer vectors", () => {
 
 describe("what does not open", () => {
   it("[D11] keeps every kind of blob apart, under the very same key", async () => {
-    expect(new Set(Object.values(DOMAINS)).size).toBe(4);
+    expect(new Set(Object.values(DOMAINS)).size).toBe(6);
     const key = await importKey(newDataKey());
     const dataKey = newDataKey();
     const password = await lockDataKey(key, DOMAINS.passwordCopy, dataKey);
@@ -129,6 +150,27 @@ describe("what does not open", () => {
     ]) {
       await expect(wrong).rejects.toThrow("Password is incorrect or the vault is corrupted.");
     }
+  });
+
+  it("[D10] opens a chat turn as what it is and where it belongs, nowhere else", async () => {
+    const key = await importKey(newDataKey());
+    const place = { conversationId: crypto.randomUUID(), turnId: crypto.randomUUID() };
+    const other = crypto.randomUUID();
+    const blob = await encryptChatText(key, DOMAINS.chatQuestion, place, "hello");
+    for (const wrong of [
+      decryptChatText(key, DOMAINS.chatAnswer, place, blob),
+      decryptChatText(key, DOMAINS.chatQuestion, { ...place, turnId: other }, blob),
+      decryptChatText(key, DOMAINS.chatQuestion, { ...place, conversationId: other }, blob),
+      decryptChatText(await importKey(newDataKey()), DOMAINS.chatQuestion, place, blob),
+      decryptVault(key, blob),
+    ]) {
+      await expect(wrong).rejects.toThrow(/corrupted/);
+    }
+    // Written like a UUID in capitals it is the same place; anything else is refused.
+    const capitals = { ...place, turnId: place.turnId.toUpperCase() };
+    expect(await decryptChatText(key, DOMAINS.chatQuestion, capitals, blob)).toBe("hello");
+    const nowhere = { ...place, turnId: "1" };
+    expect(() => encryptChatText(key, DOMAINS.chatQuestion, nowhere, "x")).toThrow(/UUID/);
   });
 
   it("[D115] refuses another format version, an altered blob and a cut one", async () => {

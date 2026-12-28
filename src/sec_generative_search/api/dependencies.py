@@ -30,6 +30,7 @@ Security contract:
 
 from __future__ import annotations
 
+import base64
 import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -56,7 +57,12 @@ from sec_generative_search.core.edgar_identity import (
     validate_edgar_name,
 )
 from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import TokenPermission, mask_secret, secure_compare
+from sec_generative_search.core.security import (
+    ChatHistoryMode,
+    TokenPermission,
+    mask_secret,
+    secure_compare,
+)
 from sec_generative_search.database.machine_tokens import MachineToken, MachineTokenStore
 from sec_generative_search.database.sessions import Session, SessionStore
 from sec_generative_search.providers.factory import default_api_key_resolver
@@ -69,6 +75,7 @@ if TYPE_CHECKING:
         FilingStore,
         MetadataRegistry,
     )
+    from sec_generative_search.database.chats import ChatStore
     from sec_generative_search.database.rate_counters import RateCounterStore
     from sec_generative_search.database.users import UserStore
     from sec_generative_search.providers.base import BaseEmbeddingProvider
@@ -190,6 +197,31 @@ def client_ip(connection: HTTPConnection) -> str:
     count.
     """
     return connection.client.host if connection.client else "unknown"
+
+
+def b64url_encode(value: bytes) -> str:
+    """Bytes as every binary field travels: base64url without padding."""
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
+
+
+def decode_blob(value: str, is_known: Callable[[bytes], bool], *, field: str) -> bytes:
+    """Decode an encrypted blob and refuse one in a format the product does not know."""
+    padding = (-len(value)) % 4
+    try:
+        decoded = base64.urlsafe_b64decode(value + ("=" * padding))
+    except (ValueError, TypeError) as exc:
+        raise http_error(
+            status_code=400,
+            error="invalid_payload",
+            message=f"{field} is not a valid base64url string.",
+        ) from exc
+    if not is_known(decoded):
+        raise http_error(
+            status_code=400,
+            error="invalid_payload",
+            message=f"{field} is too large or not in a known format.",
+        )
+    return decoded
 
 
 def require_user_store(store: UserStore | None) -> UserStore:
@@ -581,14 +613,23 @@ def get_machine_token_store(request: Request) -> MachineTokenStore:
 def get_recovery_public_key(request: Request) -> RecoveryPublicKey | None:
     """The key an extra copy of each data key is locked with, or ``None``.
 
-    ``None`` unless the organisation-recoverable mode is on.  The lifespan keeps it
-    off until step 3's settings let an admin choose it (D134).
+    ``None`` unless the organisation-recoverable mode is on.
     """
-    state = request.app.state
-    if not getattr(state, "organisation_recoverable", False):
+    if get_chat_history_mode(request) is not ChatHistoryMode.ORGANISATION_RECOVERABLE:
         return None
-    key: RecoveryPublicKey | None = getattr(state, "recovery_public_key", None)
+    key: RecoveryPublicKey | None = getattr(request.app.state, "recovery_public_key", None)
     return key
+
+
+def get_chat_history_mode(request: Request) -> ChatHistoryMode:
+    """What the installation keeps of chats: the default until an admin can choose (D134)."""
+    mode: ChatHistoryMode = getattr(request.app.state, "chat_history_mode", ChatHistoryMode.PRIVATE)
+    return mode
+
+
+def get_chat_store(request: Request) -> ChatStore:
+    """The store of everybody's encrypted chat turns."""
+    return request.app.state.chat_store
 
 
 def get_rate_counters(request: Request) -> RateCounterStore:

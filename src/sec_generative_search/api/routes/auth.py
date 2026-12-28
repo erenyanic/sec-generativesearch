@@ -42,13 +42,14 @@ Wire contract:
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Request, Response
 
 from sec_generative_search.api.dependencies import (
+    b64url_encode,
     clear_session_cookie,
     client_ip,
+    decode_blob,
     get_edgar_identity_store,
     get_rate_counters,
     get_recovery_public_key,
@@ -127,10 +128,6 @@ _NONCE_BYTES = 12  # AES-GCM, 96 bits.
 _AUTH_PROOF_BYTES = 32  # HKDF-SHA256 output width.
 
 
-def _b64url_encode(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
-
-
 def _b64url_decode_fixed(value: str, expected_len: int, *, field: str) -> bytes:
     """Decode a base64url string and reject any unexpected length.
 
@@ -153,26 +150,6 @@ def _b64url_decode_fixed(value: str, expected_len: int, *, field: str) -> bytes:
             status_code=400,
             error="invalid_payload",
             message=f"{field} decodes to {len(decoded)} bytes; expected {expected_len}.",
-        )
-    return decoded
-
-
-def _decode_blob(value: str, is_known: Callable[[bytes], bool], *, field: str) -> bytes:
-    """Decode an encrypted blob and refuse one in a format the product does not know."""
-    padding = (-len(value)) % 4
-    try:
-        decoded = base64.urlsafe_b64decode(value + ("=" * padding))
-    except (ValueError, TypeError) as exc:
-        raise http_error(
-            status_code=400,
-            error="invalid_payload",
-            message=f"{field} is not a valid base64url string.",
-        ) from exc
-    if not is_known(decoded):
-        raise http_error(
-            status_code=400,
-            error="invalid_payload",
-            message=f"{field} is too large or not in a known format.",
         )
     return decoded
 
@@ -227,7 +204,7 @@ def login_params(
         decoy = decoy_salt(username or "_", pepper)
         response.headers["Cache-Control"] = "no-store"
         return LoginParamsResponse(
-            salt_m=_b64url_encode(decoy),
+            salt_m=b64url_encode(decoy),
             kdf_algo="pbkdf2-sha256",
             pbkdf2_iterations=PBKDF2_ITERATIONS,
         )
@@ -240,13 +217,13 @@ def login_params(
         # Decoy path — same response shape; deterministic per username. An
         # account without a password looks like an unknown one.
         return LoginParamsResponse(
-            salt_m=_b64url_encode(decoy_salt(username, pepper)),
+            salt_m=b64url_encode(decoy_salt(username, pepper)),
             kdf_algo="pbkdf2-sha256",
             pbkdf2_iterations=PBKDF2_ITERATIONS,
         )
 
     return LoginParamsResponse(
-        salt_m=_b64url_encode(credential.salt_m),
+        salt_m=b64url_encode(credential.salt_m),
         kdf_algo=credential.kdf_algo,
         pbkdf2_iterations=credential.pbkdf2_iterations,
     )
@@ -353,10 +330,10 @@ def login(
     return LoginResponse(
         user_id=payload.user_id,
         username=body.username,
-        ciphertext_vault=_b64url_encode(payload.ciphertext_vault),
-        locked_data_key=_b64url_encode(payload.locked_data_key),
-        vault_unlock=_b64url_encode(unlock.piece),
-        recovery_public_key=None if recovery_key is None else _b64url_encode(recovery_key.spki),
+        ciphertext_vault=b64url_encode(payload.ciphertext_vault),
+        locked_data_key=b64url_encode(payload.locked_data_key),
+        vault_unlock=b64url_encode(unlock.piece),
+        recovery_public_key=None if recovery_key is None else b64url_encode(recovery_key.spki),
     )
 
 
@@ -411,8 +388,8 @@ def complete_enrolment(
 
     salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
     auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
-    vault = _decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
-    locked_key = _decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
+    vault = decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
+    locked_key = decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
 
     try:
         user_id = user_store.complete_enrolment(
@@ -485,7 +462,7 @@ def change_password(
     proof_old = _b64url_decode_fixed(body.auth_proof_old, _AUTH_PROOF_BYTES, field="auth_proof_old")
     proof_new = _b64url_decode_fixed(body.auth_proof_new, _AUTH_PROOF_BYTES, field="auth_proof_new")
     salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
-    locked_key = _decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
+    locked_key = decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
 
     # Validate the old proof by running it through verify_login on the
     # authenticated username — reuses the same lockout state machine
@@ -518,7 +495,7 @@ def change_password(
         raise session_required()
     edgar_store.delete_for_user(session.user_id)
     unlock = _create_session(request, response, session.user_id, sessions, edgar_store)
-    return PasswordChangeResponse(rotated=True, vault_unlock=_b64url_encode(unlock.piece))
+    return PasswordChangeResponse(rotated=True, vault_unlock=b64url_encode(unlock.piece))
 
 
 # ---------------------------------------------------------------------------
@@ -605,8 +582,8 @@ def read_vault(
     return VaultResponse(
         user_id=session.user_id,
         username=session.username,
-        ciphertext_vault=_b64url_encode(vault),
-        vault_unlock=_b64url_encode(unlock.piece),
+        ciphertext_vault=b64url_encode(vault),
+        vault_unlock=b64url_encode(unlock.piece),
     )
 
 
@@ -632,7 +609,7 @@ def update_vault(
     """
     user_store = require_user_store(store)
 
-    vault = _decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
+    vault = decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
     replaces = _b64url_decode_fixed(body.replaces, _NONCE_BYTES, field="replaces")
 
     try:
@@ -682,6 +659,6 @@ def store_escrow_copy(
             error="recovery_off",
             message="This installation keeps no recovery copies.",
         )
-    copy = _decode_blob(body.escrow_data_key, recovery_key.made, field="escrow_data_key")
+    copy = decode_blob(body.escrow_data_key, recovery_key.made, field="escrow_data_key")
     user_store.store_escrow_copy(session.user_id, copy)
     return EscrowCopyResponse(stored=True)

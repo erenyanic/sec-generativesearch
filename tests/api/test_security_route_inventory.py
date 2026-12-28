@@ -45,6 +45,12 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     ("POST", "/api/auth/escrow"): _USER,
     ("POST", "/api/session/edgar"): _USER,
     ("DELETE", "/api/session/edgar"): _USER,
+    # One's own chat history (D10).
+    ("GET", "/api/chats"): _USER,
+    ("DELETE", "/api/chats"): _USER,
+    ("GET", "/api/chats/{conversation_id}"): _USER,
+    ("DELETE", "/api/chats/{conversation_id}"): _USER,
+    ("POST", "/api/chats/{conversation_id}/turns"): _USER,
     # Search, ask, ingest, and following and cancelling one's own tasks.
     ("GET", "/api/status/"): _USER,
     ("GET", "/api/resources/gpu"): _USER,

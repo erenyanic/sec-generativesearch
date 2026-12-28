@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Annotated
+from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
@@ -885,8 +886,8 @@ class CitationSchema(_BaseModel):
 class ConversationTurnSchema(_BaseModel):
     """Wire shape of a single prior chat turn supplied by the browser.
 
-    The browser-tab chat surface keeps conversation history client-side and
-    replays it on every follow-up turn so the orchestrator can build the
+    The browser alone can read the conversation, which is stored encrypted
+    (``/api/chats``), and replays it on every follow-up turn so the orchestrator can build the
     ``Q:/A:`` history block. The schema deliberately carries **only** the
     user query and the model answer — never the prior turn's retrieved
     chunks or citations. Prior turn's ``retrieval_results`` must never
@@ -1040,9 +1041,9 @@ class RagQueryRequest(_BaseModel):
       ``settings.llm.max_output_tokens``.
     - ``history`` carries prior ``Q:/A:`` turns from the browser-tab
       chat surface so the orchestrator's history block renders
-      continuity.  Conversation history is **never persisted server-
-      side** (the SPA holds it in tab memory; chat-history persistence is
-      out of scope by design), and the orchestrator strips retrieved
+      continuity.  The browser sends them because only it can read
+      them: what the server stores of a chat (``/api/chats``) is
+      encrypted.  The orchestrator strips retrieved
       chunks / citations from prior turns — only the rendered ``Q:``
       and ``A:`` strings survive into the follow-up prompt.
 
@@ -1719,6 +1720,93 @@ class VaultUpdateResponse(_BaseModel):
     """Response envelope for a successful vault re-upload."""
 
     updated: bool
+
+
+# ---------------------------------------------------------------------------
+# Chat history (/api/chats): blobs only the person's browser can open
+# ---------------------------------------------------------------------------
+
+_ChatQuestion = Annotated[
+    str,
+    Field(
+        min_length=40,
+        max_length=5462,
+        pattern=_BASE64URL_PATTERN,
+        description="The question, encrypted under the person's data key and bound to its "
+        "conversation and turn. Opaque to the server.",
+    ),
+]
+_ChatAnswer = Annotated[
+    str,
+    Field(
+        min_length=40,
+        max_length=699051,
+        pattern=_BASE64URL_PATTERN,
+        description="The answer with its sources, encrypted like the question.",
+    ),
+]
+
+
+class ChatConversationSchema(_BaseModel):
+    """One line of the list of conversations."""
+
+    conversation_id: UUID
+    first_turn_id: UUID = Field(
+        description="The oldest turn that is left; ``question`` is its question, for a title."
+    )
+    question: _ChatQuestion
+    turns: int
+    last_turn_at: datetime
+
+
+class ChatListResponse(_BaseModel):
+    """Result of ``GET /api/chats``: one page, the last used conversation first."""
+
+    storing: bool = Field(
+        description="Whether new turns are stored. ``false`` while the mode is Off."
+    )
+    conversations: list[ChatConversationSchema]
+    total: int = Field(description="How many conversations there are in all.")
+
+
+class ChatTurnSchema(_BaseModel):
+    """One stored turn."""
+
+    turn_id: UUID
+    created_at: datetime
+    question: _ChatQuestion
+    answer: _ChatAnswer
+
+
+class ChatConversationResponse(_BaseModel):
+    """Result of ``GET /api/chats/{conversation_id}``: one page, in the order asked."""
+
+    turns: list[ChatTurnSchema]
+    total: int = Field(description="How many turns the conversation has in all.")
+
+
+class ChatTurnRequest(_BaseModel):
+    """Body for ``POST /api/chats/{conversation_id}/turns``."""
+
+    turn_id: UUID
+    question: _ChatQuestion
+    answer: _ChatAnswer
+    starts: bool = Field(
+        description="Whether this turn starts the conversation. Any other turn needs one "
+        "that is still there, so a deleted conversation does not come back.",
+    )
+
+
+class ChatTurnResponse(_BaseModel):
+    """Response envelope for a stored turn."""
+
+    stored: bool
+
+
+class ChatDeleteResponse(_BaseModel):
+    """Result of deleting one conversation or all of them."""
+
+    deleted_turns: int
 
 
 # ---------------------------------------------------------------------------

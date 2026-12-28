@@ -39,6 +39,7 @@ from sec_generative_search.core.exceptions import (
     DatabaseUnavailableError,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
+from sec_generative_search.core.security import ChatHistoryMode
 from sec_generative_search.core.vault_formats import RecoveryPublicKey
 from sec_generative_search.database import postgres
 from sec_generative_search.database.rate_counters import RateCounterStore, Subject
@@ -525,10 +526,10 @@ class TestApiLifespan:
         clean_env.setenv("API_RECOVERY_PUBLIC_KEY_FILE", str(path))
         reload_settings()
 
-        async def boot() -> tuple[object, bool]:
+        async def boot() -> tuple[object, ChatHistoryMode]:
             app = FastAPI()
             async with app_module.lifespan(app):
-                return app.state.recovery_public_key, app.state.organisation_recoverable
+                return app.state.recovery_public_key, app.state.chat_history_mode
 
         path.write_bytes(private.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
         with pytest.raises(ConfigurationError, match="holds a private key"):
@@ -538,10 +539,10 @@ class TestApiLifespan:
         path.write_bytes(
             private.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
         )
-        key, on = asyncio.run(boot())
+        key, mode = asyncio.run(boot())
         assert isinstance(key, RecoveryPublicKey)
         # Private is the mode until an admin can choose another (step 3).
-        assert on is False
+        assert mode is ChatHistoryMode.PRIVATE
 
     @pytest.mark.decision("D25", "D8")
     @pytest.mark.usefixtures("empty_tables")

@@ -18,7 +18,7 @@ The master key is the secret file `db_column_master_key` (setting `DB_COLUMN_MAS
 
 - The API refuses to start without the file, with a file that is not 64 hexadecimal characters, or with a different master key from the one the stored keys were locked with. It never falls back to storing keys in plaintext.
 - Keep a copy of the file somewhere other than your database backups. A backup without it cannot give back the stored provider keys; a backup kept together with it gives them to whoever holds both.
-- If the file is lost for good, the organisation's provider keys have to be entered again, and nobody can sign in with their password any more: every person needs a new password and starts with an empty vault.
+- If the file is lost for good, the organisation's provider keys have to be entered again, and nobody can sign in with their password any more: every person needs a new password and starts with an empty vault and without their earlier chats.
 - Do not replace the file on a running installation: the stored keys would no longer open, and the API would refuse to start. Changing the master key is a separate, planned operation.
 
 ## The first admin
@@ -52,4 +52,4 @@ If someone has forgotten their password, run this instead:
 docker compose exec api sec-rag account recover <username> --url https://<your installation>
 ```
 
-It unlocks that one account and prints a one-time link, valid for 30 minutes, to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it.
+It unlocks that one account and prints a one-time link, valid for 30 minutes, to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it. Their stored chats are locked with the old password too; they are kept for 30 days in case the person remembers it, and then deleted.

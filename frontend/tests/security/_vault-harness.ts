@@ -86,8 +86,19 @@ function answer(status: number, body: unknown): Response {
 
 const nonceOf = (vault: string): string => vault.slice(0, 18);
 
+export interface StoredTurn {
+  turn_id: string;
+  created_at: string;
+  question: string;
+  answer: string;
+}
+
 export class FakeBackend {
   private readonly accounts = new Map<string, Account>();
+  /** Stored chat turns, by username and conversation. */
+  readonly chats = new Map<string, Map<string, StoredTurn[]>>();
+  /** The organisation-wide mode is Off. */
+  chatsOff = false;
   /** This browser's session. `null`: signed out, expired, ended by an admin. */
   session: { username: string; piece: string } | null = null;
   /** Answers every request with this status and code while set. */
@@ -129,7 +140,7 @@ export class FakeBackend {
     return piece;
   }
 
-  private handle(url: string, init: RequestInit): Response {
+  protected handle(url: string, init: RequestInit): Response {
     const route = `${init.method ?? "GET"} ${url.replace("/api/admin/", "")}`;
     const body = JSON.parse((init.body as string | undefined) ?? "{}") as Record<
       string,
@@ -162,6 +173,9 @@ export class FakeBackend {
     }
     const { username, piece } = this.session;
     const own = this.account(username);
+    if (/^\w+ chats\b/.test(route)) {
+      return this.handleChats(username, route, body);
+    }
     switch (route) {
       case "GET auth/vault":
         return answer(200, {
@@ -204,6 +218,81 @@ export class FakeBackend {
       default:
         return answer(404, { error: "not_found", message: route });
     }
+  }
+
+  private handleChats(
+    username: string,
+    route: string,
+    body: Record<string, unknown>,
+  ): Response {
+    const own = this.chats.get(username) ?? new Map<string, StoredTurn[]>();
+    this.chats.set(username, own);
+    const { pathname, searchParams } = new URL(
+      route.slice(route.indexOf(" ") + 1),
+      "http://test/",
+    );
+    const [, , id = ""] = pathname.split("/");
+    const offset = Number(searchParams.get("offset"));
+    const gone = answer(404, { error: "conversation_not_found", message: "Gone." });
+    if (route.startsWith("GET") && id === "") {
+      const rows = [...own].reverse().map(([conversation, turns]) => ({
+        conversation_id: conversation,
+        first_turn_id: turns[0]?.turn_id,
+        question: turns[0]?.question,
+        turns: turns.length,
+        last_turn_at: turns.at(-1)?.created_at,
+      }));
+      return answer(200, {
+        storing: !this.chatsOff,
+        conversations: rows.slice(offset, offset + 50),
+        total: rows.length,
+      });
+    }
+    if (route.startsWith("GET")) {
+      const turns = own.get(id) ?? [];
+      const end = turns.length - offset;
+      return turns.length === 0
+        ? gone
+        : answer(200, {
+            turns: turns.slice(Math.max(0, end - 20), Math.max(0, end)),
+            total: turns.length,
+          });
+    }
+    if (route.startsWith("DELETE")) {
+      const deleted = id === "" ? own.size : Number(own.has(id));
+      if (id === "" && searchParams.get("confirm") !== "true") {
+        return answer(400, { error: "confirmation_required", message: "No." });
+      }
+      if (id === "") {
+        own.clear();
+      } else {
+        own.delete(id);
+      }
+      return answer(200, { deleted_turns: deleted });
+    }
+    if (this.chatsOff) {
+      return answer(409, {
+        error: "chat_history_off",
+        message: "Your organisation does not store chats.",
+      });
+    }
+    if (body.starts !== true && !own.has(id)) {
+      return gone;
+    }
+    const turns = own.get(id) ?? [];
+    if (!turns.some((turn) => turn.turn_id === body.turn_id)) {
+      own.delete(id); // Last used, last in the map.
+      own.set(id, [
+        ...turns,
+        {
+          turn_id: body.turn_id as string,
+          created_at: "2026-12-28T12:00:00Z",
+          question: body.question as string,
+          answer: body.answer as string,
+        },
+      ]);
+    }
+    return answer(201, { stored: true });
   }
 }
 

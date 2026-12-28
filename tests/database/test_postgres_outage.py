@@ -278,7 +278,7 @@ def client(
         conn.execute(
             "TRUNCATE filings, task_history, provider_credentials, users, "
             "password_credentials, pending_accounts, sessions, rate_counters, "
-            "machine_tokens"
+            "machine_tokens, chat_turns, former_data_keys"
         )
         conn.execute("TRUNCATE column_data_keys")
     (tmp_path / "master").write_text(secrets.token_hex(32), encoding="utf-8")
@@ -319,6 +319,13 @@ _PLAN = {
     "intent": "find revenue",
     "suggested_answer_mode": "concise",
 }
+_CHAT = "/api/chats/6f1d2c3b-4a59-4e68-8778-695a4b3c2d1e"
+_TURN = {
+    "turn_id": "0a1b2c3d-4e5f-4a6b-8c7d-8e9fa0b1c2d3",
+    "question": _b64(vault_blob(b"q")),
+    "answer": _b64(vault_blob(b"a")),
+    "starts": True,
+}
 _VAULT = {"ciphertext_vault": _b64(vault_blob(b"new")), "replaces": _b64(b"i" * 12)}
 _PASSWORD = {
     "auth_proof_old": _b64(_PROOF),
@@ -346,6 +353,11 @@ _NEEDS_THE_DATABASE: list[tuple[str, str, dict[str, Any] | None]] = [
     ("DELETE", "/api/auth/session", None),
     ("DELETE", "/api/auth/sessions", None),
     ("GET", "/api/ingest/tasks", None),
+    ("GET", "/api/chats", None),
+    ("GET", _CHAT, None),
+    ("POST", f"{_CHAT}/turns", _TURN),
+    ("DELETE", _CHAT, None),
+    ("DELETE", "/api/chats?confirm=true", None),
     ("POST", "/api/admin/users", {"username": "bob"}),
     ("DELETE", "/api/admin/users/1", None),
     ("POST", "/api/admin/users/1/unlock", None),

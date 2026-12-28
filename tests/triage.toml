@@ -104,6 +104,11 @@ class = "keep"
 decisions = []
 reason = "ARIA discipline; convention."
 
+[files."frontend/tests/security/chat-history.test.tsx"]
+class = "keep"
+decisions = ["D008", "D010", "D074", "D134"]
+reason = "Stored chats: what leaves the browser, and the chat page on its stored conversations (WI-2.7)."
+
 [files."frontend/tests/security/chat-page.test.tsx"]
 class = "rewrite"
 step = "2, 6a"
@@ -277,6 +282,11 @@ class = "rewrite"
 step = "2, 6a"
 decisions = ["D001", "D086"]
 reason = "Admin catalogue-refresh route: regated by role at WI-2.9; catalogue rules at step 6a."
+
+[files."tests/api/test_chats.py"]
+class = "keep"
+decisions = ["D002", "D003", "D010", "D028", "D134"]
+reason = "The chat-history routes: one's own chats only, deletion, the mode Off, shapes and pages (WI-2.7)."
 
 [files."tests/api/test_correlation_middleware.py"]
 class = "rewrite"
@@ -612,6 +622,11 @@ reason = "Password hashing and HMAC separators; versioned pepper at WI-2.6."
 class = "keep"
 decisions = ["D008", "D011", "D061", "D115"]
 reason = "The browser's blob formats against the shared known-answer vectors; the public recovery key (WI-2.6)."
+
+[files."tests/database/test_chats.py"]
+class = "keep"
+decisions = ["D010", "D011", "D074", "D081"]
+reason = "The store of encrypted chat turns on PostgreSQL: per person, deletion, recovery (WI-2.7)."
 
 [files."tests/database/test_client.py"]
 class = "retire"

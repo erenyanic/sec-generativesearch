@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -30,8 +31,12 @@ from cryptography.hazmat.primitives.serialization import (
 from sec_generative_search.core.exceptions import ConfigurationError
 from sec_generative_search.core.user_auth import PBKDF2_ITERATIONS
 from sec_generative_search.core.vault_formats import (
+    MAX_CHAT_ANSWER_BYTES,
+    MAX_CHAT_QUESTION_BYTES,
     MAX_VAULT_BYTES,
     RecoveryPublicKey,
+    is_chat_answer,
+    is_chat_question,
     is_locked_data_key,
     is_vault,
     load_recovery_public_key,
@@ -85,6 +90,40 @@ class TestKnownAnswers:
             _open(_hex("password", "kek"), "password_copy", aad=_aad("browser_copy"))
         with pytest.raises(InvalidTag):
             _open(_hex("data_key"), "vault", aad=_aad("password_copy"))
+
+    @pytest.mark.decision("D10")
+    def test_the_data_key_opens_a_chat_turn_in_its_own_place_only(self) -> None:
+        chat, key = _VECTORS["chat"], AESGCM(_hex("data_key"))
+        conversation, turn = UUID(chat["conversation_id"]).bytes, UUID(chat["turn_id"]).bytes
+
+        def open_as(kind: str, blob: bytes, *place: bytes) -> str:
+            aad = chat[kind]["domain"].encode() + b"\x00\x01" + b"".join(place)
+            return key.decrypt(blob[1:13], blob[13:], aad).decode()
+
+        for kind, other in (("question", "answer"), ("answer", "question")):
+            blob = _hex("chat", kind, "blob")
+            assert blob[:13] == b"\x01" + _hex("chat", kind, "nonce")
+            assert open_as(kind, blob, conversation, turn) == chat[kind]["plaintext"]
+            for wrong in (
+                lambda kind=other, blob=blob: open_as(kind, blob, conversation, turn),
+                lambda kind=kind, blob=blob: open_as(kind, blob, conversation, bytes(16)),
+                lambda kind=kind, blob=blob: open_as(kind, blob, bytes(16), turn),
+                lambda kind=kind, blob=blob: open_as(kind, blob),
+            ):
+                with pytest.raises(InvalidTag):
+                    wrong()
+        domains = {_VECTORS[k]["domain"] for k in ("vault", "password_copy", "browser_copy")}
+        assert len(domains | {chat["question"]["domain"], chat["answer"]["domain"]}) == 5
+
+    @pytest.mark.decision("D10")
+    def test_the_server_takes_a_chat_blob_up_to_its_size(self) -> None:
+        for check, largest in (
+            (is_chat_question, MAX_CHAT_QUESTION_BYTES),
+            (is_chat_answer, MAX_CHAT_ANSWER_BYTES),
+        ):
+            assert check(b"\x01" + bytes(29)) and check(b"\x01" + bytes(largest - 1))
+            for blob in (b"", b"\x01" + bytes(28), b"\x02" + bytes(29), b"\x01" + bytes(largest)):
+                assert not check(blob)
 
     def test_only_the_private_key_opens_the_escrow_copy(self) -> None:
         private = load_der_private_key(_hex("escrow_copy", "private_key_pkcs8"), None)

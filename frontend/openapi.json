@@ -230,6 +230,213 @@
         "title": "CatalogueRefreshResponse",
         "type": "object"
       },
+      "ChatConversationResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/chats/{conversation_id}``: one page, in the order asked.",
+        "properties": {
+          "total": {
+            "description": "How many turns the conversation has in all.",
+            "title": "Total",
+            "type": "integer"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/ChatTurnSchema"
+            },
+            "title": "Turns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "turns",
+          "total"
+        ],
+        "title": "ChatConversationResponse",
+        "type": "object"
+      },
+      "ChatConversationSchema": {
+        "additionalProperties": false,
+        "description": "One line of the list of conversations.",
+        "properties": {
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "first_turn_id": {
+            "description": "The oldest turn that is left; ``question`` is its question, for a title.",
+            "format": "uuid",
+            "title": "First Turn Id",
+            "type": "string"
+          },
+          "last_turn_at": {
+            "format": "date-time",
+            "title": "Last Turn At",
+            "type": "string"
+          },
+          "question": {
+            "description": "The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.",
+            "maxLength": 5462,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Question",
+            "type": "string"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "first_turn_id",
+          "question",
+          "turns",
+          "last_turn_at"
+        ],
+        "title": "ChatConversationSchema",
+        "type": "object"
+      },
+      "ChatDeleteResponse": {
+        "additionalProperties": false,
+        "description": "Result of deleting one conversation or all of them.",
+        "properties": {
+          "deleted_turns": {
+            "title": "Deleted Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted_turns"
+        ],
+        "title": "ChatDeleteResponse",
+        "type": "object"
+      },
+      "ChatListResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/chats``: one page, the last used conversation first.",
+        "properties": {
+          "conversations": {
+            "items": {
+              "$ref": "#/components/schemas/ChatConversationSchema"
+            },
+            "title": "Conversations",
+            "type": "array"
+          },
+          "storing": {
+            "description": "Whether new turns are stored. ``false`` while the mode is Off.",
+            "title": "Storing",
+            "type": "boolean"
+          },
+          "total": {
+            "description": "How many conversations there are in all.",
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "storing",
+          "conversations",
+          "total"
+        ],
+        "title": "ChatListResponse",
+        "type": "object"
+      },
+      "ChatTurnRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/chats/{conversation_id}/turns``.",
+        "properties": {
+          "answer": {
+            "description": "The answer with its sources, encrypted like the question.",
+            "maxLength": 699051,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Answer",
+            "type": "string"
+          },
+          "question": {
+            "description": "The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.",
+            "maxLength": 5462,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Question",
+            "type": "string"
+          },
+          "starts": {
+            "description": "Whether this turn starts the conversation. Any other turn needs one that is still there, so a deleted conversation does not come back.",
+            "title": "Starts",
+            "type": "boolean"
+          },
+          "turn_id": {
+            "format": "uuid",
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id",
+          "question",
+          "answer",
+          "starts"
+        ],
+        "title": "ChatTurnRequest",
+        "type": "object"
+      },
+      "ChatTurnResponse": {
+        "additionalProperties": false,
+        "description": "Response envelope for a stored turn.",
+        "properties": {
+          "stored": {
+            "title": "Stored",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stored"
+        ],
+        "title": "ChatTurnResponse",
+        "type": "object"
+      },
+      "ChatTurnSchema": {
+        "additionalProperties": false,
+        "description": "One stored turn.",
+        "properties": {
+          "answer": {
+            "description": "The answer with its sources, encrypted like the question.",
+            "maxLength": 699051,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Answer",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "question": {
+            "description": "The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.",
+            "maxLength": 5462,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Question",
+            "type": "string"
+          },
+          "turn_id": {
+            "format": "uuid",
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id",
+          "created_at",
+          "question",
+          "answer"
+        ],
+        "title": "ChatTurnSchema",
+        "type": "object"
+      },
       "CitationSchema": {
         "additionalProperties": false,
         "description": "Wire shape of :class:`~sec_generative_search.core.types.Citation`.\n\nThe citation is the audit trail of *which* retrieved chunk the model\nactually leaned on.  Every field maps one-for-one onto :class:`Citation`,\nwith :attr:`Citation.filing_id` flattened into the four-tuple\n``(ticker, form_type, filing_date, accession_number)`` so the wire\nschema stays JSON-flat and the UI does not have to walk a nested\nobject.\n\nThe ``text_span`` is Tier 1 (public SEC filing) content — safe to\nsurface to authenticated callers.  ``display_index`` is the 1-based\nordinal that maps to inline ``[N]`` markers in the answer.",
@@ -310,7 +517,7 @@
       },
       "ConversationTurnSchema": {
         "additionalProperties": false,
-        "description": "Wire shape of a single prior chat turn supplied by the browser.\n\nThe browser-tab chat surface keeps conversation history client-side and\nreplays it on every follow-up turn so the orchestrator can build the\n``Q:/A:`` history block. The schema deliberately carries **only** the\nuser query and the model answer — never the prior turn's retrieved\nchunks or citations. Prior turn's ``retrieval_results`` must never\nre-enter a future prompt; every follow-up turn re-retrieves.\n\nBoth strings are user-derived (the query is Tier-3 user input; the\nanswer is upstream-LLM output that surfaced to the user) so length\nbounds defend memory ahead of the orchestrator's own budgeting\nstep.  ``query`` shares the 1024-char cap of :class:`RagPlanRequest`;\n``answer`` is bounded at 32 KiB which comfortably exceeds the\nlargest budget-allowed answer slice (8192 tokens) while still\nrefusing pathological payloads at the boundary.",
+        "description": "Wire shape of a single prior chat turn supplied by the browser.\n\nThe browser alone can read the conversation, which is stored encrypted\n(``/api/chats``), and replays it on every follow-up turn so the orchestrator can build the\n``Q:/A:`` history block. The schema deliberately carries **only** the\nuser query and the model answer — never the prior turn's retrieved\nchunks or citations. Prior turn's ``retrieval_results`` must never\nre-enter a future prompt; every follow-up turn re-retrieves.\n\nBoth strings are user-derived (the query is Tier-3 user input; the\nanswer is upstream-LLM output that surfaced to the user) so length\nbounds defend memory ahead of the orchestrator's own budgeting\nstep.  ``query`` shares the 1024-char cap of :class:`RagPlanRequest`;\n``answer`` is bounded at 32 KiB which comfortably exceeds the\nlargest budget-allowed answer slice (8192 tokens) while still\nrefusing pathological payloads at the boundary.",
         "properties": {
           "answer": {
             "description": "The prior turn's assistant answer (plain text).  Bounded at 4096 chars to keep a 10-turn history comfortably under the 64 KiB body cap on ``/api/rag/{query,stream}``.",
@@ -1894,7 +2101,7 @@
       },
       "RagQueryRequest": {
         "additionalProperties": false,
-        "description": "Body for ``POST /api/rag/query``.\n\nAccepts a :class:`QueryPlanSchema` — never a raw query string.  This\nis load-bearing: splitting plan / generate makes the human-in-the-\nloop edit step a hard contract enforced by the API shape, so the UI\ncannot accidentally bypass the editable-chips review by sending a\nraw query straight at generation.\n\nAll other fields are optional overrides:\n\n- ``provider`` / ``model`` default to ``settings.llm`` (same defaults\n  as :class:`RagPlanRequest`); the route resolves the LLM through\n  the request-scoped resolver chain so the generation lands on the\n  caller's key, not on admin env.\n- ``mode`` overrides the plan's ``suggested_answer_mode``.  Useful\n  when the user edited the chip in the UI but did not regenerate\n  the plan.\n- ``max_output_tokens`` caps the answer slice.  Defaults to\n  ``settings.llm.max_output_tokens``.\n- ``history`` carries prior ``Q:/A:`` turns from the browser-tab\n  chat surface so the orchestrator's history block renders\n  continuity.  Conversation history is **never persisted server-\n  side** (the SPA holds it in tab memory; chat-history persistence is\n  out of scope by design), and the orchestrator strips retrieved\n  chunks / citations from prior turns — only the rendered ``Q:``\n  and ``A:`` strings survive into the follow-up prompt.",
+        "description": "Body for ``POST /api/rag/query``.\n\nAccepts a :class:`QueryPlanSchema` — never a raw query string.  This\nis load-bearing: splitting plan / generate makes the human-in-the-\nloop edit step a hard contract enforced by the API shape, so the UI\ncannot accidentally bypass the editable-chips review by sending a\nraw query straight at generation.\n\nAll other fields are optional overrides:\n\n- ``provider`` / ``model`` default to ``settings.llm`` (same defaults\n  as :class:`RagPlanRequest`); the route resolves the LLM through\n  the request-scoped resolver chain so the generation lands on the\n  caller's key, not on admin env.\n- ``mode`` overrides the plan's ``suggested_answer_mode``.  Useful\n  when the user edited the chip in the UI but did not regenerate\n  the plan.\n- ``max_output_tokens`` caps the answer slice.  Defaults to\n  ``settings.llm.max_output_tokens``.\n- ``history`` carries prior ``Q:/A:`` turns from the browser-tab\n  chat surface so the orchestrator's history block renders\n  continuity.  The browser sends them because only it can read\n  them: what the server stores of a chat (``/api/chats``) is\n  encrypted.  The orchestrator strips retrieved\n  chunks / citations from prior turns — only the rendered ``Q:``\n  and ``A:`` strings survive into the follow-up prompt.",
         "properties": {
           "history": {
             "description": "Optional prior ``Q:/A:`` turns for chat-mode continuity.  Bounded at 10 turns to mirror the ``RAG_CHAT_HISTORY_TURNS`` default cap the orchestrator would honour anyway, and to keep the request body under ``/api/rag/{query,stream}``'s 64 KiB cap.  The orchestrator drops prior-turn retrieval / citations — only the rendered Q/A pairs reach the prompt.",
@@ -3497,6 +3704,252 @@
         "tags": [
           "auth",
           "auth"
+        ]
+      }
+    },
+    "/api/chats": {
+      "delete": {
+        "description": "Delete every conversation of the signed-in person, for good.",
+        "operationId": "delete_all_api_chats_delete",
+        "parameters": [
+          {
+            "description": "Must be ``true``, so that a request that lost its conversation's ID does not delete everything.",
+            "in": "query",
+            "name": "confirm",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Must be ``true``, so that a request that lost its conversation's ID does not delete everything.",
+              "title": "Confirm",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete all one's conversations",
+        "tags": [
+          "chats"
+        ]
+      },
+      "get": {
+        "description": "One page of the signed-in person's conversations.",
+        "operationId": "list_conversations_api_chats_get",
+        "parameters": [
+          {
+            "description": "How many to skip.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "How many to skip.",
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List one's conversations",
+        "tags": [
+          "chats"
+        ]
+      }
+    },
+    "/api/chats/{conversation_id}": {
+      "delete": {
+        "description": "Delete it for good.  Zero turns if there is no such conversation of one's own.",
+        "operationId": "delete_conversation_api_chats__conversation_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete a conversation",
+        "tags": [
+          "chats"
+        ]
+      },
+      "get": {
+        "description": "The newest turns after skipping *offset*, in the order they were asked.",
+        "operationId": "read_conversation_api_chats__conversation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "How many to skip.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "How many to skip.",
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatConversationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read a conversation",
+        "tags": [
+          "chats"
+        ]
+      }
+    },
+    "/api/chats/{conversation_id}/turns": {
+      "post": {
+        "description": "Store a turn the browser encrypted.  Sending it again changes nothing.",
+        "operationId": "add_turn_api_chats__conversation_id__turns_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatTurnRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatTurnResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Store a turn",
+        "tags": [
+          "chats"
         ]
       }
     },

@@ -13,10 +13,10 @@
 //     keyboard-driven mirror of the CLI's first Ctrl-C) does NOT
 //     commit the turn to history. A subsequent send carries an empty
 //     history.
-//   - The Clear history button drops the transcript.
-//   - The browser-tab is the only home of the history — no
-//     `localStorage` / `sessionStorage` writes leak from the surface
-//     (asserted by the static `storage-discipline` regression already).
+//   - The New chat button drops the transcript from the page.
+//   - Nothing is written to the browser's storage (the static
+//     `storage-discipline` test). What is stored on the server, and that it
+//     is encrypted, is in `chat-history.test.tsx`; here nobody is signed in.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -359,7 +359,7 @@ describe("ChatPage — cancellation semantics", () => {
       expect(screen.getByText("first answer.")).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole("button", { name: /clear history/i }));
+    await user.click(screen.getByRole("button", { name: /new chat/i }));
     expect(screen.queryByText("first answer.")).not.toBeInTheDocument();
     expect(screen.queryByText("first question")).not.toBeInTheDocument();
   });

@@ -371,6 +371,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List one's conversations
+         * @description One page of the signed-in person's conversations.
+         */
+        get: operations["list_conversations_api_chats_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete all one's conversations
+         * @description Delete every conversation of the signed-in person, for good.
+         */
+        delete: operations["delete_all_api_chats_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/{conversation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a conversation
+         * @description The newest turns after skipping *offset*, in the order they were asked.
+         */
+        get: operations["read_conversation_api_chats__conversation_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a conversation
+         * @description Delete it for good.  Zero turns if there is no such conversation of one's own.
+         */
+        delete: operations["delete_conversation_api_chats__conversation_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/{conversation_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Store a turn
+         * @description Store a turn the browser encrypted.  Sending it again changes nothing.
+         */
+        post: operations["add_turn_api_chats__conversation_id__turns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/filings/": {
         parameters: {
             query?: never;
@@ -1178,6 +1246,134 @@ export interface components {
             source_url: string;
         };
         /**
+         * ChatConversationResponse
+         * @description Result of ``GET /api/chats/{conversation_id}``: one page, in the order asked.
+         */
+        ChatConversationResponse: {
+            /**
+             * Total
+             * @description How many turns the conversation has in all.
+             */
+            total: number;
+            /** Turns */
+            turns: components["schemas"]["ChatTurnSchema"][];
+        };
+        /**
+         * ChatConversationSchema
+         * @description One line of the list of conversations.
+         */
+        ChatConversationSchema: {
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * First Turn Id
+             * Format: uuid
+             * @description The oldest turn that is left; ``question`` is its question, for a title.
+             */
+            first_turn_id: string;
+            /**
+             * Last Turn At
+             * Format: date-time
+             */
+            last_turn_at: string;
+            /**
+             * Question
+             * @description The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.
+             */
+            question: string;
+            /** Turns */
+            turns: number;
+        };
+        /**
+         * ChatDeleteResponse
+         * @description Result of deleting one conversation or all of them.
+         */
+        ChatDeleteResponse: {
+            /** Deleted Turns */
+            deleted_turns: number;
+        };
+        /**
+         * ChatListResponse
+         * @description Result of ``GET /api/chats``: one page, the last used conversation first.
+         */
+        ChatListResponse: {
+            /** Conversations */
+            conversations: components["schemas"]["ChatConversationSchema"][];
+            /**
+             * Storing
+             * @description Whether new turns are stored. ``false`` while the mode is Off.
+             */
+            storing: boolean;
+            /**
+             * Total
+             * @description How many conversations there are in all.
+             */
+            total: number;
+        };
+        /**
+         * ChatTurnRequest
+         * @description Body for ``POST /api/chats/{conversation_id}/turns``.
+         */
+        ChatTurnRequest: {
+            /**
+             * Answer
+             * @description The answer with its sources, encrypted like the question.
+             */
+            answer: string;
+            /**
+             * Question
+             * @description The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.
+             */
+            question: string;
+            /**
+             * Starts
+             * @description Whether this turn starts the conversation. Any other turn needs one that is still there, so a deleted conversation does not come back.
+             */
+            starts: boolean;
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+        };
+        /**
+         * ChatTurnResponse
+         * @description Response envelope for a stored turn.
+         */
+        ChatTurnResponse: {
+            /** Stored */
+            stored: boolean;
+        };
+        /**
+         * ChatTurnSchema
+         * @description One stored turn.
+         */
+        ChatTurnSchema: {
+            /**
+             * Answer
+             * @description The answer with its sources, encrypted like the question.
+             */
+            answer: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Question
+             * @description The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.
+             */
+            question: string;
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+        };
+        /**
          * CitationSchema
          * @description Wire shape of :class:`~sec_generative_search.core.types.Citation`.
          *
@@ -1232,8 +1428,8 @@ export interface components {
          * ConversationTurnSchema
          * @description Wire shape of a single prior chat turn supplied by the browser.
          *
-         *     The browser-tab chat surface keeps conversation history client-side and
-         *     replays it on every follow-up turn so the orchestrator can build the
+         *     The browser alone can read the conversation, which is stored encrypted
+         *     (``/api/chats``), and replays it on every follow-up turn so the orchestrator can build the
          *     ``Q:/A:`` history block. The schema deliberately carries **only** the
          *     user query and the model answer — never the prior turn's retrieved
          *     chunks or citations. Prior turn's ``retrieval_results`` must never
@@ -2281,9 +2477,9 @@ export interface components {
          *       ``settings.llm.max_output_tokens``.
          *     - ``history`` carries prior ``Q:/A:`` turns from the browser-tab
          *       chat surface so the orchestrator's history block renders
-         *       continuity.  Conversation history is **never persisted server-
-         *       side** (the SPA holds it in tab memory; chat-history persistence is
-         *       out of scope by design), and the orchestrator strips retrieved
+         *       continuity.  The browser sends them because only it can read
+         *       them: what the server stores of a chat (``/api/chats``) is
+         *       encrypted.  The orchestrator strips retrieved
          *       chunks / citations from prior turns — only the rendered ``Q:``
          *       and ``A:`` strings survive into the follow-up prompt.
          */
@@ -2770,6 +2966,13 @@ export type AdminUserUnlockResponse = components['schemas']['AdminUserUnlockResp
 export type BulkDeleteRequest = components['schemas']['BulkDeleteRequest'];
 export type BulkDeleteResponse = components['schemas']['BulkDeleteResponse'];
 export type CatalogueRefreshResponse = components['schemas']['CatalogueRefreshResponse'];
+export type ChatConversationResponse = components['schemas']['ChatConversationResponse'];
+export type ChatConversationSchema = components['schemas']['ChatConversationSchema'];
+export type ChatDeleteResponse = components['schemas']['ChatDeleteResponse'];
+export type ChatListResponse = components['schemas']['ChatListResponse'];
+export type ChatTurnRequest = components['schemas']['ChatTurnRequest'];
+export type ChatTurnResponse = components['schemas']['ChatTurnResponse'];
+export type ChatTurnSchema = components['schemas']['ChatTurnSchema'];
 export type CitationSchema = components['schemas']['CitationSchema'];
 export type ClearAllResponse = components['schemas']['ClearAllResponse'];
 export type ConversationTurnSchema = components['schemas']['ConversationTurnSchema'];
@@ -3315,6 +3518,170 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VaultUpdateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_conversations_api_chats_get: {
+        parameters: {
+            query?: {
+                /** @description How many to skip. */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_all_api_chats_delete: {
+        parameters: {
+            query?: {
+                /** @description Must be ``true``, so that a request that lost its conversation's ID does not delete everything. */
+                confirm?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_conversation_api_chats__conversation_id__get: {
+        parameters: {
+            query?: {
+                /** @description How many to skip. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatConversationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_conversation_api_chats__conversation_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_turn_api_chats__conversation_id__turns_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatTurnRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatTurnResponse"];
                 };
             };
             /** @description Validation Error */

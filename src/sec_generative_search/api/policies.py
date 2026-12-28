@@ -105,6 +105,11 @@ _MIB = 1024 * 1024
 _VAULT_BODY = 96 * _KIB
 
 
+# A chat turn: the largest question and answer (``core/vault_formats.py``) as
+# base64url, plus the turn's ID.
+_CHAT_BODY = 720 * _KIB
+
+
 # Fallback for any path not matched by the table.  Admin only, so a route
 # that somebody forgot to list is closed.  The ``general`` rate
 # bucket and the historical 1 MiB cap are deliberately preserved.
@@ -272,6 +277,17 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         "/api/rag/stream",
         "POST",
         RoutePolicy(RouteRole.USER, rate_category="rag", max_body_bytes=64 * _KIB),
+    ),
+    # One's own chat history, encrypted by the browser (D10): list, read, add, delete.
+    (
+        "/api/chats",
+        "POST",
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=_CHAT_BODY),
+    ),
+    (
+        "/api/chats",
+        None,
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Following and cancelling ingest tasks. Whose tasks is the route's check
     # (``may_reach_task``): one's own, or anyone's for an admin (D3).

@@ -48,7 +48,12 @@ from sec_generative_search.core.edgar_identity import (
     InMemorySessionEdgarIdentityStore,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
-from sec_generative_search.core.security import mask_secret, session_key, session_reference
+from sec_generative_search.core.security import (
+    ChatHistoryMode,
+    mask_secret,
+    session_key,
+    session_reference,
+)
 from sec_generative_search.core.user_auth import (
     SALT_BYTES,
     AccountRole,
@@ -1159,7 +1164,7 @@ class TestEscrowSeam:
     ) -> None:
         ours, other = recovery_keys
         auth_app.state.recovery_public_key = ours
-        auth_app.state.organisation_recoverable = True
+        auth_app.state.chat_history_mode = ChatHistoryMode.ORGANISATION_RECOVERABLE
         assert self._login(auth_app, auth_client)["recovery_public_key"] == _b64(ours.spki)
         refused = auth_client.post("/api/auth/escrow", json=self._copy(other))
         assert (refused.status_code, refused.json()["error"]) == (400, "invalid_payload")

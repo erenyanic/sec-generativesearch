@@ -417,6 +417,14 @@ class TokenNameTakenError(SECGenerativeSearchError):
     """Raised when a machine token in force already has the requested name (D45)."""
 
 
+class ConversationGoneError(SECGenerativeSearchError):
+    """Raised when a chat turn would continue a conversation that is not there."""
+
+
+class SessionEndedError(SECGenerativeSearchError):
+    """Raised when a session ended while a request of its own was on the way."""
+
+
 class ColumnEncryptionError(SECGenerativeSearchError):
     """
     Raised when a column-encrypted value or a locked data key cannot be opened.

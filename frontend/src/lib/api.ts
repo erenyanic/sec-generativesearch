@@ -14,6 +14,11 @@
 // notice; the offending value is intentionally not propagated.
 
 import type {
+  ChatConversationResponse,
+  ChatDeleteResponse,
+  ChatListResponse,
+  ChatTurnRequest,
+  ChatTurnResponse,
   AdminUserCreateRequest,
   AdminUserCreateResponse,
   AdminUserDeleteResponse,
@@ -289,6 +294,48 @@ export function deleteFilingsByIds(
   return apiFetch("filings/delete-by-ids", {
     method: "POST",
     body: JSON.stringify(body),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Chat history — encrypted turns; `chat-history.ts` encrypts and decrypts them
+// ---------------------------------------------------------------------------
+
+export function listChatsRequest(offset: number): Promise<ChatListResponse> {
+  return apiFetch<ChatListResponse>(`chats?offset=${offset.toString()}`);
+}
+
+export function readChatRequest(
+  conversationId: string,
+  offset: number,
+): Promise<ChatConversationResponse> {
+  return apiFetch<ChatConversationResponse>(
+    `chats/${encodeURIComponent(conversationId)}?offset=${offset.toString()}`,
+  );
+}
+
+export function addChatTurnRequest(
+  conversationId: string,
+  body: ChatTurnRequest,
+): Promise<ChatTurnResponse> {
+  return apiFetch<ChatTurnResponse>(
+    `chats/${encodeURIComponent(conversationId)}/turns`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+export function deleteChatRequest(
+  conversationId: string,
+): Promise<ChatDeleteResponse> {
+  return apiFetch<ChatDeleteResponse>(
+    `chats/${encodeURIComponent(conversationId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function deleteAllChatsRequest(): Promise<ChatDeleteResponse> {
+  return apiFetch<ChatDeleteResponse>("chats?confirm=true", {
+    method: "DELETE",
   });
 }
 

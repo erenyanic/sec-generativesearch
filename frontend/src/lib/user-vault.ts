@@ -1,4 +1,5 @@
-// The signed-in person's vault: their provider keys and EDGAR identity.
+// The signed-in person's vault: their provider keys and EDGAR identity. Its data key
+// also encrypts their chats (`chat-history.ts`).
 //
 // The cryptography and the formats are in `vault-crypto.ts`. This module holds the
 // state of one tab and moves it: sign-in, page load, change, password change,
@@ -147,6 +148,19 @@ export function snapshot(): VaultCleartext | null {
 
 export function currentSession(): VaultSessionInfo | null {
   return live?.session ?? null;
+}
+
+/**
+ * The data key, for the chats it encrypts as well. No script can read it back. Ask
+ * again for every use and never keep it: another person may sign in in this tab.
+ *
+ * Throws `VaultLockedError` when nobody is signed in.
+ */
+export function chatKey(): CryptoKey {
+  if (live === null) {
+    throw new VaultLockedError();
+  }
+  return live.key;
 }
 
 export function subscribe(listener: VaultListener): () => void {

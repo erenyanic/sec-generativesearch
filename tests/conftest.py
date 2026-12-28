@@ -243,6 +243,8 @@ _V1_TABLES = (
     "sessions",
     "rate_counters",
     "machine_tokens",
+    "chat_turns",
+    "former_data_keys",
     "column_data_keys",
 )
 

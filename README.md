@@ -17,7 +17,7 @@ Because an LLM generates the answer, **this system is not fully local by default
 - **A hosted embedder is opt-in and widens the exposure.** If you set `EMBEDDING_PROVIDER=openai|gemini|mistral|qwen`, every query and every filing chunk is also sent to that embedding API. Only do this when that exposure is acceptable.
 - **Filings are public.** The filing text itself is public SEC data. What is sensitive is the *pattern* of your activity — which companies, when, and what you asked — which is exactly what reaches the LLM provider.
 
-What the project protects: your search queries and chat history are never persisted to disk, provider API keys are encrypted client-side (the server never sees your password or key-encryption key), and the database can be encrypted at rest. See [Security design](#security-design) below.
+What the project protects: your searches and single questions are never stored, chats are stored encrypted by your browser so that only you can open them again (the server keeps only their dates, number and size readable), provider API keys are encrypted client-side (the server never sees your password or key-encryption key), and the database can be encrypted at rest. See [Security design](#security-design) below.
 
 ---
 
@@ -43,7 +43,7 @@ Filings are fetched from SEC EDGAR, parsed into structured sections, split into 
 - **Grounded answers with citations** — answers are generated only from retrieved filing chunks; every `[N]` marker resolves to a specific chunk, and citations pointing at chunks that were not retrieved are dropped, never fabricated.
 - **Bring-your-own-key (BYOK)** — twelve hosted providers via their first-party SDKs (no aggregator middleware), plus a keyless self-hosted **`local_llm`** endpoint (Ollama / llama.cpp-server / vLLM / LM Studio); supply your own key — or none, for `local_llm` — per session, per user, or per operator.
 - **Local-by-default retrieval** — the on-device embedder keeps the retrieval step off the network, so the LLM provider is the *only* third party in the default configuration (and a loopback `local_llm` endpoint removes even that).
-- **Streaming chat** — interactive RAG chat over a corpus with cancellable, citation-aware streaming in both CLI and web UI; prior-turn filing chunks never re-enter a later prompt.
+- **Streaming chat** — interactive RAG chat over a corpus with cancellable, citation-aware streaming in both CLI and web UI; the web UI keeps your conversations, encrypted, until you delete them; prior-turn filing chunks never re-enter a later prompt.
 - **Three deployment profiles** — Local (single user), Team (shared server), Cloud (internet-facing), each with hardened defaults.
 - **Full web UI** — Next.js 16 + React 19 SPA with strict per-request CSP nonce, Trusted Types, and a per-user encrypted vault for provider keys.
 - **Security-first throughout** — two-tier API keys, per-session EDGAR identity, column-encrypted stored provider keys, rate limits per account, content-free logs and metrics, and a large dedicated security-regression suite.
@@ -297,13 +297,14 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | Control                                                                       | What it closes                                                                                       |
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | A role for every route, read from the database on every request               | No account, no data; deleting filings and managing users need an admin, and a demotion counts at once. |
-| Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault; admins see all tasks. |
+| Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault or chats; admins see all tasks. |
 | Access tokens for machines: one permission each, stored as a hash, revocable   | A monitoring server reads the metrics and nothing else; a copy of the token table opens nothing.     |
 | Two-tier API key (`API_KEY` + `API_ADMIN_KEY`), on top of the account          | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
 | Per-user vault under a random data key (AES-256-GCM), encrypted in the browser | The server stores only the encrypted vault and locked copies of its key; it never sees the password.  |
 | Vault unlock split between browser and session                                | Neither the browser's copy nor the session table opens a vault alone; ending the session ends it.    |
 | Stored provider keys and password-locked vault keys column-encrypted (AES-256-GCM, envelope keys) | A dump, backup or SQL read without the master-key file yields no provider key and no way to test passwords. |
-| Queries and chat never persisted                                              | No on-disk record of which companies you researched or what you asked.                               |
+| Chats encrypted in the browser under the person's data key, each turn bound to its place | A dump, backup or SQL read shows when somebody chatted and how much, never what; a turn moved or altered does not open. |
+| Searches and single questions never stored                                    | No on-disk record of what you looked for outside a chat.                                             |
 | `sanitize_retrieved_context()` + `<UNTRUSTED_FILING_CONTEXT>` delimiters      | Defence-in-depth against prompt injection carried inside filing text.                                |
 | Citation integrity                                                            | Every citation must resolve to a retrieved chunk; unknown indices are dropped, never invented.       |
 | Per-request CSP nonce + Trusted Types; nothing stored in the browser but one locked key copy | XSS-to-key-exfiltration in the browser tier.                                          |
@@ -311,7 +312,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | Server-side sessions, stored as hashes; cross-site origin check                | A copy of the session table signs nobody in; another site cannot act with a signed-in browser.       |
 | Content-free correlation IDs and metric labels                                | Ticker, query, and `session_id` never reach a log aggregator or metrics axis.                        |
 
-**Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. Column encryption protects the stored provider keys in a stolen database or backup, not on a compromised host, where the master-key file sits and the key is in memory; the other tables rely on the server's disk encryption, an install requirement. The vault stays open in a signed-in browser until sign-out, so whoever uses that browser, or a malicious extension in it, can read it. HTTPS and host security are prerequisites, not features.
+**Limitations.** None of this protects the prompt once it reaches the LLM provider — that is inherent to remote generation. Column encryption protects the stored provider keys in a stolen database or backup, not on a compromised host, where the master-key file sits and the key is in memory; the other tables rely on the server's disk encryption, an install requirement. The vault stays open in a signed-in browser until sign-out, so whoever uses that browser, or a malicious extension in it, can read it and the chats. While a question is answered, the server and the LLM provider see it, with the earlier turns sent along. HTTPS and host security are prerequisites, not features.
 
 ---
 
@@ -369,7 +370,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3220 tests, of which 1498 are security-regression locks (`@pytest.mark.security`), and 537 more that need PostgreSQL, 424 of them security locks. **Frontend:** 395 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3224 tests, of which 1501 are security-regression locks (`@pytest.mark.security`), and 558 more that need PostgreSQL, 445 of them security locks. **Frontend:** 413 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

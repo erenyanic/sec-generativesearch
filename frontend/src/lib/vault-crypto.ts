@@ -1,6 +1,7 @@
 // The vault's cryptography: keys, formats and nothing that keeps state.
 //
-// Each person has one random 256-bit data key (D11), which encrypts their vault.
+// Each person has one random 256-bit data key (D11), which encrypts their vault and
+// their chats (D10).
 // It exists in clear only for a moment, as bytes, while a copy of it is locked or
 // opened; the caller wipes them. What stays is a non-extractable `CryptoKey`.
 //
@@ -22,6 +23,9 @@
 //   vault, password copy, browser copy:
 //     01 | nonce (12) | AES-256-GCM(key, plaintext) with its 16-byte tag
 //     associated data: domain | 00 | 01
+//   the question and the answer of a chat turn:
+//     the same, with associated data domain | 00 | 01 | conversation ID | turn ID
+//     (16 bytes each), so neither opens in another turn's place
 //   escrow copy:
 //     01 | SHA-256 of the public key's SPKI (32) | RSA-OAEP-SHA-256(data key)
 //     label: domain | 00 | 01
@@ -55,6 +59,8 @@ export const DOMAINS = {
   passwordCopy: "sec-gs/vault-key/password/v1", // pragma: allowlist secret
   browserCopy: "sec-gs/vault-key/browser/v1",
   escrowCopy: "sec-gs/vault-key/escrow/v1",
+  chatQuestion: "sec-gs/chat/question/v1",
+  chatAnswer: "sec-gs/chat/answer/v1",
 } as const;
 
 /** Output width of both HKDF derivations (one PBKDF2 + one AES-GCM key). */
@@ -245,10 +251,19 @@ export async function derivePasswordMaterial(
 // Sealing and opening
 // ---------------------------------------------------------------------------
 
-type SealedDomain = (typeof DOMAINS)["vault" | "passwordCopy" | "browserCopy"];
+type SealedDomain = (typeof DOMAINS)[Exclude<
+  keyof typeof DOMAINS,
+  "escrowCopy"
+>];
 
-function associatedData(domain: string): Uint8Array {
-  return new Uint8Array([...utf8(domain), 0, FORMAT_VERSION]);
+const NO_PLACE = new Uint8Array(0);
+
+/** `place`: where the blob belongs, for a kind of which a person has many. */
+function associatedData(
+  domain: string,
+  place: Uint8Array = NO_PLACE,
+): Uint8Array {
+  return new Uint8Array([...utf8(domain), 0, FORMAT_VERSION, ...place]);
 }
 
 function concat(...parts: Uint8Array[]): Uint8Array {
@@ -266,13 +281,14 @@ async function seal(
   key: CryptoKey,
   domain: SealedDomain,
   plaintext: Uint8Array,
+  place: Uint8Array = NO_PLACE,
 ): Promise<Uint8Array> {
   const nonce = randomBytes(NONCE_BYTES);
   const sealed = await subtle().encrypt(
     {
       name: "AES-GCM",
       iv: nonce as BufferSource,
-      additionalData: associatedData(domain) as BufferSource,
+      additionalData: associatedData(domain, place) as BufferSource,
     },
     key,
     plaintext as BufferSource,
@@ -285,6 +301,7 @@ async function open(
   key: CryptoKey,
   domain: SealedDomain,
   blob: Uint8Array,
+  place: Uint8Array = NO_PLACE,
 ): Promise<Uint8Array> {
   if (blob[0] !== FORMAT_VERSION) {
     throw new InvalidPasswordError();
@@ -295,7 +312,7 @@ async function open(
         {
           name: "AES-GCM",
           iv: blob.subarray(1, 1 + NONCE_BYTES) as BufferSource,
-          additionalData: associatedData(domain) as BufferSource,
+          additionalData: associatedData(domain, place) as BufferSource,
         },
         key,
         blob.subarray(1 + NONCE_BYTES) as BufferSource,
@@ -407,6 +424,54 @@ export async function decryptVault(
 export function vaultNonce(blob: Uint8Array): string {
   return bytesToBase64Url(blob.subarray(1, 1 + NONCE_BYTES));
 }
+
+// ---------------------------------------------------------------------------
+// Chat turns
+// ---------------------------------------------------------------------------
+
+type ChatDomain = (typeof DOMAINS)["chatQuestion" | "chatAnswer"];
+
+/** Which turn of which conversation a chat blob belongs to: two UUIDs. */
+export interface ChatPlace {
+  readonly conversationId: string;
+  readonly turnId: string;
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function placeBytes({ conversationId, turnId }: ChatPlace): Uint8Array {
+  if (!UUID.test(conversationId) || !UUID.test(turnId)) {
+    throw new Error("A chat turn is named by two UUIDs.");
+  }
+  const hex = (conversationId + turnId).replace(/-/g, "");
+  return Uint8Array.from({ length: 32 }, (_, i) =>
+    parseInt(hex.slice(2 * i, 2 * i + 2), 16),
+  );
+}
+
+export function encryptChatText(
+  dataKey: CryptoKey,
+  domain: ChatDomain,
+  place: ChatPlace,
+  text: string,
+): Promise<Uint8Array> {
+  return seal(dataKey, domain, utf8(text), placeBytes(place));
+}
+
+export async function decryptChatText(
+  dataKey: CryptoKey,
+  domain: ChatDomain,
+  place: ChatPlace,
+  blob: Uint8Array,
+): Promise<string> {
+  return new TextDecoder().decode(
+    await open(dataKey, domain, blob, placeBytes(place)),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Reading a vault's content
+// ---------------------------------------------------------------------------
 
 function normaliseVault(value: unknown): VaultCleartext {
   if (typeof value !== "object" || value === null) {

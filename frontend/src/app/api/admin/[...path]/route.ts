@@ -19,6 +19,8 @@ export const runtime = "nodejs";
 //
 // `session/edgar` registers the signed-in session's EDGAR identity.
 //
+// `chats` is the signed-in person's own chat history, encrypted by the browser.
+//
 // The allow-list includes `auth/` (user-tier login, enrolment, password
 // change, vault re-upload, sign-out), `admin/users/` (admin mints /
 // deletes / unlocks user enrolments) and `admin/tokens/` (admin makes, lists
@@ -36,6 +38,7 @@ const ALLOWED_PATH_PREFIXES = [
   "providers/",
   "providers",
   "rag/",
+  "chats",
   "auth/",
   "admin/users/",
   "admin/users",

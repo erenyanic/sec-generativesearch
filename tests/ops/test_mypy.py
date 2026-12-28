@@ -32,6 +32,7 @@ STRICT_MODULES = {
     "sec_generative_search.core.vault_formats",
     "sec_generative_search.config.settings",
     "sec_generative_search.config.settings_catalogue",
+    "sec_generative_search.database.chats",
     "sec_generative_search.database.column_keys",
     "sec_generative_search.database.credentials",
     "sec_generative_search.database.machine_tokens",
