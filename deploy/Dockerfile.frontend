@@ -17,10 +17,10 @@
 #               base and runs them as an unprivileged user. No pnpm, no source
 #               tree, no node_modules install at runtime.
 #
-# The standalone server is produced by `next build`, so the Turbopack-compiled
+# The standalone server is produced by `next build --webpack`, so the compiled
 # middleware ships its per-request CSP nonce + full security-header set
-# correctly (the `next dev` Turbopack header-drop regression does NOT apply to
-# a production build).
+# correctly. It must be in src/, beside src/app: webpack leaves one in the root out
+# without a word, and with it every security header.
 #
 # Build context is the `frontend/` directory (the repo-root .dockerignore
 # excludes frontend/ — it ships here, in its own image):
@@ -80,7 +80,7 @@ COPY --from=deps /app/node_modules ./node_modules
 # backstop, not the only line of defence). Everything `next build` needs and
 # nothing it does not (no tests/, no vitest config, no editor cruft).
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
-COPY next.config.ts tsconfig.json next-env.d.ts postcss.config.mjs middleware.ts ./
+COPY next.config.ts tsconfig.json next-env.d.ts postcss.config.mjs ./
 COPY src ./src
 
 RUN pnpm build

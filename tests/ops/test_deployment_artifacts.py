@@ -2313,6 +2313,19 @@ def test_frontend_scripts_back_core_gates_with_vitest_and_next_build(
 
 
 @pytest.mark.security
+@pytest.mark.decision("D123")
+def test_frontend_is_built_with_the_loader_that_respects_trusted_types(
+    frontend_package_scripts: dict[str, str],
+) -> None:
+    """Turbopack's loader breaks the ``require-trusted-types-for`` rule on a link click.
+
+    Loosening the CSP would be the wrong way out of that. Drop the flag only once the
+    end-to-end test passes without it (``frontend/next.config.ts``).
+    """
+    assert "--webpack" in frontend_package_scripts["build"].split()
+
+
+@pytest.mark.security
 def test_ci_workflow_quality_gates_are_blocking(ci_workflow: str) -> None:
     # A gate marked `continue-on-error: true` reports green even when it fails —
     # advisory, not blocking. None of the CI jobs/steps may carry it.

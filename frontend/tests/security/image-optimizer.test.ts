@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import nextConfig from "../../next.config";
-import { config as middlewareConfig } from "../../middleware";
+import { config as middlewareConfig } from "@/middleware";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

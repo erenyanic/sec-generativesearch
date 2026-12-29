@@ -84,6 +84,18 @@ test("[D34] [D28] the first admin enrols, signs in, searches and signs out", asy
   // The dashboard shows what the server says of this account.
   await expect(page.locator('dt:text-is("Admin tier") + dd')).toHaveText("yes");
 
+  // A link opens a page without loading the site anew: Next.js may load the page's
+  // script although the CSP asks for Trusted Types. `faults` holds any refusal.
+  const loads: string[] = [];
+  page.on("request", (request) => {
+    if (request.isNavigationRequest()) loads.push(request.url());
+  });
+  for (const name of ["Filings", "Admin", "Chat"]) {
+    await page.getByRole("link", { name, exact: true }).click();
+    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
+  }
+  expect(loads).toEqual([]);
+
   const empty: SearchResponse = { hits: [], total: 0 };
   expect(await search(page)).toEqual({ status: 200, body: empty });
 

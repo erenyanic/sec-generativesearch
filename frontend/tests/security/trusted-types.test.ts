@@ -36,7 +36,7 @@ function walk(dir: string): string[] {
 }
 
 function sources(): { file: string; text: string }[] {
-  return [...walk(srcRoot), path.join(repoRoot, "middleware.ts")].map((file) => ({
+  return walk(srcRoot).map((file) => ({
     file: path.relative(repoRoot, file),
     text: readFileSync(file, "utf-8"),
   }));

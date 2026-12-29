@@ -23,7 +23,7 @@ import type { NextConfig } from "next";
 import { describe, expect, it } from "vitest";
 
 import nextConfig from "../../next.config";
-import { config as middlewareConfig } from "../../middleware";
+import { config as middlewareConfig } from "@/middleware";
 
 // Next exports its matcher compiler at runtime but not in its typings. If an
 // upgrade moves it, the guard below fails loudly — update the path, never

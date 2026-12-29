@@ -1,8 +1,11 @@
 // Assert the middleware writes the full security-header set and a
 // nonce-bearing CSP to every response.
 //
-// The middleware lives in /middleware.ts. We import it directly and invoke
+// The middleware lives in src/middleware.ts. We import it directly and invoke
 // it with a fake `NextRequest` shape — no real HTTP server needed.
+
+import { existsSync } from "node:fs";
+import path from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -10,11 +13,23 @@ import { describe, expect, it, vi } from "vitest";
 // its public function signature with a Headers-shaped request stub.
 import { NextRequest } from "next/server";
 
-import { middleware } from "../../middleware";
+import { middleware } from "@/middleware";
 
 function makeRequest(): NextRequest {
   return new NextRequest("https://example.test/");
 }
+
+describe("where the middleware is", () => {
+  it("[D123] is beside src/app, or the build leaves it out and says nothing", () => {
+    // `next build --webpack` ignores one in the project's root: every page then goes
+    // out without a CSP. The end-to-end test checks the header on the built image.
+    const root = path.resolve(import.meta.dirname, "../..");
+    const names = ["middleware.ts", "proxy.ts"];
+    expect(names.filter((name) => existsSync(path.join(root, name)))).toEqual([]);
+    expect(existsSync(path.join(root, "src/middleware.ts"))).toBe(true);
+    expect(existsSync(path.join(root, "src/app"))).toBe(true);
+  });
+});
 
 describe("middleware response headers", () => {
   it("writes a Content-Security-Policy header with a nonce", () => {

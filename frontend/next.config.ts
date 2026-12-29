@@ -2,10 +2,17 @@ import type { NextConfig } from "next";
 
 import { buildBackendUrl } from "./src/lib/backend";
 
-// Per-request CSP nonces live in middleware.ts, not here — config-level
+// Per-request CSP nonces live in src/middleware.ts, not here — config-level
 // `headers()` cannot mint a per-request value. Static security headers that
 // never need a nonce are still set in middleware too, so the whole header
 // surface stays in one auditable place.
+//
+// The build uses webpack, not Turbopack, Next's default. To open a page from a link,
+// Next loads that page's script; Turbopack's loader sets its address as a plain string,
+// which our Trusted Types rule refuses, so every such click reloaded the whole page.
+// webpack's loader has a named policy, `nextjs`. Seen in Next 16.4.6 and 16.5.3. When a
+// release fixes Turbopack, drop `--webpack` from `pnpm build`: the end-to-end test
+// (`tests/e2e/smoke.spec.ts`) says whether it did.
 const config: NextConfig = {
   // Enrolment calls the backend directly. In an installation nginx routes
   // `/api/` to it; `next dev` has no nginx in front, so it forwards this one
@@ -33,7 +40,7 @@ const config: NextConfig = {
   // minimal runtime dependency set into `.next/standalone/`, so the runtime
   // image copies that tree + `.next/static` and runs `node server.js` with NO
   // `node_modules` install and NO pnpm at runtime. The standalone server is
-  // produced by `next build`, so the Turbopack-compiled middleware (and its
+  // produced by `next build --webpack`, so the compiled middleware (and its
   // per-request CSP headers) ships correctly — unlike `next dev`.
   output: "standalone",
   // The SPA renders no `next/image`, so the `/_next/image` optimizer has no

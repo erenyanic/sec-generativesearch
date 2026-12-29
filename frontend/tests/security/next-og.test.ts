@@ -5,7 +5,7 @@
 // controlled values reach the rendered SVG. The fix is the `next` bump, but
 // the SPA never generates images, so — like the image optimizer (SV-F1) — the
 // render surface should stay unused rather than merely patched. Two checks:
-//   1. No module under `src/` (or `middleware.ts`) imports `next/og` or its
+//   1. No module under `src/` imports `next/og` or its
 //      upstream `@vercel/og`.
 //   2. No code-generated metadata image route exists under `src/app/`
 //      (`opengraph-image`, `twitter-image`, `icon`, `apple-icon` as
@@ -50,10 +50,7 @@ const METADATA_IMAGE_ROUTE_RE =
 
 describe("next/og image generation stays unused", () => {
   it("no SPA source imports next/og or @vercel/og", () => {
-    const files = [
-      ...walk(srcRoot).filter((file) => CODE_FILE_RE.test(file)),
-      path.resolve(repoRoot, "middleware.ts"),
-    ];
+    const files = walk(srcRoot).filter((file) => CODE_FILE_RE.test(file));
     // Control: the scan reads real sources.
     expect(files.length).toBeGreaterThan(10);
     const offenders = files
