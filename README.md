@@ -235,6 +235,8 @@ A full SPA built with FastAPI (backend) and Next.js 16 + React 19 (frontend).
 - **RAG / Chat** — two-step *plan → answer* flow with citation chips and cancellable streaming.
 - **Provider settings** — manage your own LLM keys, encrypted in a per-user vault the server cannot read.
 - **Filings** — sortable, filterable, paginated table with single and bulk delete.
+- **Account** — change your password.
+- **Admin** — for admins: invite people, change roles, unlock, disable or delete accounts, issue password reset links; make and revoke access tokens for machines.
 
 The admin key never reaches the browser: a server-side Next.js proxy injects it, and the browser only ever holds an `HttpOnly`/`Secure`/`SameSite=Strict` session cookie. Full interactive API docs are at `http://localhost:8000/docs` (exposed in the local profile only).
 
@@ -298,6 +300,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | A role for every route, read from the database on every request               | No account, no data; deleting filings and managing users need an admin, and a demotion counts at once. |
 | Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault or chats; admins see all tasks. |
+| Offboarding: an admin disables or deletes an account                          | Disabling ends every session at once and can be undone; deleting removes the vault, every copy of its key and the chats. |
 | Access tokens for machines: one permission each, stored as a hash, revocable   | A monitoring server reads the metrics and nothing else; a copy of the token table opens nothing.     |
 | Two-tier API key (`API_KEY` + `API_ADMIN_KEY`), on top of the account          | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
 | Per-user vault under a random data key (AES-256-GCM), encrypted in the browser | The server stores only the encrypted vault and locked copies of its key; it never sees the password.  |
@@ -370,7 +373,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3224 tests, of which 1501 are security-regression locks (`@pytest.mark.security`), and 558 more that need PostgreSQL, 445 of them security locks. **Frontend:** 413 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3225 tests, of which 1502 are security-regression locks (`@pytest.mark.security`), and 585 more that need PostgreSQL, 472 of them security locks. **Frontend:** 443 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

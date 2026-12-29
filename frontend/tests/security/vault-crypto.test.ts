@@ -142,13 +142,14 @@ describe("what does not open", () => {
     const password = await lockDataKey(key, DOMAINS.passwordCopy, dataKey);
     const browser = await lockDataKey(key, DOMAINS.browserCopy, dataKey);
     const vault = await encryptVault(key, plaintext);
+    // Started one at a time: a rejection that nobody awaits yet fails the whole run.
     for (const wrong of [
-      openDataKey(key, DOMAINS.browserCopy, password),
-      openDataKey(key, DOMAINS.passwordCopy, browser),
-      openDataKey(key, DOMAINS.passwordCopy, vault),
-      decryptVault(key, password),
+      () => openDataKey(key, DOMAINS.browserCopy, password),
+      () => openDataKey(key, DOMAINS.passwordCopy, browser),
+      () => openDataKey(key, DOMAINS.passwordCopy, vault),
+      () => decryptVault(key, password),
     ]) {
-      await expect(wrong).rejects.toThrow("Password is incorrect or the vault is corrupted.");
+      await expect(wrong()).rejects.toThrow("Password is incorrect or the vault is corrupted.");
     }
   });
 
@@ -157,14 +158,15 @@ describe("what does not open", () => {
     const place = { conversationId: crypto.randomUUID(), turnId: crypto.randomUUID() };
     const other = crypto.randomUUID();
     const blob = await encryptChatText(key, DOMAINS.chatQuestion, place, "hello");
+    const stranger = await importKey(newDataKey());
     for (const wrong of [
-      decryptChatText(key, DOMAINS.chatAnswer, place, blob),
-      decryptChatText(key, DOMAINS.chatQuestion, { ...place, turnId: other }, blob),
-      decryptChatText(key, DOMAINS.chatQuestion, { ...place, conversationId: other }, blob),
-      decryptChatText(await importKey(newDataKey()), DOMAINS.chatQuestion, place, blob),
-      decryptVault(key, blob),
+      () => decryptChatText(key, DOMAINS.chatAnswer, place, blob),
+      () => decryptChatText(key, DOMAINS.chatQuestion, { ...place, turnId: other }, blob),
+      () => decryptChatText(key, DOMAINS.chatQuestion, { ...place, conversationId: other }, blob),
+      () => decryptChatText(stranger, DOMAINS.chatQuestion, place, blob),
+      () => decryptVault(key, blob),
     ]) {
-      await expect(wrong).rejects.toThrow(/corrupted/);
+      await expect(wrong()).rejects.toThrow(/corrupted/);
     }
     // Written like a UUID in capitals it is the same place; anything else is refused.
     const capitals = { ...place, turnId: place.turnId.toUpperCase() };

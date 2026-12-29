@@ -537,6 +537,31 @@ class TestCancellation:
         # Cancel signal returns False on a terminal task.
         assert manager.cancel_task(task_id) is False
 
+    @pytest.mark.security
+    @pytest.mark.decision("D65")
+    def test_offboarding_cancels_every_unfinished_task_of_that_account_only(self) -> None:
+        manager, _, _, _, _ = _build_manager()
+        manager._gpu_semaphore.acquire()  # So that all of them wait.
+        try:
+            hers = [
+                manager.create_task(tickers=["AAPL"], form_types=["10-K"], owner_id=7)
+                for _ in range(2)
+            ]
+            others = [
+                manager.create_task(tickers=["AAPL"], form_types=["10-K"], owner_id=owner)
+                for owner in (8, None)
+            ]
+            assert manager.cancel_tasks_of(7) == 2
+        finally:
+            manager._gpu_semaphore.release()
+        for task_id in hers:
+            _wait_for_state(manager, task_id, target=TaskState.CANCELLED)
+        for task_id in others:
+            info = _wait_for_state(manager, task_id, target=set(_TERMINAL_STATES))
+            assert info.state is not TaskState.CANCELLED
+        # Finished tasks are left alone.
+        assert manager.cancel_tasks_of(7) == 0
+
     def test_cancel_during_pipeline_rolls_back_stored_filings(self) -> None:
         """The progress callback's cancel check triggers rollback.
 

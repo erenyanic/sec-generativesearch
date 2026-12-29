@@ -1032,7 +1032,15 @@ class TestVaultAcrossPageLoads:
 
     @pytest.mark.parametrize(
         "end",
-        ["sign_out", "everywhere", "password_change", "recovery", "deletion", "idle_limit"],
+        [
+            "sign_out",
+            "everywhere",
+            "password_change",
+            "recovery",
+            "disable",
+            "deletion",
+            "idle_limit",
+        ],
     )
     def test_whatever_ends_the_session_takes_the_piece_with_it(
         self, auth_app, auth_client: TestClient, end: str
@@ -1065,6 +1073,8 @@ class TestVaultAcrossPageLoads:
             assert phone.get("/api/auth/vault").json()["vault_unlock"] == fresh
         elif end == "recovery":
             use_link(store, store.recover("alice"), auth_proof=b"n" * 32)
+        elif end == "disable":
+            assert store.disable(user_id)
         elif end == "deletion":
             assert store.delete_user(user_id)
         else:

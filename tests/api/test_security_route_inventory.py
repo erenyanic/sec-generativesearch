@@ -51,6 +51,12 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     ("GET", "/api/chats/{conversation_id}"): _USER,
     ("DELETE", "/api/chats/{conversation_id}"): _USER,
     ("POST", "/api/chats/{conversation_id}/turns"): _USER,
+    # One's own chats that wait for a forgotten password.
+    ("GET", "/api/chats/former"): _USER,
+    ("DELETE", "/api/chats/former/{key_id}"): _USER,
+    ("POST", "/api/chats/former/{key_id}/unlock"): _USER,
+    ("GET", "/api/chats/former/{key_id}/turns"): _USER,
+    ("POST", "/api/chats/former/{key_id}/turns"): _USER,
     # Search, ask, ingest, and following and cancelling one's own tasks.
     ("GET", "/api/status/"): _USER,
     ("GET", "/api/resources/gpu"): _USER,
@@ -70,7 +76,11 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     ("GET", "/api/providers/{provider}/models"): _USER,
     ("POST", "/api/providers/validate"): _USER,
     # Installation-wide effect, or a view of the whole installation.
+    ("GET", "/api/admin/users"): _ADMIN,
     ("POST", "/api/admin/users"): _ADMIN,
+    ("POST", "/api/admin/users/{user_id}/disable"): _ADMIN,
+    ("POST", "/api/admin/users/{user_id}/enable"): _ADMIN,
+    ("POST", "/api/admin/users/{user_id}/reset-link"): _ADMIN,
     ("DELETE", "/api/admin/users/{user_id}"): _ADMIN,
     ("POST", "/api/admin/users/{user_id}/unlock"): _ADMIN,
     ("POST", "/api/admin/users/{user_id}/role"): _ADMIN,

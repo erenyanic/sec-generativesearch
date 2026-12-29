@@ -27,6 +27,7 @@ import logging
 import shutil
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -36,6 +37,7 @@ import pytest
 from sec_generative_search.config.settings import ApiSettings, DatabaseSettings
 from sec_generative_search.core.envelope import ColumnKeyRing, FileMasterKey, new_data_key
 from sec_generative_search.core.exceptions import (
+    AccountDisabledError,
     AccountExistsError,
     AccountNotFoundError,
     AdminExistsError,
@@ -848,7 +850,7 @@ class TestLastAdmin:
         assert user_store.set_role(99999, _USER) is False
         assert user_store.delete_user(user) is True
 
-    @pytest.mark.parametrize("change", ["demote", "delete", "one of each"])
+    @pytest.mark.parametrize("change", ["demote", "delete", "disable", "one of each"])
     def test_two_admins_cannot_remove_each_other_at_once(
         self, user_store: UserStore, change: str
     ) -> None:
@@ -856,11 +858,120 @@ class TestLastAdmin:
         second = enrol_account(user_store, username="two", role=_ADMIN)
         demote = [lambda i=i: user_store.set_role(i, _USER) for i in (first, second)]
         delete = [lambda i=i: user_store.delete_user(i) for i in (first, second)]
-        actions = {"demote": demote, "delete": delete, "one of each": [demote[0], delete[1]]}
+        disable = [lambda i=i: user_store.disable(i) for i in (first, second)]
+        actions = {
+            "demote": demote,
+            "delete": delete,
+            "disable": disable,
+            "one of each": [disable[0], delete[1]],
+        }
         results = _at_once(*actions[change])
         assert sum(r is True for r in results) == 1, results
         assert sum(isinstance(r, LastAdminError) for r in results) == 1, results
-        assert _roles(user_store, first, second).count(_ADMIN) == 1
+        in_use = [a for a in user_store.list_accounts() if a.disabled_at is None]
+        assert [a.role for a in in_use].count(_ADMIN) == 1
+
+
+@pytest.mark.security
+@pytest.mark.decision("D65", "D2")
+class TestDisable:
+    """What it means for a signed-in browser is in ``tests/api/test_offboarding.py``."""
+
+    def test_it_keeps_everything_and_only_closes_the_door(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        user_id = enrol_account(user_store)
+        before = user_store.verify_login("alice", b"a" * 32)
+        assert user_store.disable(user_id)
+        (row,) = user_store.list_accounts()
+        since = row.disabled_at
+        assert since is not None
+        # Again changes nothing, the date included.
+        assert user_store.disable(user_id)
+        assert user_store.list_accounts()[0].disabled_at == since
+        for proof in (b"a" * 32, b"w" * 32):
+            with pytest.raises(AuthError, match="disabled"):
+                user_store.verify_login("alice", proof)
+        # Attempts leave no trace that would lock the account once it is enabled.
+        credential = user_store.get_password_credential(user_id)
+        assert credential is not None and credential.failed_login_count == 0
+        assert user_store.enable(user_id)
+        assert user_store.verify_login("alice", b"a" * 32) == before
+        assert user_store.disable(99999) is False
+        assert user_store.enable(99999) is False
+
+    def test_no_session_is_opened_or_read_for_a_disabled_account(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        user_id = enrol_account(user_store)
+        sessions = SessionStore(registry, api_settings=ApiSettings())
+        user_store.disable(user_id)
+        with pytest.raises(AccountDisabledError):
+            sessions.create(user_id)
+        # A row that got there some other way opens nothing either.
+        user_store.enable(user_id)
+        raw = sessions.create(user_id)
+        assert sessions.resolve(raw) is not None
+        with registry.pool.connection() as conn:
+            conn.execute("UPDATE users SET disabled_at = now()")
+        assert sessions.resolve(raw) is None
+
+    @pytest.mark.parametrize("first", ["sign-in", "disable"])
+    def test_a_sign_in_at_the_same_moment_leaves_no_session(
+        self, user_store: UserStore, registry: MetadataRegistry, first: str
+    ) -> None:
+        """The proof was good before Disable; the session comes at the same time."""
+        user_id = enrol_account(user_store)
+        sessions = SessionStore(registry, api_settings=ApiSettings())
+        with ThreadPoolExecutor(1) as other:
+            with registry.pool.connection() as conn:
+                if first == "disable":
+                    conn.execute("UPDATE users SET disabled_at = now() WHERE id = %s", (user_id,))
+                    waiting = other.submit(sessions.create, user_id)
+                else:
+                    conn.execute("SELECT 1 FROM users WHERE id = %s FOR SHARE", (user_id,))
+                    conn.execute(
+                        "INSERT INTO sessions "
+                        "(id_hash, user_id, created_at, last_seen_at, vault_unlock) "
+                        "VALUES (%s, %s, now(), now(), %s)",
+                        (b"h" * 32, user_id, b"u" * 32),
+                    )
+                    waiting = other.submit(user_store.disable, user_id)
+                with pytest.raises(TimeoutError):
+                    waiting.result(timeout=0.3)
+            if first == "disable":
+                with pytest.raises(AccountDisabledError):
+                    waiting.result(timeout=5)
+            else:
+                assert waiting.result(timeout=5) is True
+        with registry.pool.connection() as conn:
+            assert conn.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+
+    def test_a_link_made_at_the_same_moment_does_not_empty_the_vault(
+        self, user_store: UserStore, registry: MetadataRegistry
+    ) -> None:
+        """Disable removes the open link; one stored just after it is refused when used."""
+        user_id = enrol_account(user_store)
+        link = user_store.recover("alice")
+        with registry.pool.connection() as conn:
+            conn.execute("UPDATE users SET disabled_at = now()")
+        with pytest.raises(EnrolmentTokenError):
+            use_link(user_store, link, ciphertext_vault=vault_blob(b"emptied"))
+        assert user_store.fetch_vault(user_id) == vault_blob(b"ct-initial")
+
+    def test_a_disabled_admin_does_not_let_the_last_one_go(self, user_store: UserStore) -> None:
+        root = enrol_account(user_store, username="root", role=_ADMIN)
+        second = enrol_account(user_store, username="second", role=_ADMIN)
+        assert user_store.disable(second)
+        for change in (
+            lambda: user_store.disable(root),
+            lambda: user_store.delete_user(root),
+            lambda: user_store.set_role(root, _USER),
+        ):
+            with pytest.raises(LastAdminError):
+                change()
+        # The disabled one may go: it is not what keeps the installation administered.
+        assert user_store.delete_user(second)
 
 
 @pytest.mark.security
@@ -1302,6 +1413,32 @@ class TestPepperRotation:
         assert "No account uses pepper version 1 any more" in audit_caplog.text
         assert "still use" not in audit_caplog.text and "not-a-secret" not in audit_caplog.text
 
+    @pytest.mark.decision("D10")
+    def test_a_line_stays_while_the_chats_of_a_forgotten_password_need_it(
+        self, registry: MetadataRegistry, audit_caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The recovery moved the account to the new pepper, not the old password."""
+        audit_caplog.set_level(logging.INFO)
+        user_id = enrol_account(self._store(registry, _PEPPER))
+        with registry.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO chat_turns "
+                "(user_id, conversation_id, turn_id, created_at, question, answer) "
+                "VALUES (%s, gen_random_uuid(), gen_random_uuid(), now(), %s, %s)",
+                (user_id, vault_blob(b"q"), vault_blob(b"a")),
+            )
+        rotated = self._store(registry, self._ROTATED)
+        use_link(rotated, rotated.recover("alice"), auth_proof=b"n" * 32)
+        audit_caplog.clear()
+        self._store(registry, self._ROTATED)
+        assert "still need pepper version 1" in audit_caplog.text
+        assert "can be removed" not in audit_caplog.text
+        with registry.pool.connection() as conn:
+            conn.execute("DELETE FROM former_data_keys")
+        audit_caplog.clear()
+        self._store(registry, self._ROTATED)
+        assert "No account uses pepper version 1 any more" in audit_caplog.text
+
     def test_a_pepper_taken_out_too_early_is_reported_and_locks_nobody(
         self, registry: MetadataRegistry, audit_caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1336,6 +1473,11 @@ def test_a_failed_query_in_every_account_write_is_a_database_error(
         lambda: user_store.recover("alice"),
         lambda: use_link(user_store, link),
         lambda: user_store.set_role(1, _USER),
+        lambda: user_store.list_accounts(),
+        lambda: user_store.disable(1),
+        lambda: user_store.enable(1),
+        lambda: user_store.delete_user(1),
+        lambda: user_store.open_former_key(1, 1, b""),
         lambda: user_store.get_password_credential(1),
         lambda: user_store.fetch_vault(1),
         lambda: user_store.update_vault(1, ciphertext_vault=b"", replaces=b""),

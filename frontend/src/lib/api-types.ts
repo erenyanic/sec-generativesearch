@@ -79,7 +79,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List the accounts
+         * @description Every account, by username. An invitation nobody has used is not one yet.
+         */
+        get: operations["list_users_api_admin_users_get"];
         put?: never;
         /**
          * Mint an enrolment token for a fresh username
@@ -113,12 +117,78 @@ export interface paths {
          * Delete a user row + their encrypted vault
          * @description Hard-delete the user row.
          *
-         *     No undo — the encrypted vault goes with it. The recovery path is a
+         *     No undo — the encrypted vault, every locked copy of its key and the chats
+         *     go with it (D65). The recovery path is a
          *     fresh enrolment under the same username (which will mint a fresh
          *     salt + KEK, so the old ciphertext was already unreadable even if
          *     an attacker had it).
          */
         delete: operations["delete_user_api_admin_users__user_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{user_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keep an account from signing in
+         * @description End every session of the account and refuse new ones, until it is enabled again.
+         *
+         *     Idempotent. The password, the vault and the chats stay; an open recovery link goes.
+         */
+        post: operations["disable_user_api_admin_users__user_id__disable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{user_id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Let a disabled account sign in again
+         * @description Undo Disable: the person signs in with the password they had. Idempotent.
+         */
+        post: operations["enable_user_api_admin_users__user_id__enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/users/{user_id}/reset-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a one-time link to set a forgotten password again
+         * @description What ``sec-rag account recover`` does, for an admin. The link lasts 30 minutes.
+         *
+         *     Until it is used nothing changes but a lock, which ends. Using it empties the
+         *     person's vault and sets their chats aside. The admin never sees a password.
+         */
+        post: operations["issue_reset_link_api_admin_users__user_id__reset_link_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -390,6 +460,90 @@ export interface paths {
          * @description Delete every conversation of the signed-in person, for good.
          */
         delete: operations["delete_all_api_chats_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/former": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List one's chats set aside
+         * @description What waits for a forgotten password. Empty for almost everybody.
+         */
+        get: operations["list_former_chats_api_chats_former_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/former/{key_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete turns set aside, now
+         * @description Delete them and the old locked key, for good. Zero turns if nothing waits.
+         */
+        delete: operations["delete_former_chats_api_chats_former__key_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/former/{key_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read turns set aside
+         * @description A page of them, still under the old data key, which is random: useless alone.
+         */
+        get: operations["read_former_turns_api_chats_former__key_id__turns_get"];
+        put?: never;
+        /**
+         * Bring turns back under the present data key
+         * @description Replace turns set aside. Allowed while the mode is Off: nothing new is stored.
+         */
+        post: operations["restore_former_turns_api_chats_former__key_id__turns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chats/former/{key_id}/unlock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prove a forgotten password and get the data key it locks
+         * @description A refused attempt counts like a failed sign-in: per username, and for the lock.
+         */
+        post: operations["unlock_former_chats_api_chats_former__key_id__unlock_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1132,7 +1286,7 @@ export interface components {
         };
         /**
          * AdminUserCreateResponse
-         * @description Result of a successful ``POST /api/admin/users``.
+         * @description Result of a successful ``POST /api/admin/users`` or ``.../{id}/reset-link``.
          *
          *     ``enrolment_token`` is the signed token the admin shares with the
          *     user. ``expires_at`` is epoch seconds. ``enrol_url`` is a
@@ -1161,6 +1315,24 @@ export interface components {
             user_id: number;
         };
         /**
+         * AdminUserDisabledResponse
+         * @description Result of disabling an account or enabling it again.
+         */
+        AdminUserDisabledResponse: {
+            /** Disabled */
+            disabled: boolean;
+            /** User Id */
+            user_id: number;
+        };
+        /**
+         * AdminUserListResponse
+         * @description Result of ``GET /api/admin/users``.
+         */
+        AdminUserListResponse: {
+            /** Users */
+            users: components["schemas"]["AdminUserSchema"][];
+        };
+        /**
          * AdminUserRoleRequest
          * @description Body for ``POST /api/admin/users/{id}/role``.
          */
@@ -1175,6 +1347,34 @@ export interface components {
             role: components["schemas"]["AccountRole"];
             /** User Id */
             user_id: number;
+        };
+        /**
+         * AdminUserSchema
+         * @description One account in an admin's list. Nothing of its password, vault or chats.
+         */
+        AdminUserSchema: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Disabled At
+             * @description Since when it is disabled; null: in use.
+             */
+            disabled_at: string | null;
+            /** Id */
+            id: number;
+            /** Last Login */
+            last_login: string | null;
+            /**
+             * Locked Until
+             * @description Locked after too many failed sign-ins until then; null when it is not.
+             */
+            locked_until: string | null;
+            role: components["schemas"]["AccountRole"];
+            /** Username */
+            username: string;
         };
         /**
          * AdminUserUnlockResponse
@@ -1289,7 +1489,7 @@ export interface components {
         };
         /**
          * ChatDeleteResponse
-         * @description Result of deleting one conversation or all of them.
+         * @description Result of deleting one conversation, all of them, or those set aside.
          */
         ChatDeleteResponse: {
             /** Deleted Turns */
@@ -1648,6 +1848,118 @@ export interface components {
             ingested_at: string;
             /** Ticker */
             ticker: string;
+        };
+        /**
+         * FormerChatsResponse
+         * @description Result of ``GET /api/chats/former``. Nothing in it allows guessing at a password.
+         */
+        FormerChatsResponse: {
+            /** Former */
+            former: components["schemas"]["FormerChatsSchema"][];
+        };
+        /**
+         * FormerChatsSchema
+         * @description Chats that wait for a forgotten password (WI-2.8).
+         */
+        FormerChatsSchema: {
+            /**
+             * Delete At
+             * Format: date-time
+             */
+            delete_at: string;
+            /** Id */
+            id: number;
+            /** Kdf Algo */
+            kdf_algo: string;
+            /** Pbkdf2 Iterations */
+            pbkdf2_iterations: number;
+            /**
+             * Salt M
+             * @description With the next two, what a browser derives the proof with.
+             */
+            salt_m: string;
+            /** Turns */
+            turns: number;
+        };
+        /**
+         * FormerChatsUnlockRequest
+         * @description Body for ``POST /api/chats/former/{key_id}/unlock``.
+         */
+        FormerChatsUnlockRequest: {
+            /**
+             * Auth Proof
+             * @description Derived from the old password, like the one for a sign-in. Never echoed.
+             */
+            auth_proof: string;
+        };
+        /**
+         * FormerChatsUnlockResponse
+         * @description The old data key, locked with the old password that was just proven.
+         */
+        FormerChatsUnlockResponse: {
+            /**
+             * Locked Data Key
+             * @description The data key, locked with a key made from the password.
+             */
+            locked_data_key: string;
+        };
+        /**
+         * FormerTurnSchema
+         * @description A turn with its place, under the old data key or, coming back, under the present one.
+         */
+        FormerTurnSchema: {
+            /**
+             * Answer
+             * @description The answer with its sources, encrypted like the question.
+             */
+            answer: string;
+            /**
+             * Conversation Id
+             * Format: uuid
+             */
+            conversation_id: string;
+            /**
+             * Question
+             * @description The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.
+             */
+            question: string;
+            /**
+             * Turn Id
+             * Format: uuid
+             */
+            turn_id: string;
+        };
+        /**
+         * FormerTurnsResponse
+         * @description Result of ``GET /api/chats/former/{key_id}/turns``: one page, the oldest first.
+         */
+        FormerTurnsResponse: {
+            /**
+             * Total
+             * @description How many turns are still set aside.
+             */
+            total: number;
+            /** Turns */
+            turns: components["schemas"]["FormerTurnSchema"][];
+        };
+        /**
+         * FormerTurnsRestoreRequest
+         * @description Body for ``POST /api/chats/former/{key_id}/turns``.
+         */
+        FormerTurnsRestoreRequest: {
+            /** Turns */
+            turns: components["schemas"]["FormerTurnSchema"][];
+        };
+        /**
+         * FormerTurnsRestoreResponse
+         * @description Result of bringing turns back.
+         */
+        FormerTurnsRestoreResponse: {
+            /**
+             * Left
+             * @description How many turns are still set aside.
+             */
+            left: number;
         };
         /**
          * GpuStatusResponse
@@ -2960,8 +3272,11 @@ export type AccountRole = components['schemas']['AccountRole'];
 export type AdminUserCreateRequest = components['schemas']['AdminUserCreateRequest'];
 export type AdminUserCreateResponse = components['schemas']['AdminUserCreateResponse'];
 export type AdminUserDeleteResponse = components['schemas']['AdminUserDeleteResponse'];
+export type AdminUserDisabledResponse = components['schemas']['AdminUserDisabledResponse'];
+export type AdminUserListResponse = components['schemas']['AdminUserListResponse'];
 export type AdminUserRoleRequest = components['schemas']['AdminUserRoleRequest'];
 export type AdminUserRoleResponse = components['schemas']['AdminUserRoleResponse'];
+export type AdminUserSchema = components['schemas']['AdminUserSchema'];
 export type AdminUserUnlockResponse = components['schemas']['AdminUserUnlockResponse'];
 export type BulkDeleteRequest = components['schemas']['BulkDeleteRequest'];
 export type BulkDeleteResponse = components['schemas']['BulkDeleteResponse'];
@@ -2989,6 +3304,14 @@ export type EscrowCopyRequest = components['schemas']['EscrowCopyRequest'];
 export type EscrowCopyResponse = components['schemas']['EscrowCopyResponse'];
 export type FilingListResponse = components['schemas']['FilingListResponse'];
 export type FilingSchema = components['schemas']['FilingSchema'];
+export type FormerChatsResponse = components['schemas']['FormerChatsResponse'];
+export type FormerChatsSchema = components['schemas']['FormerChatsSchema'];
+export type FormerChatsUnlockRequest = components['schemas']['FormerChatsUnlockRequest'];
+export type FormerChatsUnlockResponse = components['schemas']['FormerChatsUnlockResponse'];
+export type FormerTurnSchema = components['schemas']['FormerTurnSchema'];
+export type FormerTurnsResponse = components['schemas']['FormerTurnsResponse'];
+export type FormerTurnsRestoreRequest = components['schemas']['FormerTurnsRestoreRequest'];
+export type FormerTurnsRestoreResponse = components['schemas']['FormerTurnsRestoreResponse'];
 export type GpuStatusResponse = components['schemas']['GpuStatusResponse'];
 export type HttpValidationError = components['schemas']['HTTPValidationError'];
 export type HealthResponse = components['schemas']['HealthResponse'];
@@ -3141,6 +3464,26 @@ export interface operations {
             };
         };
     };
+    list_users_api_admin_users_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserListResponse"];
+                };
+            };
+        };
+    };
     create_user_api_admin_users_post: {
         parameters: {
             query?: never;
@@ -3192,6 +3535,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminUserDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_user_api_admin_users__user_id__disable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserDisabledResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enable_user_api_admin_users__user_id__enable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserDisabledResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    issue_reset_link_api_admin_users__user_id__reset_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserCreateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3582,6 +4018,165 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChatDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_former_chats_api_chats_former_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormerChatsResponse"];
+                };
+            };
+        };
+    };
+    delete_former_chats_api_chats_former__key_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which forgotten password they wait for. */
+                key_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_former_turns_api_chats_former__key_id__turns_get: {
+        parameters: {
+            query?: {
+                /** @description How many to skip. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Which forgotten password they wait for. */
+                key_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormerTurnsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_former_turns_api_chats_former__key_id__turns_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which forgotten password they wait for. */
+                key_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FormerTurnsRestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormerTurnsRestoreResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unlock_former_chats_api_chats_former__key_id__unlock_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Which forgotten password they wait for. */
+                key_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FormerChatsUnlockRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FormerChatsUnlockResponse"];
                 };
             };
             /** @description Validation Error */

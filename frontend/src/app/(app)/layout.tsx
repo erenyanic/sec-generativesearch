@@ -15,6 +15,7 @@ import type { JSX, ReactNode } from "react";
 
 import { AppShell } from "@/components/app-shell";
 import { LoginGate } from "@/components/login-gate";
+import { AdminNavLink } from "@/components/nav-link";
 import { WelcomeGate } from "@/components/welcome-gate";
 
 export default function AuthenticatedLayout({
@@ -25,7 +26,7 @@ export default function AuthenticatedLayout({
   return (
     <WelcomeGate>
       <LoginGate>
-        <AppShell>{children}</AppShell>
+        <AppShell adminLink={<AdminNavLink />}>{children}</AppShell>
       </LoginGate>
     </WelcomeGate>
   );

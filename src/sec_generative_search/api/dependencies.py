@@ -204,6 +204,36 @@ def b64url_encode(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
+#: HKDF-SHA256 output width: what a browser proves a password with.
+AUTH_PROOF_BYTES = 32
+
+
+def b64url_decode_fixed(value: str, expected_len: int, *, field: str) -> bytes:
+    """Decode a base64url string and reject any unexpected length.
+
+    The wire-side Pydantic pattern already locks the encoded length;
+    this defends against an attacker who crafts a base64-valid string
+    that decodes to the wrong byte width — Pydantic's length bounds
+    are over the encoded text, not the decoded bytes.
+    """
+    padding = (-len(value)) % 4
+    try:
+        decoded = base64.urlsafe_b64decode(value + ("=" * padding))
+    except (ValueError, TypeError) as exc:
+        raise http_error(
+            status_code=400,
+            error="invalid_payload",
+            message=f"{field} is not a valid base64url string.",
+        ) from exc
+    if len(decoded) != expected_len:
+        raise http_error(
+            status_code=400,
+            error="invalid_payload",
+            message=f"{field} decodes to {len(decoded)} bytes; expected {expected_len}.",
+        )
+    return decoded
+
+
 def decode_blob(value: str, is_known: Callable[[bytes], bool], *, field: str) -> bytes:
     """Decode an encrypted blob and refuse one in a format the product does not know."""
     padding = (-len(value)) % 4

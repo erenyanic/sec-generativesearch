@@ -93,10 +93,19 @@ export interface StoredTurn {
   answer: string;
 }
 
+/** Chats that a forgotten password set aside, with the credential that opens them. */
+export interface SetAside {
+  id: number;
+  username: string;
+  account: Account;
+  turns: (Omit<StoredTurn, "created_at"> & { conversation_id: string })[];
+}
+
 export class FakeBackend {
   private readonly accounts = new Map<string, Account>();
   /** Stored chat turns, by username and conversation. */
   readonly chats = new Map<string, Map<string, StoredTurn[]>>();
+  readonly former: SetAside[] = [];
   /** The organisation-wide mode is Off. */
   chatsOff = false;
   /** This browser's session. `null`: signed out, expired, ended by an admin. */
@@ -122,6 +131,28 @@ export class FakeBackend {
       throw new Error(`no account ${username}`);
     }
     return found;
+  }
+
+  /** The person used a reset link: *account* replaces theirs, and the chats wait. */
+  recover(account: Account): void {
+    const { username } = account.login;
+    const chats = this.chats.get(username) ?? new Map<string, StoredTurn[]>();
+    this.former.push({
+      id: this.former.length + 1,
+      username,
+      account: this.account(username),
+      turns: [...chats].flatMap(([conversation_id, turns]) =>
+        turns.map(({ turn_id, question, answer: reply }) => ({
+          conversation_id,
+          turn_id,
+          question,
+          answer: reply,
+        })),
+      ),
+    });
+    chats.clear();
+    this.add(account);
+    this.session = null;
   }
 
   /** What another browser of the same person does to the stored account. */
@@ -173,6 +204,9 @@ export class FakeBackend {
     }
     const { username, piece } = this.session;
     const own = this.account(username);
+    if (/^\w+ chats\/former\b/.test(route)) {
+      return this.handleFormer(username, route, body);
+    }
     if (/^\w+ chats\b/.test(route)) {
       return this.handleChats(username, route, body);
     }
@@ -218,6 +252,67 @@ export class FakeBackend {
       default:
         return answer(404, { error: "not_found", message: route });
     }
+  }
+
+  private handleFormer(
+    username: string,
+    route: string,
+    body: Record<string, unknown>,
+  ): Response {
+    const own = this.former.filter((f) => f.username === username);
+    if (route === "GET chats/former") {
+      return answer(200, {
+        former: own.map(({ id, account, turns }) => ({
+          id,
+          turns: turns.length,
+          delete_at: "2027-01-20T12:00:00Z",
+          ...account.params,
+        })),
+      });
+    }
+    const [, id, action = "", offset = "0"] =
+      /former\/(\d+)(?:\/(\w+))?(?:\?offset=(\d+))?$/.exec(route) ?? [];
+    const found = own.find((f) => f.id === Number(id));
+    const forget = (): void => {
+      if (found !== undefined) {
+        this.former.splice(this.former.indexOf(found), 1);
+      }
+    };
+    if (route.startsWith("DELETE")) {
+      forget();
+      return answer(200, { deleted_turns: found?.turns.length ?? 0 });
+    }
+    if (route.startsWith("GET")) {
+      const from = Number(offset);
+      return answer(200, {
+        turns: found?.turns.slice(from, from + 20) ?? [],
+        total: found?.turns.length ?? 0,
+      });
+    }
+    if (found === undefined) {
+      return answer(404, { error: "former_chats_gone", message: "Gone." });
+    }
+    if (action === "unlock") {
+      return found.account.proof === body.auth_proof
+        ? answer(200, { locked_data_key: found.account.login.locked_data_key })
+        : answer(401, {
+            error: "old_password_refused",
+            message: "That is not the old password.",
+          });
+    }
+    const chats = this.chats.get(username) ?? new Map<string, StoredTurn[]>();
+    this.chats.set(username, chats);
+    for (const { conversation_id, ...turn } of body.turns as SetAside["turns"]) {
+      found.turns = found.turns.filter((t) => t.turn_id !== turn.turn_id);
+      chats.set(conversation_id, [
+        ...(chats.get(conversation_id) ?? []),
+        { ...turn, created_at: "2026-11-01T12:00:00Z" },
+      ]);
+    }
+    if (found.turns.length === 0) {
+      forget();
+    }
+    return answer(200, { left: found.turns.length });
   }
 
   private handleChats(

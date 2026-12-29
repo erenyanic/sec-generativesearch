@@ -110,6 +110,12 @@ _VAULT_BODY = 96 * _KIB
 _CHAT_BODY = 720 * _KIB
 
 
+# Chat turns coming back after a forgotten password, in batches that the browser
+# keeps below this (``frontend/src/lib/chat-history.ts``). The largest turn fits. The
+# middleware's ceiling for every route is the same.
+_RESTORE_BODY = 1 * _MIB
+
+
 # Fallback for any path not matched by the table.  Admin only, so a route
 # that somebody forgot to list is closed.  The ``general`` rate
 # bucket and the historical 1 MiB cap are deliberately preserved.
@@ -195,6 +201,12 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         "POST",
         RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=2 * _KIB),
     ),
+    # The list of accounts changes nothing, and the page reads it after every action.
+    (
+        "/api/admin/users",
+        "GET",
+        RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _KIB),
+    ),
     # Admin user management. ``delete`` bucket reuses the
     # destructive-tier rate so a leaking admin key cannot churn user
     # rows in a tight loop.
@@ -277,6 +289,12 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         "/api/rag/stream",
         "POST",
         RoutePolicy(RouteRole.USER, rate_category="rag", max_body_bytes=64 * _KIB),
+    ),
+    # One's own chats that wait for a forgotten password: prove it, bring them back.
+    (
+        "/api/chats/former",
+        "POST",
+        RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=_RESTORE_BODY),
     ),
     # One's own chat history, encrypted by the browser (D10): list, read, add, delete.
     (

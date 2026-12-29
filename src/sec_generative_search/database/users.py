@@ -7,7 +7,8 @@ server-side seam for:
 - enrolment (an admin or a server command issues a one-time link; the
   user POSTs ``salt_M`` + ``auth_proof`` + initial empty
   ``ciphertext_vault``),
-- roles (D1), and the rule that the last admin is never demoted or deleted,
+- roles (D1), and the rule that the last admin is never demoted, disabled or deleted,
+- offboarding (D65): disabling an account, which can be undone, and deleting it,
 - login (server validates ``auth_proof`` against ``auth_hash``; client
   decrypts the ciphertext blob locally),
 - vault mutation (a whole new blob with a fresh nonce on every write),
@@ -71,6 +72,10 @@ Design notes:
   and per address (``database/rate_counters.py``) slow a guesser down
   long before that.
 
+- **Disabled is not deleted (D65).** A disabled account keeps its password,
+  vault and chats and cannot sign in; its sessions and open links go in the
+  same transaction. It does not count as an admin.
+
 - **No permanent lockout.** A permanent lock is a denial-of-service
   vector — an attacker who knows a username can simply spam the login
   endpoint with garbage proofs to keep the account perpetually locked.
@@ -101,12 +106,14 @@ from sec_generative_search.config.settings import (
 )
 from sec_generative_search.core.envelope import ColumnKeyRing
 from sec_generative_search.core.exceptions import (
+    AccountDisabledError,
     AccountExistsError,
     AccountNotFoundError,
     AdminExistsError,
     AuthError,
     ConfigurationError,
     EnrolmentTokenError,
+    FormerChatsGoneError,
     LastAdminError,
 )
 from sec_generative_search.core.logging import audit_log, get_logger
@@ -134,6 +141,7 @@ from sec_generative_search.database.sessions import end_sessions_of
 __all__ = [
     "DEFAULT_LOCKOUT_THRESHOLD",
     "DEFAULT_LOCKOUT_WINDOW_MINUTES",
+    "AccountSummary",
     "EnrolmentLink",
     "PasswordCredential",
     "UserRecord",
@@ -167,6 +175,20 @@ class UserRecord:
     role: AccountRole
     created_at: str
     last_login: str | None
+
+
+@dataclass(frozen=True)
+class AccountSummary:
+    """What an admin sees of an account. Nothing of its password, vault or chats."""
+
+    id: int
+    username: str
+    role: AccountRole
+    created_at: datetime
+    last_login: datetime | None
+    #: Locked after too many failed sign-ins until then; ``None`` when it is not.
+    locked_until: datetime | None
+    disabled_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -312,6 +334,13 @@ class UserStore:
                         "GROUP BY pepper_version"
                     )
                 }
+                waiting = {
+                    int(version): until
+                    for version, until in conn.execute(
+                        "SELECT pepper_version, max(delete_at) FROM former_data_keys "
+                        "GROUP BY pepper_version"
+                    )
+                }
         except psycopg.Error as exc:
             raise database_error("Failed to check the pepper versions", exc) from None
         missing = sum(count for version, count in used.items() if version not in peppers.by_version)
@@ -328,6 +357,13 @@ class UserStore:
                     "with a password. Keep its line in API_AUTH_PEPPER_FILE until then.",
                     used[version],
                     version,
+                )
+            elif version in waiting:
+                logger.warning(
+                    "Chats set aside after a forgotten password still need pepper version %d. "
+                    "Keep its line in API_AUTH_PEPPER_FILE until %s.",
+                    version,
+                    waiting[version].astimezone(UTC).date().isoformat(),
                 )
             else:
                 logger.info(
@@ -350,20 +386,24 @@ class UserStore:
 
     @staticmethod
     def _admin_count(conn: psycopg.Connection[Any]) -> int:
-        row = conn.execute("SELECT count(*) FROM users WHERE role = 'admin'").fetchone()
+        """How many admins there are. A disabled one is none: nobody can sign in as it."""
+        row = conn.execute(
+            "SELECT count(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL"
+        ).fetchone()
         return 0 if row is None else int(row[0])
 
     def _refuse_last_admin(self, conn: psycopg.Connection[Any], user_id: int) -> None:
         """Raise if *user_id* is the only admin. The caller holds the admin-set lock.
 
-        Every change that takes an admin away calls this: demotion and deletion
-        today, disabling an account from WI-2.8 (D1).
+        Every change that takes an admin away calls this: demoting, disabling and
+        deleting (D1).
         """
         row = conn.execute(
-            "SELECT 1 FROM users WHERE id = %s AND role = 'admin'", (user_id,)
+            "SELECT 1 FROM users WHERE id = %s AND role = 'admin' AND disabled_at IS NULL",
+            (user_id,),
         ).fetchone()
         if row is not None and self._admin_count(conn) <= 1:
-            raise LastAdminError("The last admin cannot be demoted or removed.")
+            raise LastAdminError("The last admin cannot be demoted, disabled or removed.")
 
     # ------------------------------------------------------------------
     # Accounts: links, enrolment, lookup, roles, deletion
@@ -444,21 +484,26 @@ class UserStore:
         self._audit_link("first_admin_link_minted", link)
         return link
 
-    def recover(self, username: str) -> EnrolmentLink:
+    def recover(self, username: str, *, requested_by: int | None = None) -> EnrolmentLink:
         """Unlock one existing account and issue a link to set its password again.
 
-        Only for the server's recovery command. Acts on the named account
-        alone and never changes its role. Until the link is used the old
+        For the server's recovery command, and for an admin, *requested_by*. Acts
+        on the named account alone and never changes its role. Raises
+        :class:`AccountDisabledError` for a disabled one: using the link would
+        empty a vault that Disable promises to keep. Until the link is used the old
         password and the vault stay as they are; using it replaces both, since
         nobody can open a vault without the password that locked it.
         """
         try:
             with self._pool.connection() as conn:
                 row = conn.execute(
-                    "SELECT id, role FROM users WHERE username = %s", (username,)
+                    "SELECT id, role, disabled_at IS NOT NULL FROM users WHERE username = %s",
+                    (username,),
                 ).fetchone()
                 if row is None:
                     raise AccountNotFoundError("No account has this username.")
+                if row[2]:
+                    raise AccountDisabledError("This account is disabled.")
                 self._clear_failures(conn, int(row[0]))
                 forget_failed_logins(conn, username)
                 link = self._issue_link(
@@ -466,17 +511,22 @@ class UserStore:
                 )
         except psycopg.Error as exc:
             raise database_error("Failed to recover the account", exc) from None
-        self._audit_link("account_recovery_link_minted", link)
+        if requested_by is None:
+            self._audit_link("account_recovery_link_minted", link)
+        else:
+            self._audit_link(
+                "account_reset_link_minted", link, f" user_id={int(row[0])} by={requested_by}"
+            )
         return link
 
     @staticmethod
-    def _audit_link(action: str, link: EnrolmentLink) -> None:
+    def _audit_link(action: str, link: EnrolmentLink, more: str = "") -> None:
         """Record that a link was issued, never the link itself."""
         audit_log(
             action,
             detail=(
                 f"username_tail={mask_secret(link.username)} role={link.role.value} "
-                f"expires_at={link.expires_at}"
+                f"expires_at={link.expires_at}{more}"
             ),
         )
 
@@ -534,11 +584,11 @@ class UserStore:
                     # A new data key comes with it, so a copy of the old one goes.
                     row = conn.execute(
                         "UPDATE users SET ciphertext_vault = %s, escrow_data_key = NULL "
-                        "WHERE username = %s RETURNING id",
+                        "WHERE username = %s AND disabled_at IS NULL RETURNING id",
                         (ciphertext_vault, invitation.username),
                     ).fetchone()
                     if row is None:
-                        raise EnrolmentTokenError("The account no longer exists.")
+                        raise EnrolmentTokenError("The account is gone or disabled.")
                     # Whoever knew the old password is signed out everywhere.
                     end_sessions_of(conn, int(row[0]))
                     # The new key opens none of the chats. They wait for the old password.
@@ -602,6 +652,21 @@ class UserStore:
     def get_by_id(self, user_id: int) -> UserRecord | None:
         return self._get_one("id", user_id, "Failed to read user by id")
 
+    def list_accounts(self, *, now: datetime | None = None) -> list[AccountSummary]:
+        """Every account, by username, for an admin."""
+        try:
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    "SELECT u.id, u.username, u.role, u.created_at, u.last_login, "
+                    "CASE WHEN c.locked_until > %s THEN c.locked_until END, u.disabled_at "
+                    "FROM users u LEFT JOIN password_credentials c ON c.user_id = u.id "
+                    "ORDER BY u.username",
+                    (now or datetime.now(UTC),),
+                ).fetchall()
+        except psycopg.Error as exc:
+            raise database_error("Failed to list the accounts", exc) from None
+        return [AccountSummary(row[0], row[1], AccountRole(row[2]), *row[3:]) for row in rows]
+
     def get_password_credential(self, user_id: int) -> PasswordCredential | None:
         """The account's password parameters, or ``None`` if it has no password."""
         try:
@@ -647,9 +712,63 @@ class UserStore:
             audit_log("user_role_change", detail=f"user_id={user_id} role={role.value}")
         return changed
 
-    def delete_user(self, user_id: int) -> bool:
-        """Hard delete an account: its password, vault, chats, sessions and any
-        pending link go too.
+    def disable(self, user_id: int, *, by: int | None = None) -> bool:
+        """Keep an account from signing in, until :meth:`enable` (D65).
+
+        Its sessions end in the same transaction, and with them every browser's way
+        into the vault (D8); an open recovery link goes too. Nothing else changes.
+        ``False`` when there is no such account; raises :class:`LastAdminError`
+        rather than disable the only admin.
+        """
+        try:
+            with self._pool.connection() as conn:
+                self._lock_admin_set(conn)
+                self._refuse_last_admin(conn, user_id)
+                # In the order in which using a link locks the same rows.
+                conn.execute(
+                    "DELETE FROM pending_accounts "
+                    "WHERE username = (SELECT username FROM users WHERE id = %s)",
+                    (user_id,),
+                )
+                found = (
+                    conn.execute(
+                        "UPDATE users SET disabled_at = coalesce(disabled_at, %s) WHERE id = %s",
+                        (datetime.now(UTC), user_id),
+                    ).rowcount
+                    > 0
+                )
+                # After the update, which waits for a sign-in that is under way.
+                ended = end_sessions_of(conn, user_id)
+        except psycopg.Error as exc:
+            raise database_error("Failed to disable the account", exc) from None
+        if found:
+            audit_log("user_disable", detail=f"user_id={user_id} sessions_ended={ended} by={by}")
+        return found
+
+    def enable(self, user_id: int, *, by: int | None = None) -> bool:
+        """Let a disabled account sign in again, with the password it had.
+
+        ``False`` when there is no such account.
+        """
+        try:
+            with self._pool.connection() as conn:
+                self._lock_admin_set(conn)
+                found = (
+                    conn.execute(
+                        "UPDATE users SET disabled_at = NULL WHERE id = %s", (user_id,)
+                    ).rowcount
+                    > 0
+                )
+        except psycopg.Error as exc:
+            raise database_error("Failed to enable the account", exc) from None
+        if found:
+            audit_log("user_enable", detail=f"user_id={user_id} by={by}")
+        return found
+
+    def delete_user(self, user_id: int, *, by: int | None = None) -> bool:
+        """Hard delete an account: its password, vault, every copy of its data key,
+        its chats, sessions and any pending link go too, so nothing of it can be
+        decrypted any more (D65).
 
         Operator-driven via ``DELETE /api/admin/users/{id}`` — the wipe
         is unambiguous and forces a fresh enrolment for that username.
@@ -668,7 +787,7 @@ class UserStore:
         except psycopg.Error as exc:
             raise database_error("Failed to delete user", exc) from None
         if row is not None:
-            audit_log("user_delete", detail=f"user_id={user_id}")
+            audit_log("user_delete", detail=f"user_id={user_id} by={by}")
         return row is not None
 
     # ------------------------------------------------------------------
@@ -691,7 +810,7 @@ class UserStore:
 
         1. Resolve the row by username. A missing user, or one without a
            password → ``AuthError``.
-        2. Refuse if the row is currently locked.
+        2. Refuse if the row is currently locked or the account disabled.
         3. Read the stored ``auth_hash`` and compare against
            ``derive_auth_hash(auth_proof, pepper)`` in constant time, with
            the pepper of the version stored beside it.
@@ -703,7 +822,7 @@ class UserStore:
         Wire-shape note: every failure mode raises the same opaque
         :class:`AuthError`. The route handler maps it to a single
         ``401`` envelope so a wire observer cannot distinguish "wrong
-        password" from "no such user" from "locked".
+        password" from "no such user" from "locked" or "disabled".
         """
         current = now or datetime.now(UTC)
         # The auth_hash is read here and nowhere else: it is absent from every
@@ -712,7 +831,7 @@ class UserStore:
             with self._pool.connection() as conn:
                 row = conn.execute(
                     "SELECT c.auth_hash, u.ciphertext_vault, c.locked_data_key, u.id, "
-                    "c.locked_until, c.pepper_version "
+                    "c.locked_until, c.pepper_version, u.disabled_at IS NOT NULL "
                     "FROM users u JOIN password_credentials c ON c.user_id = u.id "
                     "WHERE u.username = %s",
                     (username,),
@@ -725,6 +844,8 @@ class UserStore:
         # An expired ``locked_until`` is a soft state; the next success or failure clears it.
         if row[4] is not None and current < row[4]:
             raise AuthError("Account is locked.")
+        if row[6]:
+            raise AuthError("Account is disabled.")
 
         stored_hash = bytes(row[0])
         if len(stored_hash) != AUTH_HASH_BYTES:
@@ -752,6 +873,50 @@ class UserStore:
             ciphertext_vault=bytes(row[1]),
             locked_data_key=locked_data_key,
         )
+
+    def open_former_key(
+        self, user_id: int, key_id: int, auth_proof: bytes, *, now: datetime | None = None
+    ) -> bytes:
+        """The old locked data key of chats set aside, for whoever proves the old password.
+
+        The copy that a forgotten password locked allows guessing at that password
+        offline, so it leaves the server only here, never to a session alone. A
+        wrong proof counts towards the account's lock like a failed sign-in, and a
+        locked account is refused. A right one clears no failures: it says nothing
+        about the present password.
+
+        Raises :class:`AuthError`, or :class:`FormerChatsGoneError` when the account
+        has no such key.
+        """
+        current = now or datetime.now(UTC)
+        try:
+            with self._pool.connection() as conn:
+                row = conn.execute(
+                    "SELECT k.auth_hash, k.pepper_version, k.locked_data_key, c.locked_until "
+                    "FROM former_data_keys k "
+                    "LEFT JOIN password_credentials c ON c.user_id = k.user_id "
+                    "WHERE k.id = %s AND k.user_id = %s",
+                    (key_id, user_id),
+                ).fetchone()
+        except psycopg.Error as exc:
+            raise database_error("Failed to read the former password", exc) from None
+        if row is None:
+            raise FormerChatsGoneError("These chats are no longer set aside.")
+        if row[3] is not None and current < row[3]:
+            raise AuthError("Account is locked.")
+        pepper = self._peppers().by_version.get(int(row[1]))
+        if pepper is None:
+            # Not the person's mistake, so it does not count towards a lock.
+            logger.error(
+                "user_id=%d cannot open old chats: pepper version %d is missing", user_id, row[1]
+            )
+            raise AuthError("The old password was refused.")
+        if not verify_auth_hash(bytes(row[0]), auth_proof, pepper):
+            self._record_failure(user_id, current)
+            raise AuthError("The old password was refused.")
+        locked_data_key = self._open_copy(bytes(row[2]), user_id)
+        audit_log("former_key_opened", detail=f"user_id={user_id}")
+        return locked_data_key
 
     def _move_to_current_pepper(
         self, user_id: int, stored_hash: bytes, auth_proof: bytes, peppers: Peppers

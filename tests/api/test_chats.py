@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib
+import logging
 import os
 import threading
 from collections.abc import Iterator
@@ -17,7 +18,9 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.config.settings import reload_settings
+from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
+from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.core.security import ChatHistoryMode
 from sec_generative_search.core.vault_formats import MAX_CHAT_ANSWER_BYTES, MAX_CHAT_QUESTION_BYTES
 from sec_generative_search.database import MetadataRegistry
@@ -26,7 +29,14 @@ from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import KEY_RING, PostgresDatabase, enrol_account, vault_blob
+from tests.conftest import (
+    KEY_RING,
+    LOCKED_KEY,
+    PostgresDatabase,
+    enrol_account,
+    use_link,
+    vault_blob,
+)
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D10")]
 
@@ -57,6 +67,7 @@ def app(
     app.state.rate_counters = RateCounterStore(registry)
     app.state.user_store = UserStore(registry, key_ring=KEY_RING)
     app.state.chat_store = ChatStore(registry)
+    app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     yield app
     reload_settings()
 
@@ -213,6 +224,141 @@ def test_another_site_cannot_write_or_delete(alice: TestClient) -> None:
         alice.delete("/api/chats?confirm=true", headers=foreign),
     ):
         assert (answer.status_code, answer.json()["error"]) == (403, "cross_site_request")
+
+
+def _forget_password(app: FastAPI, username: str) -> TestClient:
+    """Recover the account (new proof ``n…``) and sign in on a new browser."""
+    store: UserStore = app.state.user_store
+    user_id = use_link(store, store.recover(username), auth_proof=b"n" * 32)
+    client = TestClient(app, base_url="https://testserver")
+    client.cookies.set(SESSION_COOKIE_NAME, app.state.session_store.create(user_id))
+    return client
+
+
+@pytest.mark.decision("D65")
+def test_a_session_alone_gets_nothing_to_guess_the_old_password_with(
+    app: FastAPI, alice: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    alice.post(f"/api/chats/{uuid4()}/turns", json=_turn("old"))
+    with app.state.registry.pool.connection() as conn:
+        old_hash, sealed = conn.execute(
+            "SELECT auth_hash, locked_data_key FROM password_credentials"
+        ).fetchone()
+    session = _forget_password(app, "alice")
+    listed = session.get("/api/chats/former")
+    assert listed.headers["cache-control"] == "no-store"
+    (former,) = listed.json()["former"]
+    assert set(former) == {
+        "id", "turns", "delete_at", "salt_m", "kdf_algo", "pbkdf2_iterations"
+    }  # fmt: skip
+    base = f"/api/chats/former/{former['id']}"
+    turns = session.get(f"{base}/turns")
+    assert (turns.json()["total"], set(turns.json()["turns"][0])) == (
+        1,
+        {"conversation_id", "turn_id", "question", "answer"},
+    )
+    refused = session.post(f"{base}/unlock", json={"auth_proof": _b64(b"w" * 32)})
+    assert (refused.status_code, refused.json()["error"]) == (401, "old_password_refused")
+    no_proof = session.post(f"{base}/unlock", json={})
+    assert no_proof.status_code == 422
+    for answer in (listed, turns, refused, no_proof, session.get("/api/auth/vault")):
+        for secret in (LOCKED_KEY, bytes(old_hash), bytes(sealed)):
+            assert _b64(secret) not in answer.text
+        assert "locked_data_key" not in answer.text
+
+    package = logging.getLogger(LOGGER_NAME)
+    propagate, package.propagate = package.propagate, True
+    try:
+        with caplog.at_level(logging.DEBUG):
+            opened = session.post(f"{base}/unlock", json={"auth_proof": _b64(b"a" * 32)})
+    finally:
+        package.propagate = propagate
+    assert (opened.status_code, opened.json()) == (200, {"locked_data_key": _b64(LOCKED_KEY)})
+    assert opened.headers["cache-control"] == "no-store"
+    assert "former_key_opened" in caplog.text
+    for secret in (_b64(LOCKED_KEY), _b64(b"a" * 32), "alice"):
+        assert secret not in caplog.text
+
+
+@pytest.mark.decision("D65", "D4")
+def test_guessing_the_old_password_uses_up_the_sign_in_limit(
+    app: FastAPI, alice: TestClient
+) -> None:
+    alice.post(f"/api/chats/{uuid4()}/turns", json=_turn())
+    session = _forget_password(app, "alice")
+    (former,) = session.get("/api/chats/former").json()["former"]
+    unlock = f"/api/chats/former/{former['id']}/unlock"
+    right, wrong = {"auth_proof": _b64(b"a" * 32)}, {"auth_proof": _b64(b"w" * 32)}
+    # A right one is given back, however often.
+    for _ in range(5):
+        assert session.post(unlock, json=right).status_code == 200
+    assert [session.post(unlock, json=wrong).status_code for _ in range(3)] == [401] * 3
+    for body in (wrong, right):
+        limited = session.post(unlock, json=body)
+        assert (limited.status_code, limited.json()["error"]) == (429, "rate_limited")
+    # One limit for both doors.
+    login = {"username": "alice", "auth_proof": _b64(b"n" * 32)}
+    assert session.post("/api/auth/login", json=login).status_code == 429
+
+
+@pytest.mark.decision("D65")
+def test_old_chats_come_back_or_go_on_request(
+    app: FastAPI, alice: TestClient, bob: TestClient
+) -> None:
+    conversation = str(uuid4())
+    alice.post(f"/api/chats/{conversation}/turns", json=_turn("one"))
+    session = _forget_password(app, "alice")
+    app.state.chat_history_mode = ChatHistoryMode.OFF  # Nothing new, but these are not new.
+    (former,) = session.get("/api/chats/former").json()["former"]
+    base = f"/api/chats/former/{former['id']}"
+    (turn,) = session.get(f"{base}/turns").json()["turns"]
+    renewed = {**turn, "question": _b64(vault_blob(b"again")), "answer": _b64(vault_blob(b"yes"))}
+    # Somebody else's is answered like one that never was.
+    for path in (base, "/api/chats/former/99999"):
+        assert bob.get(f"{path}/turns").json() == {"turns": [], "total": 0}
+        assert bob.delete(path).json() == {"deleted_turns": 0}
+        for answer in (
+            bob.post(f"{path}/turns", json={"turns": [renewed]}),
+            bob.post(f"{path}/unlock", json={"auth_proof": _b64(b"a" * 32)}),
+        ):
+            assert (answer.status_code, answer.json()["error"]) == (404, "former_chats_gone")
+    for bad in ([], [{**renewed, "answer": _b64(b"\x02" + b"x" * 40)}], [renewed] * 21):
+        assert session.post(f"{base}/turns", json={"turns": bad}).status_code in {400, 422}
+    assert session.post(f"{base}/turns", json={"turns": [renewed]}).json() == {"left": 0}
+    (back,) = session.get(f"/api/chats/{conversation}").json()["turns"]
+    assert back["question"] == renewed["question"]
+    assert session.get("/api/chats/former").json() == {"former": []}
+
+    second = _forget_password(app, "alice")
+    (former,) = second.get("/api/chats/former").json()["former"]
+    path = f"/api/chats/former/{former['id']}"
+    foreign = second.delete(path, headers={"Sec-Fetch-Site": "cross-site"})
+    assert (foreign.status_code, foreign.json()["error"]) == (403, "cross_site_request")
+    assert second.delete(path).json() == {"deleted_turns": 1}
+    with app.state.registry.pool.connection() as conn:
+        assert conn.execute("SELECT count(*) FROM chat_turns").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM former_data_keys").fetchone() == (0,)
+
+
+def test_the_largest_turn_comes_back_and_too_large_a_batch_does_not(
+    app: FastAPI, alice: TestClient
+) -> None:
+    for _ in range(2):
+        alice.post(f"/api/chats/{uuid4()}/turns", json=_turn())
+    session = _forget_password(app, "alice")
+    (former,) = session.get("/api/chats/former").json()["former"]
+    path = f"/api/chats/former/{former['id']}/turns"
+    turns = [
+        {
+            **turn,
+            "question": _b64(b"\x01" + b"x" * (MAX_CHAT_QUESTION_BYTES - 1)),
+            "answer": _b64(b"\x01" + b"x" * (MAX_CHAT_ANSWER_BYTES - 1)),
+        }
+        for turn in session.get(path).json()["turns"]
+    ]
+    assert session.post(path, json={"turns": turns}).status_code == 413
+    assert session.post(path, json={"turns": turns[:1]}).json() == {"left": 1}
+    assert session.post(path, json={"turns": turns[1:]}).json() == {"left": 0}
 
 
 def test_the_api_deletes_what_is_past_its_time_and_goes_on_after_an_outage(

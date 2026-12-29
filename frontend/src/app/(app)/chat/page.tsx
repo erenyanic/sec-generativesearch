@@ -61,6 +61,7 @@ import { formatUsd } from "@/lib/format";
 import { useBatchedStreamText } from "@/lib/use-batched-stream-text";
 import { isUnlocked } from "@/lib/user-vault";
 import { AnswerBody, SourcePanel } from "./answer-parts";
+import { FormerChatsPanel } from "./former-chats";
 import { HistoryPanel } from "./history-panel";
 import { INITIAL_STATE, reducer, type InFlightState } from "./reducer";
 import { useStoredConversation } from "./use-stored-conversation";
@@ -88,6 +89,8 @@ export default function ChatPage(): JSX.Element {
     provider: "",
     model: "",
   });
+  // Counts what changed the list besides new turns: old chats back, or all deleted.
+  const [changes, setChanges] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const draftId = useId();
 
@@ -360,6 +363,7 @@ export default function ChatPage(): JSX.Element {
 
   const handleDeleted = useCallback(
     (id: string | null) => {
+      setChanges((n) => n + 1);
       if (id === null || id === stored.id) {
         leave();
         startNew(true);
@@ -452,12 +456,20 @@ export default function ChatPage(): JSX.Element {
       </header>
 
       {isUnlocked() ? (
-        <HistoryPanel
-          currentId={stored.id}
-          version={stored.version}
-          onOpen={handleOpen}
-          onDeleted={handleDeleted}
-        />
+        <>
+          <FormerChatsPanel
+            version={changes}
+            onChanged={() => {
+              setChanges((n) => n + 1);
+            }}
+          />
+          <HistoryPanel
+            currentId={stored.id}
+            version={stored.version + changes}
+            onOpen={handleOpen}
+            onDeleted={handleDeleted}
+          />
+        </>
       ) : null}
 
       <section

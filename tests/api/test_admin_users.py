@@ -77,6 +77,12 @@ def admin_app(admin_env: None, app_pool: PostgresPool, empty_tables: PostgresDat
     app.state.edgar_identity_store = InMemorySessionEdgarIdentityStore(ttl_seconds=3600)
     app.state.encrypted_credential_store = None
     app.state.user_store = user_store
+
+    class NoTasks:
+        def cancel_tasks_of(self, _owner_id: int) -> int:
+            return 0
+
+    app.state.task_manager = NoTasks()
     yield app
 
 

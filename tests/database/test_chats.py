@@ -15,13 +15,15 @@ from psycopg import sql
 
 from sec_generative_search.config.settings import ApiSettings
 from sec_generative_search.core.exceptions import (
+    AuthError,
     ConversationGoneError,
     DatabaseUnavailableError,
+    FormerChatsGoneError,
     SessionEndedError,
 )
 from sec_generative_search.core.logging import LOGGER_NAME
 from sec_generative_search.core.user_auth import verify_enrolment_token
-from sec_generative_search.database.chats import FORMER_CHATS_KEPT, ChatStore
+from sec_generative_search.database.chats import FORMER_CHATS_KEPT, ChatStore, FormerTurn
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.sessions import Session, SessionStore
@@ -300,6 +302,165 @@ def test_deleting_the_account_deletes_its_chats(
         assert conn.execute("SELECT user_id FROM chat_turns").fetchall() == [(bob.user_id,)]
 
 
+@pytest.fixture
+def again(registry: MetadataRegistry, users: UserStore) -> Callable[[str], Session]:
+    """Recover an account and sign it in with the new password."""
+    sessions = SessionStore(registry, api_settings=ApiSettings())
+
+    def recover(username: str) -> Session:
+        _recover(users, username)
+        record = users.get_by_username(username)
+        assert record is not None
+        session = sessions.resolve(sessions.create(record.id))
+        assert session is not None
+        return session
+
+    return recover
+
+
+def _renewed(turn: FormerTurn) -> FormerTurn:
+    """The turn as the browser sends it back: another blob in the same place."""
+    text = turn.question[13:-16]
+    return FormerTurn(
+        turn.conversation_id,
+        turn.turn_id,
+        vault_blob(text, b"n" * 12),
+        vault_blob(b"a " + text[2:], b"n" * 12),
+    )
+
+
+@pytest.mark.decision("D65", "D11")
+def test_chats_come_back_in_their_place_and_the_old_key_goes_with_the_last(
+    registry: MetadataRegistry,
+    store: ChatStore,
+    alice: Session,
+    bob: Session,
+    again: Callable[[str], Session],
+) -> None:
+    old, other = uuid4(), uuid4()
+    first = _add(store, alice, old, "one")
+    _add(store, alice, old, "two", starts=False, now=_NOW + timedelta(hours=1))
+    _add(store, alice, other, "three", now=_NOW + timedelta(hours=2))
+    _add(store, bob, uuid4(), "his")
+    session = again("alice")
+    new = uuid4()
+    _add(store, session, new, "since then", now=_NOW + timedelta(days=1))
+
+    (former,) = store.list_former(alice.user_id)
+    assert (former.turns, former.kdf_algo, former.salt_m) == (3, "pbkdf2-sha256", b"s" * 16)
+    page, total = store.read_former_turns(alice.user_id, former.key_id, limit=2)
+    assert (total, [t.question for t in page]) == (3, [vault_blob(b"q one"), vault_blob(b"q two")])
+
+    assert store.restore_turns(session, former.key_id, map(_renewed, page)) == 1
+    # Repeated, because the answer was lost: nothing changes.
+    assert store.restore_turns(session, former.key_id, map(_renewed, page)) == 1
+    # What is left moves up, so a browser always asks for the first page.
+    rest, total = store.read_former_turns(alice.user_id, former.key_id, limit=2)
+    assert (total, [t.question for t in rest]) == (1, [vault_blob(b"q three")])
+    assert store.restore_turns(session, former.key_id, map(_renewed, rest)) == 0
+
+    assert store.list_former(alice.user_id) == [] and _former(registry) == []
+    rows, _ = store.list_conversations(alice.user_id, limit=9)
+    # In the old order, below what came after it, each with its own date.
+    assert [r.conversation_id for r in rows] == [new, other, old]
+    turns, _ = store.read_turns(alice.user_id, old, limit=9)
+    assert [t.created_at for t in turns] == [_NOW, _NOW + timedelta(hours=1)]
+    assert turns[0].turn_id == first
+    assert turns[0].question == vault_blob(b"q one", b"n" * 12)
+    # And they are ordinary chats again.
+    _add(store, session, old, "goes on", starts=False)
+    with pytest.raises(FormerChatsGoneError):
+        store.restore_turns(session, former.key_id, [])
+
+
+@pytest.mark.decision("D65", "D28")
+def test_nobody_reaches_or_overwrites_anothers_chats_set_aside(
+    registry: MetadataRegistry,
+    store: ChatStore,
+    users: UserStore,
+    alice: Session,
+    bob: Session,
+    again: Callable[[str], Session],
+) -> None:
+    conversation, turn = uuid4(), uuid4()
+    _add(store, alice, conversation, "hers", turn=turn)
+    _add(store, bob, conversation, "his", turn=turn)
+    again("alice")
+    (hers,) = store.list_former(alice.user_id)
+    forged = FormerTurn(conversation, turn, vault_blob(b"forged"), vault_blob(b"forged"))
+    assert store.list_former(bob.user_id) == []
+    assert store.read_former_turns(bob.user_id, hers.key_id, limit=9) == ([], 0)
+    assert store.delete_former(bob.user_id, hers.key_id) == 0
+    with pytest.raises(FormerChatsGoneError):
+        store.restore_turns(bob, hers.key_id, [forged])
+    with pytest.raises(FormerChatsGoneError):
+        users.open_former_key(bob.user_id, hers.key_id, b"a" * 32)
+    # Nor does it replace a present turn of one's own.
+    his = again("bob")
+    (own,) = store.list_former(bob.user_id)
+    present = _add(store, his, uuid4(), "present")
+    ((conv, *_),) = [
+        (r.conversation_id,) for r in store.list_conversations(bob.user_id, limit=9)[0]
+    ]
+    swap = FormerTurn(conv, present, vault_blob(b"forged"), vault_blob(b"forged"))
+    assert store.restore_turns(his, own.key_id, [swap]) == 1
+    assert store.read_turns(bob.user_id, conv, limit=9)[0][0].question == vault_blob(b"q present")
+    assert _former(registry) == [(alice.user_id, 1), (bob.user_id, 1)]
+    assert store.delete_former(bob.user_id, own.key_id) == 1
+    assert _former(registry) == [(alice.user_id, 1)]
+    assert store.list_conversations(bob.user_id, limit=9)[1] == 1
+
+
+@pytest.mark.decision("D65", "D11")
+def test_a_recovery_in_the_middle_stops_what_the_new_key_could_not_open(
+    registry: MetadataRegistry,
+    store: ChatStore,
+    alice: Session,
+    again: Callable[[str], Session],
+) -> None:
+    for i in range(2):
+        _add(store, alice, uuid4(), f"t{i}")
+    session = again("alice")
+    (former,) = store.list_former(alice.user_id)
+    page, _ = store.read_former_turns(alice.user_id, former.key_id, limit=1)
+    store.restore_turns(session, former.key_id, map(_renewed, page))
+    later = again("alice")
+    with pytest.raises(SessionEndedError):
+        store.restore_turns(session, former.key_id, map(_renewed, page))
+    # Two forgotten passwords, each with its turn and its own date.
+    assert [f.turns for f in store.list_former(alice.user_id)] == [1, 1]
+    assert store.list_conversations(later.user_id, limit=9) == ([], 0)
+
+
+@pytest.mark.decision("D65", "D4")
+def test_the_old_key_is_for_the_old_password_alone_and_wrong_ones_lock(
+    registry: MetadataRegistry,
+    store: ChatStore,
+    users: UserStore,
+    alice: Session,
+    again: Callable[[str], Session],
+) -> None:
+    _add(store, alice, uuid4())
+    again("alice")
+    (former,) = store.list_former(alice.user_id)
+    assert users.open_former_key(alice.user_id, former.key_id, b"a" * 32) == LOCKED_KEY
+    # The present password is not the old one.
+    for i in range(10):
+        with pytest.raises(AuthError, match="old password"):
+            users.open_former_key(alice.user_id, former.key_id, b"r" * 32)
+        if i == 4:
+            # The right old password forgives nothing: it would reset the lock's count
+            # for somebody who guesses at the present one.
+            users.open_former_key(alice.user_id, former.key_id, b"a" * 32)
+    # Ten failures lock the account, here and for a sign-in, like ten failed sign-ins.
+    with pytest.raises(AuthError, match="locked"):
+        users.open_former_key(alice.user_id, former.key_id, b"a" * 32)
+    with pytest.raises(AuthError, match="locked"):
+        users.verify_login("alice", b"r" * 32)
+    users.unlock(alice.user_id)
+    assert users.open_former_key(alice.user_id, former.key_id, b"a" * 32) == LOCKED_KEY
+
+
 def test_the_database_refuses_what_is_not_an_encrypted_turn(
     registry: MetadataRegistry, alice: Session
 ) -> None:
@@ -371,6 +532,10 @@ def test_an_outage_is_never_no_such_conversation(alice: Session) -> None:
         lambda: store.read_turns(alice.user_id, uuid4(), limit=1),
         lambda: store.delete_conversation(alice.user_id, uuid4()),
         lambda: store.delete_all(alice.user_id),
+        lambda: store.list_former(alice.user_id),
+        lambda: store.read_former_turns(alice.user_id, 1, limit=1),
+        lambda: store.restore_turns(alice, 1, []),
+        lambda: store.delete_former(alice.user_id, 1),
     ):
         with pytest.raises(DatabaseUnavailableError):
             call()

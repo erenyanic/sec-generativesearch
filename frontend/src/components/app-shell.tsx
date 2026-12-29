@@ -8,9 +8,9 @@
 // pages do not carry an unnecessary button.
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { useCallback, useState, type JSX, type ReactNode } from "react";
 
+import { NavLink } from "@/components/nav-link";
 import { signOutUser } from "@/lib/user-vault";
 
 interface NavItem {
@@ -25,14 +25,16 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/rag", label: "Ask" },
   { href: "/chat", label: "Chat" },
   { href: "/providers", label: "Providers" },
+  { href: "/account", label: "Account" },
 ];
 
 interface AppShellProps {
   children: ReactNode;
+  /** A last entry of the navigation bar that depends on who is signed in. */
+  adminLink?: ReactNode;
 }
 
-export function AppShell({ children }: AppShellProps): JSX.Element {
-  const pathname = usePathname();
+export function AppShell({ children, adminLink }: AppShellProps): JSX.Element {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
 
@@ -91,27 +93,10 @@ export function AppShell({ children }: AppShellProps): JSX.Element {
               SEC-GenerativeSearch
             </Link>
             <ul className="flex items-center gap-1">
-              {NAV_ITEMS.map((item) => {
-                const active =
-                  pathname === item.href ||
-                  pathname?.startsWith(`${item.href}/`);
-                return (
-                  <li key={item.href}>
-                    <Link
-                      href={item.href}
-                      aria-current={active ? "page" : undefined}
-                      className={
-                        "rounded px-3 py-1 text-sm " +
-                        (active === true
-                          ? "bg-slate-900 text-white"
-                          : "text-slate-700 hover:bg-slate-100")
-                      }
-                    >
-                      {item.label}
-                    </Link>
-                  </li>
-                );
-              })}
+              {NAV_ITEMS.map((item) => (
+                <NavLink key={item.href} {...item} />
+              ))}
+              {adminLink}
             </ul>
           </div>
           <div className="flex items-center gap-2">

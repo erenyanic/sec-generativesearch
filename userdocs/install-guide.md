@@ -38,7 +38,7 @@ The command prints a one-time link, valid for 30 minutes. Open it in a browser a
 
 ### When an account is locked out
 
-After 10 failed sign-ins within 15 minutes an account is locked for 15 minutes, an admin's too. It opens again by itself. To open it at once, an admin can unlock it, or you can run this on the server:
+After 10 failed sign-ins within 15 minutes an account is locked for 15 minutes, an admin's too. It opens again by itself. To open it at once, an admin can unlock it on the Admin page, or you can run this on the server:
 
 ```bash
 docker compose exec api sec-rag account unlock <username>
@@ -46,10 +46,10 @@ docker compose exec api sec-rag account unlock <username>
 
 Nothing else changes: the password, the vault and the role stay as they are.
 
-If someone has forgotten their password, run this instead:
+If someone has forgotten their password, an admin can make a reset link on the Admin page ("People and their accounts" in the operations guide). For the only admin, run this instead:
 
 ```bash
 docker compose exec api sec-rag account recover <username> --url https://<your installation>
 ```
 
-It unlocks that one account and prints a one-time link, valid for 30 minutes, to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it. Their stored chats are locked with the old password too; they are kept for 30 days in case the person remembers it, and then deleted.
+It unlocks that one account and prints a one-time link, valid for 30 minutes, to set a new password. The role stays the same. Using the link empties the account's vault, which holds the person's own provider keys and EDGAR identity: only the old password could open it. Their stored chats are locked with the old password too; they are kept for 30 days in case the person remembers it, and then deleted. It refuses a disabled account.

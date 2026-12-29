@@ -413,12 +413,20 @@ class LastAdminError(SECGenerativeSearchError):
     """Raised when a change would leave the installation without an admin (D1)."""
 
 
+class AccountDisabledError(SECGenerativeSearchError):
+    """Raised when a disabled account would get a session or a recovery link (D65)."""
+
+
 class TokenNameTakenError(SECGenerativeSearchError):
     """Raised when a machine token in force already has the requested name (D45)."""
 
 
 class ConversationGoneError(SECGenerativeSearchError):
     """Raised when a chat turn would continue a conversation that is not there."""
+
+
+class FormerChatsGoneError(SECGenerativeSearchError):
+    """Raised when the chats of a forgotten password are no longer set aside."""
 
 
 class SessionEndedError(SECGenerativeSearchError):

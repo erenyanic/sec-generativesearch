@@ -26,6 +26,7 @@ import typer
 
 from sec_generative_search.cli._common import print_error
 from sec_generative_search.core.exceptions import (
+    AccountDisabledError,
     AccountExistsError,
     AccountNotFoundError,
     AdminExistsError,
@@ -101,6 +102,8 @@ def _run[T](label: str, action: Callable[[UserStore], T]) -> T:
         print_error(label, exc.message, hint="Choose another username.")
     except AccountNotFoundError as exc:
         print_error(label, exc.message, hint="Check the spelling.")
+    except AccountDisabledError as exc:
+        print_error(label, exc.message, hint="An admin can enable it on the Admin page.")
     except (ConfigurationError, DatabaseError) as exc:
         print_error(label, exc.message, details=exc.details)
     raise typer.Exit(code=1)

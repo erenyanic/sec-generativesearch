@@ -41,11 +41,11 @@ Wire contract:
 
 from __future__ import annotations
 
-import base64
-
 from fastapi import APIRouter, Depends, Request, Response
 
 from sec_generative_search.api.dependencies import (
+    AUTH_PROOF_BYTES,
+    b64url_decode_fixed,
     b64url_encode,
     clear_session_cookie,
     client_ip,
@@ -62,7 +62,8 @@ from sec_generative_search.api.dependencies import (
     session_required,
     set_session_cookie,
 )
-from sec_generative_search.api.errors import database_error, http_error, rate_limited
+from sec_generative_search.api.errors import database_error, http_error
+from sec_generative_search.api.limits import count_if_refused
 from sec_generative_search.api.schemas import (
     EnrolmentCompleteRequest,
     EnrolmentCompleteResponse,
@@ -82,6 +83,7 @@ from sec_generative_search.api.schemas import (
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.edgar_identity import InMemorySessionEdgarIdentityStore
 from sec_generative_search.core.exceptions import (
+    AccountDisabledError,
     AccountExistsError,
     AuthError,
     ConfigurationError,
@@ -102,11 +104,7 @@ from sec_generative_search.core.vault_formats import (
     is_locked_data_key,
     is_vault,
 )
-from sec_generative_search.database.rate_counters import (
-    LOGIN_BUCKET,
-    RateCounterStore,
-    Subject,
-)
+from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import Session, SessionStore, VaultUnlock
 from sec_generative_search.database.users import LoginPayload, UserStore
 
@@ -119,39 +117,7 @@ logger = get_logger(__name__)
 router = APIRouter()
 
 
-# ---------------------------------------------------------------------------
-# Wire-shape helpers (base64url decode + length check at the boundary)
-# ---------------------------------------------------------------------------
-
-
 _NONCE_BYTES = 12  # AES-GCM, 96 bits.
-_AUTH_PROOF_BYTES = 32  # HKDF-SHA256 output width.
-
-
-def _b64url_decode_fixed(value: str, expected_len: int, *, field: str) -> bytes:
-    """Decode a base64url string and reject any unexpected length.
-
-    The wire-side Pydantic pattern already locks the encoded length;
-    this defends against an attacker who crafts a base64-valid string
-    that decodes to the wrong byte width — Pydantic's length bounds
-    are over the encoded text, not the decoded bytes.
-    """
-    padding = (-len(value)) % 4
-    try:
-        decoded = base64.urlsafe_b64decode(value + ("=" * padding))
-    except (ValueError, TypeError) as exc:
-        raise http_error(
-            status_code=400,
-            error="invalid_payload",
-            message=f"{field} is not a valid base64url string.",
-        ) from exc
-    if len(decoded) != expected_len:
-        raise http_error(
-            status_code=400,
-            error="invalid_payload",
-            message=f"{field} decodes to {len(decoded)} bytes; expected {expected_len}.",
-        )
-    return decoded
 
 
 def _require_pepper() -> str:
@@ -244,19 +210,13 @@ def _prove_identity_by_password(
     """Step 1: the password proof. Every failure is the same opaque ``401``.
 
     Failures count against the username, whether it exists or not and for
-    admins too. The attempt is counted first and given back if it succeeds, so
-    guesses made at the same moment cannot all pass under the limit.
+    admins too (:func:`~sec_generative_search.api.limits.count_if_refused`).
     """
-    auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
-    limit = get_settings().api.rate_limit_login_per_username
-    if limit > 0:
-        wait = counters.hit(LOGIN_BUCKET, Subject.USERNAME, body.username, limit)
-        if wait > 0:
-            raise rate_limited(LOGIN_BUCKET, limit, wait)
+    auth_proof = b64url_decode_fixed(body.auth_proof, AUTH_PROOF_BYTES, field="auth_proof")
     try:
-        payload = user_store.verify_login(body.username, auth_proof)
-        if limit > 0:
-            counters.give_back(LOGIN_BUCKET, Subject.USERNAME, body.username)
+        payload = count_if_refused(
+            counters, body.username, lambda: user_store.verify_login(body.username, auth_proof)
+        )
     except AuthError:
         audit_log(
             "login_refused",
@@ -286,7 +246,10 @@ def _create_session(
     this browser locks its copy of the data key with.
     """
     prior = read_session_cookie(request)
-    raw_id = sessions.create(user_id, replaces=prior)
+    try:
+        raw_id = sessions.create(user_id, replaces=prior)
+    except AccountDisabledError:  # by an admin, since the proof
+        raise session_required() from None
     if prior is not None:
         edgar_store.delete(session_key(prior))
     unlock = sessions.vault_unlock(session_key(raw_id))
@@ -386,8 +349,8 @@ def complete_enrolment(
             message="Server pepper is not configured.",
         ) from exc
 
-    salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
-    auth_proof = _b64url_decode_fixed(body.auth_proof, _AUTH_PROOF_BYTES, field="auth_proof")
+    salt_m = b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
+    auth_proof = b64url_decode_fixed(body.auth_proof, AUTH_PROOF_BYTES, field="auth_proof")
     vault = decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
     locked_key = decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
 
@@ -459,9 +422,9 @@ def change_password(
     user_store = require_user_store(store)
     _require_pepper()
 
-    proof_old = _b64url_decode_fixed(body.auth_proof_old, _AUTH_PROOF_BYTES, field="auth_proof_old")
-    proof_new = _b64url_decode_fixed(body.auth_proof_new, _AUTH_PROOF_BYTES, field="auth_proof_new")
-    salt_m = _b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
+    proof_old = b64url_decode_fixed(body.auth_proof_old, AUTH_PROOF_BYTES, field="auth_proof_old")
+    proof_new = b64url_decode_fixed(body.auth_proof_new, AUTH_PROOF_BYTES, field="auth_proof_new")
+    salt_m = b64url_decode_fixed(body.salt_m, SALT_BYTES, field="salt_m")
     locked_key = decode_blob(body.locked_data_key, is_locked_data_key, field="locked_data_key")
 
     # Validate the old proof by running it through verify_login on the
@@ -610,7 +573,7 @@ def update_vault(
     user_store = require_user_store(store)
 
     vault = decode_blob(body.ciphertext_vault, is_vault, field="ciphertext_vault")
-    replaces = _b64url_decode_fixed(body.replaces, _NONCE_BYTES, field="replaces")
+    replaces = b64url_decode_fixed(body.replaces, _NONCE_BYTES, field="replaces")
 
     try:
         updated = user_store.update_vault(

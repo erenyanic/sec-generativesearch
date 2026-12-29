@@ -103,6 +103,18 @@ def test_recover_acts_on_the_named_account_only(store: UserStore) -> None:
     assert store.verify_login("alice", b"a" * 32).user_id == alice
 
 
+@pytest.mark.decision("D65")
+def test_recover_refuses_a_disabled_account(store: UserStore) -> None:
+    """Using the link would empty the vault that Disable promises to keep."""
+    alice = enrol_account(store)
+    assert store.disable(alice)
+    refused = _run("recover", "alice")
+    assert refused.exit_code == 1 and "token=" not in refused.output
+    assert "This account is disabled." in refused.output
+    assert store.enable(alice)
+    assert store.verify_login("alice", b"a" * 32).ciphertext_vault == vault_blob(b"ct-initial")
+
+
 @pytest.mark.decision("D4")
 def test_unlock_ends_the_lock_and_changes_nothing_else(store: UserStore) -> None:
     root = enrol_account(store, username="root", role=AccountRole.ADMIN)

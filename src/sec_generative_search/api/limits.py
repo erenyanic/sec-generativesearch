@@ -44,10 +44,11 @@ from sec_generative_search.api.dependencies import (
 from sec_generative_search.api.errors import as_response, database_error, rate_limited
 from sec_generative_search.api.middleware import resolve_policy_cached
 from sec_generative_search.api.policies import RouteRole
+from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.core.logging import get_logger
 from sec_generative_search.database.machine_tokens import MachineToken
-from sec_generative_search.database.rate_counters import LOGIN_BUCKET, Subject
+from sec_generative_search.database.rate_counters import LOGIN_BUCKET, RateCounterStore, Subject
 from sec_generative_search.database.sessions import Session
 
 __all__ = [
@@ -79,6 +80,23 @@ async def run_check[**P, T](func: Callable[P, T], *args: P.args, **kwargs: P.kwa
     return await asyncio.get_running_loop().run_in_executor(
         _check_threads, lambda: context.run(func, *args, **kwargs)
     )
+
+
+def count_if_refused[T](counters: RateCounterStore, username: str, prove: Callable[[], T]) -> T:
+    """Run a check of a password proof under the per-username limit (D4).
+
+    Only a refused proof counts. The attempt is counted first and given back if it
+    succeeds, so guesses made at the same moment cannot all pass under the limit.
+    """
+    limit = get_settings().api.rate_limit_login_per_username
+    if limit <= 0:
+        return prove()
+    wait = counters.hit(LOGIN_BUCKET, Subject.USERNAME, username, limit)
+    if wait > 0:
+        raise rate_limited(LOGIN_BUCKET, limit, wait)
+    result = prove()
+    counters.give_back(LOGIN_BUCKET, Subject.USERNAME, username)
+    return result
 
 
 async def _refuse_failed_check(

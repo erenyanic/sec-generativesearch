@@ -22,6 +22,10 @@ import type {
   AdminUserCreateRequest,
   AdminUserCreateResponse,
   AdminUserDeleteResponse,
+  AdminUserDisabledResponse,
+  AdminUserListResponse,
+  AdminUserRoleRequest,
+  AdminUserRoleResponse,
   AdminUserUnlockResponse,
   CatalogueRefreshResponse,
   CitationSchema,
@@ -36,6 +40,12 @@ import type {
   EscrowCopyRequest,
   EscrowCopyResponse,
   FilingListResponse,
+  FormerChatsResponse,
+  FormerChatsUnlockRequest,
+  FormerChatsUnlockResponse,
+  FormerTurnsResponse,
+  FormerTurnsRestoreRequest,
+  FormerTurnsRestoreResponse,
   IngestCancelResponse,
   IngestRequest,
   IngestTaskResponse,
@@ -43,6 +53,10 @@ import type {
   LoginParamsResponse,
   LoginRequest,
   LoginResponse,
+  MachineTokenCreateRequest,
+  MachineTokenCreateResponse,
+  MachineTokenListResponse,
+  MachineTokenRevokeResponse,
   PasswordChangeRequest,
   PasswordChangeResponse,
   ProviderListResponse,
@@ -339,6 +353,50 @@ export function deleteAllChatsRequest(): Promise<ChatDeleteResponse> {
   });
 }
 
+// Chats that wait for a forgotten password (WI-2.8).
+
+export function listFormerChatsRequest(): Promise<FormerChatsResponse> {
+  return apiFetch<FormerChatsResponse>("chats/former");
+}
+
+/** Prove the old password; the answer is the old data key, still locked with it. */
+export function unlockFormerChatsRequest(
+  keyId: number,
+  body: FormerChatsUnlockRequest,
+): Promise<FormerChatsUnlockResponse> {
+  return apiFetch<FormerChatsUnlockResponse>(
+    `chats/former/${keyId.toString()}/unlock`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+export function readFormerTurnsRequest(
+  keyId: number,
+  offset: number,
+): Promise<FormerTurnsResponse> {
+  return apiFetch<FormerTurnsResponse>(
+    `chats/former/${keyId.toString()}/turns?offset=${offset.toString()}`,
+  );
+}
+
+export function restoreFormerTurnsRequest(
+  keyId: number,
+  body: FormerTurnsRestoreRequest,
+): Promise<FormerTurnsRestoreResponse> {
+  return apiFetch<FormerTurnsRestoreResponse>(
+    `chats/former/${keyId.toString()}/turns`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+export function deleteFormerChatsRequest(
+  keyId: number,
+): Promise<ChatDeleteResponse> {
+  return apiFetch<ChatDeleteResponse>(`chats/former/${keyId.toString()}`, {
+    method: "DELETE",
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Ingest — submit task, poll status
 // ---------------------------------------------------------------------------
@@ -585,10 +643,14 @@ export function signOutEverywhereRequest(): Promise<SignOutEverywhereResponse> {
 // Admin user management — admin-tier surface
 // ---------------------------------------------------------------------------
 
+export function listUsers(): Promise<AdminUserListResponse> {
+  return apiFetch<AdminUserListResponse>("admin/users");
+}
+
 /**
  * Mint a single-use enrolment token bound to `username`. The token is
- * HMAC'd under the deployment pepper and expires after the configured
- * TTL (default 30 min). Admin shares the resulting URL out-of-band.
+ * HMAC'd under the deployment pepper and expires after 72 hours. Admin
+ * shares the resulting URL out-of-band.
  */
 export function createUserEnrolment(
   body: AdminUserCreateRequest,
@@ -616,6 +678,64 @@ export function unlockUserEnrolment(
   return apiFetch<AdminUserUnlockResponse>(
     `admin/users/${encodeURIComponent(String(userId))}/unlock`,
     { method: "POST" },
+  );
+}
+
+export function changeUserRole(
+  userId: number,
+  body: AdminUserRoleRequest,
+): Promise<AdminUserRoleResponse> {
+  return apiFetch<AdminUserRoleResponse>(
+    `admin/users/${userId.toString()}/role`,
+    { method: "POST", body: JSON.stringify(body) },
+  );
+}
+
+/** Keep an account from signing in, or let it again (D65). */
+export function setUserDisabled(
+  userId: number,
+  disabled: boolean,
+): Promise<AdminUserDisabledResponse> {
+  return apiFetch<AdminUserDisabledResponse>(
+    `admin/users/${userId.toString()}/${disabled ? "disable" : "enable"}`,
+    { method: "POST" },
+  );
+}
+
+/** A one-time link to set a forgotten password again. Using it empties the vault. */
+export function issueResetLink(
+  userId: number,
+): Promise<AdminUserCreateResponse> {
+  return apiFetch<AdminUserCreateResponse>(
+    `admin/users/${userId.toString()}/reset-link`,
+    { method: "POST" },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Access tokens for machines — admin-tier surface
+// ---------------------------------------------------------------------------
+
+export function listMachineTokens(): Promise<MachineTokenListResponse> {
+  return apiFetch<MachineTokenListResponse>("admin/tokens");
+}
+
+/** The answer holds the token's value, this once. */
+export function createMachineToken(
+  body: MachineTokenCreateRequest,
+): Promise<MachineTokenCreateResponse> {
+  return apiFetch<MachineTokenCreateResponse>("admin/tokens", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function revokeMachineToken(
+  tokenId: number,
+): Promise<MachineTokenRevokeResponse> {
+  return apiFetch<MachineTokenRevokeResponse>(
+    `admin/tokens/${tokenId.toString()}`,
+    { method: "DELETE" },
   );
 }
 

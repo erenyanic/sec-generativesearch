@@ -15,7 +15,9 @@ at the same moment.
 **A forgotten password sets the chats aside.**  The recovered account has a new data key,
 which opens none of them.  They and the old locked copy of the old key stay for
 :data:`FORMER_CHATS_KEPT`, in case the old password is remembered, and are then deleted
-together.  Until then no method here lists or reads them.
+together.  Until then they are apart from the present chats: only the ``former``
+methods list them, and :meth:`ChatStore.restore_turns` brings them back, once the
+person's browser has opened them with the old password (WI-2.8).
 
 Every method takes the account from the caller's session and touches its rows alone
 (rule ID).  An outage raises :class:`DatabaseUnavailableError`: never "no such
@@ -25,6 +27,7 @@ and nothing is logged when somebody chats (rule C).
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -32,13 +35,25 @@ from uuid import UUID
 
 import psycopg
 
-from sec_generative_search.core.exceptions import ConversationGoneError, SessionEndedError
+from sec_generative_search.core.exceptions import (
+    ConversationGoneError,
+    FormerChatsGoneError,
+    SessionEndedError,
+)
 from sec_generative_search.core.logging import audit_log
 from sec_generative_search.database.metadata import MetadataRegistry
 from sec_generative_search.database.postgres import database_error
 from sec_generative_search.database.sessions import Session
 
-__all__ = ["FORMER_CHATS_KEPT", "ChatStore", "Conversation", "Turn", "set_chats_aside"]
+__all__ = [
+    "FORMER_CHATS_KEPT",
+    "ChatStore",
+    "Conversation",
+    "FormerChats",
+    "FormerTurn",
+    "Turn",
+    "set_chats_aside",
+]
 
 #: How long the chats of a forgotten password wait for it (owner, 2026-12-28).
 FORMER_CHATS_KEPT = timedelta(days=30)
@@ -64,6 +79,49 @@ class Conversation:
     question: bytes = field(repr=False)
     turns: int
     last_turn_at: datetime
+
+
+@dataclass(frozen=True)
+class FormerChats:
+    """Chats that wait for a forgotten password, and how a browser proves that one.
+
+    Neither the old hash nor the old locked key: those would let whoever holds a
+    session guess at the password (``UserStore.open_former_key``).
+    """
+
+    key_id: int
+    turns: int
+    delete_at: datetime
+    salt_m: bytes = field(repr=False)
+    kdf_algo: str
+    pbkdf2_iterations: int
+
+
+@dataclass(frozen=True)
+class FormerTurn:
+    """A turn with its place: read under the old data key, or sent back under the new one."""
+
+    conversation_id: UUID
+    turn_id: UUID
+    question: bytes = field(repr=False)
+    answer: bytes = field(repr=False)
+
+
+def _require_open(conn: psycopg.Connection[Any], session: Session) -> None:
+    """Raise :class:`SessionEndedError` if the session has ended.
+
+    A recovery ends it and gives the account a new data key, with which nobody could
+    open what this session's browser encrypted.  Call it after :func:`_lock_account`,
+    as a statement of its own: it has to see what the lock waited for.
+    """
+    if (
+        conn.execute(
+            "SELECT 1 FROM sessions WHERE id_hash = %s AND user_id = %s",
+            (bytes.fromhex(session.key), session.user_id),
+        ).fetchone()
+        is None
+    ):
+        raise SessionEndedError("The session has ended.")
 
 
 def _lock_account(conn: psycopg.Connection[Any], user_id: int) -> None:
@@ -116,23 +174,13 @@ class ChatStore:
         may simply repeat it.
 
         Raises :class:`ConversationGoneError` unless the conversation exists or this
-        turn *starts* it, and :class:`SessionEndedError` if the session has ended: a
-        recovery ends it and gives the account a new data key, with which nobody could
-        open this turn.
+        turn *starts* it, and :class:`SessionEndedError` if the session has ended.
         """
         user_id = session.user_id
         try:
             with self._pool.connection() as conn:
                 _lock_account(conn, user_id)
-                # A statement of its own: it has to see what the lock waited for.
-                if (
-                    conn.execute(
-                        "SELECT 1 FROM sessions WHERE id_hash = %s AND user_id = %s",
-                        (bytes.fromhex(session.key), user_id),
-                    ).fetchone()
-                    is None
-                ):
-                    raise SessionEndedError("The session has ended.")
+                _require_open(conn, session)
                 if (
                     not starts
                     and conn.execute(
@@ -241,6 +289,119 @@ class ChatStore:
             raise database_error("Failed to delete the chats", exc) from None
         if deleted:
             audit_log("chat_delete_all", detail=f"user_id={user_id} turns={deleted}")
+        return deleted
+
+    def list_former(self, user_id: int) -> list[FormerChats]:
+        """The chats of an account that wait for a forgotten password, the first to go first."""
+        try:
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    "SELECT k.id, "
+                    "(SELECT count(*) FROM chat_turns t WHERE t.former_key_id = k.id), "
+                    "k.delete_at, k.salt_m, k.kdf_algo, k.pbkdf2_iterations "
+                    "FROM former_data_keys k WHERE k.user_id = %s ORDER BY k.delete_at, k.id",
+                    (user_id,),
+                ).fetchall()
+        except psycopg.Error as exc:
+            raise database_error("Failed to list the former chats", exc) from None
+        return [FormerChats(r[0], r[1], r[2], bytes(r[3]), r[4], r[5]) for r in rows]
+
+    def read_former_turns(
+        self, user_id: int, key_id: int, *, limit: int, offset: int = 0
+    ) -> tuple[list[FormerTurn], int]:
+        """Turns set aside with one old key, the oldest first, and how many are left.
+
+        Both are empty when the account has no such key.
+        """
+        try:
+            with self._pool.connection() as conn:
+                (total,) = conn.execute(
+                    "SELECT count(*) FROM chat_turns WHERE user_id = %s AND former_key_id = %s",
+                    (user_id, key_id),
+                ).fetchone() or (0,)
+                rows = conn.execute(
+                    "SELECT conversation_id, turn_id, question, answer FROM chat_turns "
+                    "WHERE user_id = %s AND former_key_id = %s ORDER BY id LIMIT %s OFFSET %s",
+                    (user_id, key_id, limit, offset),
+                ).fetchall()
+        except psycopg.Error as exc:
+            raise database_error("Failed to read the former chats", exc) from None
+        return [FormerTurn(r[0], r[1], bytes(r[2]), bytes(r[3])) for r in rows], int(total)
+
+    def restore_turns(self, session: Session, key_id: int, turns: Iterable[FormerTurn]) -> int:
+        """Replace turns set aside with the same ones under the present data key.
+
+        Each keeps its place and its date.  A turn that is not set aside with this key,
+        for example because another tab was faster, is skipped, so a browser may repeat
+        a call.  With the last turn the old key goes.  Returns how many turns are left.
+
+        Raises :class:`FormerChatsGoneError` when the account has no such key and
+        :class:`SessionEndedError` if the session has ended.
+        """
+        user_id = session.user_id
+        try:
+            with self._pool.connection() as conn:
+                _lock_account(conn, user_id)
+                _require_open(conn, session)
+                # Not locked: a turn that the clean-up deletes meanwhile is skipped below.
+                if (
+                    conn.execute(
+                        "SELECT 1 FROM former_data_keys WHERE id = %s AND user_id = %s",
+                        (key_id, user_id),
+                    ).fetchone()
+                    is None
+                ):
+                    raise FormerChatsGoneError("These chats are no longer set aside.")
+                for turn in turns:
+                    # Deleted and written anew: the app may not change a stored turn.
+                    old = conn.execute(
+                        "DELETE FROM chat_turns WHERE user_id = %s AND former_key_id = %s "
+                        "AND conversation_id = %s AND turn_id = %s RETURNING id, created_at",
+                        (user_id, key_id, turn.conversation_id, turn.turn_id),
+                    ).fetchone()
+                    if old is not None:
+                        conn.execute(
+                            "INSERT INTO chat_turns (id, user_id, conversation_id, turn_id, "
+                            "created_at, question, answer) OVERRIDING SYSTEM VALUE "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                            (
+                                old[0],
+                                user_id,
+                                turn.conversation_id,
+                                turn.turn_id,
+                                old[1],
+                                turn.question,
+                                turn.answer,
+                            ),
+                        )
+                (left,) = conn.execute(
+                    "SELECT count(*) FROM chat_turns WHERE former_key_id = %s", (key_id,)
+                ).fetchone() or (0,)
+                if left == 0:
+                    conn.execute("DELETE FROM former_data_keys WHERE id = %s", (key_id,))
+        except psycopg.Error as exc:
+            raise database_error("Failed to restore the former chats", exc) from None
+        if left == 0:
+            audit_log("former_chats_restored", detail=f"user_id={user_id}")
+        return int(left)
+
+    def delete_former(self, user_id: int, key_id: int) -> int:
+        """Delete chats set aside, and the old key with them.  Returns how many turns."""
+        try:
+            with self._pool.connection() as conn:
+                _lock_account(conn, user_id)
+                deleted = conn.execute(
+                    "DELETE FROM chat_turns WHERE user_id = %s AND former_key_id = %s",
+                    (user_id, key_id),
+                ).rowcount
+                conn.execute(
+                    "DELETE FROM former_data_keys WHERE user_id = %s AND id = %s",
+                    (user_id, key_id),
+                )
+        except psycopg.Error as exc:
+            raise database_error("Failed to delete the former chats", exc) from None
+        if deleted:
+            audit_log("former_chats_delete", detail=f"user_id={user_id} turns={deleted}")
         return deleted
 
     def delete_expired(self, *, now: datetime | None = None) -> int:

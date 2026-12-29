@@ -70,6 +70,16 @@ class = "keep"
 decisions = []
 reason = "Batched stream text hook; convention."
 
+[files."frontend/tests/security/account-page.test.tsx"]
+class = "keep"
+decisions = ["D002", "D011"]
+reason = "The form that changes one's own password (WI-2.8)."
+
+[files."frontend/tests/security/admin-page.test.tsx"]
+class = "keep"
+decisions = ["D001", "D003", "D045", "D065"]
+reason = "The Admin page: people and machine tokens; what is asked first, sent and shown once (WI-2.8)."
+
 [files."frontend/tests/security/admin-proxy.test.ts"]
 class = "retire"
 step = "2"
@@ -154,6 +164,11 @@ reason = "ESLint hygiene rules; the one browser-database exception at WI-2.6."
 class = "keep"
 decisions = []
 reason = "No external assets; convention."
+
+[files."frontend/tests/security/former-chats.test.tsx"]
+class = "keep"
+decisions = ["D008", "D010", "D065"]
+reason = "Old chats that a forgotten sign-in left locked: brought back or deleted (WI-2.8)."
 
 [files."frontend/tests/security/image-optimizer.test.ts"]
 class = "keep"
@@ -347,6 +362,11 @@ class = "rewrite"
 step = "2"
 decisions = ["D025"]
 reason = "Middleware layers; the order of checks and the limits moved to test_rate_limits.py at WI-2.4."
+
+[files."tests/api/test_offboarding.py"]
+class = "keep"
+decisions = ["D001", "D002", "D065"]
+reason = "Offboarding routes on the real stores: disable, enable, delete, the reset link, the list (WI-2.8)."
 
 [files."tests/api/test_openapi_schema.py"]
 class = "keep"

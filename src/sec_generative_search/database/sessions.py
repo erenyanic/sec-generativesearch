@@ -12,8 +12,9 @@ the next time it is used.
 An outage raises :class:`DatabaseUnavailableError`: never "no such session",
 which would sign somebody out (D74).
 
-``UserStore`` ends an account's sessions itself when it changes the password or
-deletes the account, in the same transaction (:func:`end_sessions_of`).
+``UserStore`` ends an account's sessions itself when it changes the password, or
+disables or deletes the account, in the same transaction (:func:`end_sessions_of`).
+A disabled account gets no new one (D65).
 
 Each session also holds the random piece that opens the browser's locked copy of
 the person's data key (D8).  It is made with the session and goes with its row, so
@@ -31,6 +32,7 @@ from typing import Any
 import psycopg
 
 from sec_generative_search.config.settings import ApiSettings, get_settings
+from sec_generative_search.core.exceptions import AccountDisabledError
 from sec_generative_search.core.logging import audit_log
 from sec_generative_search.core.security import session_key, session_reference
 from sec_generative_search.core.user_auth import AccountRole
@@ -114,12 +116,22 @@ class SessionStore:
 
         *replaces* is the ID the browser sent, if any: that session ends, so an
         ID from before the sign-in is never worth anything after it.
+
+        Raises :class:`AccountDisabledError` for a disabled account. The row lock
+        makes this and an admin's Disable wait for each other, so a sign-in at the
+        same moment either is refused here or has its session deleted there.
         """
         current = now or datetime.now(UTC)
         raw = secrets.token_urlsafe(SESSION_ID_BYTES)
         idle, absolute = self._limits(current, current)
         try:
             with self._pool.connection() as conn:
+                account = conn.execute(
+                    "SELECT disabled_at IS NOT NULL FROM users WHERE id = %s FOR SHARE",
+                    (user_id,),
+                ).fetchone()
+                if account is not None and account[0]:
+                    raise AccountDisabledError("The account is disabled.")
                 self._delete_expired(conn, current)
                 if replaces is not None and _usable(replaces):
                     conn.execute(
@@ -159,6 +171,7 @@ class SessionStore:
                 row = conn.execute(
                     "SELECT s.user_id, u.username, s.created_at, s.last_seen_at, u.role "
                     "FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = %s "
+                    "AND u.disabled_at IS NULL "
                     "AND (s.idle_expires_at IS NULL OR s.idle_expires_at > %s) "
                     "AND (s.absolute_expires_at IS NULL OR s.absolute_expires_at > %s)",
                     (bytes.fromhex(key), current, current),

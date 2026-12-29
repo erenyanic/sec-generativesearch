@@ -243,6 +243,30 @@ describe("path allow-list", () => {
     expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
+  it("[D65] lets the Admin page and the old chats through", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const id = createSession("api-k", "admin-k"); // pragma: allowlist secret
+    const routes = [
+      ["GET", "admin/users"],
+      ["POST", "admin/users/42/disable"],
+      ["POST", "admin/users/42/enable"],
+      ["POST", "admin/users/42/reset-link"],
+      ["GET", "chats/former"],
+      ["POST", "chats/former/1/unlock"],
+      ["GET", "chats/former/1/turns"],
+      ["POST", "chats/former/1/turns"],
+      ["DELETE", "chats/former/1"],
+    ] as const;
+    for (const [method, path] of routes) {
+      const res = await callHandler(method, path.split("/"), {
+        cookies: { [ADMIN_SESSION_COOKIE]: id },
+      });
+      expect(res.status, path).toBe(200);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(routes.length);
+  });
+
   it("allow-lists admin/users/ (mint, delete, unlock)", async () => {
     const fetchMock = vi.fn(
       async () => new Response("{}", { status: 200 }),

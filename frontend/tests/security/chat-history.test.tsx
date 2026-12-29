@@ -4,12 +4,20 @@
 // routes do. "A reload" here takes the page away and brings it back at its address;
 // that the vault itself survives one is in `user-vault.test.ts` and the end-to-end test.
 
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatPage from "@/app/(app)/chat/page";
 import {
+  exportConversations,
   listConversations,
   readConversation,
   storeTurn,
@@ -186,6 +194,91 @@ describe("what leaves the browser", () => {
     const before = backend.sent.length;
     await expect(storeTurn(crypto.randomUUID(), turn("x"), true)).rejects.toThrow(/locked/);
     expect(backend.sent).toHaveLength(before);
+  });
+});
+
+describe("the export", () => {
+  it("[D65] holds every conversation in clear and in order, and says what did not open", async () => {
+    const [long, short] = [crypto.randomUUID(), crypto.randomUUID()];
+    for (let i = 1; i <= 23; i += 1) {
+      await storeTurn(long, turn(`q${i.toString()}`), i === 1);
+    }
+    await storeTurn(short, turn("other"), true);
+    backend.chats.get("pat")!.get(long)![22]!.answer = "AQ";
+    const progress = vi.fn();
+    backend.sent.length = 0;
+    const { conversations } = await exportConversations(progress);
+    const byId = new Map(conversations.map((c) => [c.id, c.turns]));
+    expect(byId.get(long)?.map((t) => t.query)).toEqual([
+      ...Array.from({ length: 22 }, (_, i) => `q${(i + 1).toString()}`),
+      undefined,
+    ]);
+    expect(byId.get(long)?.at(-1)).toEqual({
+      asked_at: "2026-12-28T12:00:00Z",
+      unreadable: true,
+    });
+    expect(byId.get(short)).toEqual([
+      {
+        asked_at: "2026-12-28T12:00:00Z",
+        query: "other",
+        answer: "answer to other",
+        citations: [CITATION],
+        provider: "openai",
+        model: "gpt-test",
+        tokenTotal: 3,
+        costUsd: 0.01,
+        refused: false,
+      },
+    ]);
+    expect(progress).toHaveBeenLastCalledWith(1, 2);
+    // Reading is all it does: nothing in clear goes back to the server.
+    expect(backend.sent.filter((r) => !r.route.startsWith("GET chats"))).toEqual([]);
+    expect(backend.sent.filter((r) => JSON.stringify(r.body) !== "{}")).toEqual([]);
+  });
+
+  it("[D65] waits when the server asks to slow down, and goes on", async () => {
+    await storeTurn(crypto.randomUUID(), turn("one"), true);
+    vi.useFakeTimers();
+    try {
+      backend.down = { status: 429, error: "rate_limited" };
+      const exported = exportConversations(vi.fn());
+      await vi.advanceTimersByTimeAsync(10_500);
+      backend.down = null;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await exported).conversations).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("[D65] the button saves a file and leaves no address of it behind", async () => {
+    await storeTurn(crypto.randomUUID(), turn("saved"), true);
+    const files: Blob[] = [];
+    const create = vi.spyOn(URL, "createObjectURL").mockImplementation((file) => {
+      files.push(file as Blob);
+      return "blob:chats";
+    });
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+    const names: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      names.push(`${this.download} ${this.href}`);
+    });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    render(<ChatPage />);
+    fireEvent.click(await within(chats()).findByRole("button", { name: "Export all" }));
+    await waitFor(() => {
+      expect(create).toHaveBeenCalledOnce();
+    });
+    expect(names).toEqual([
+      expect.stringMatching(/^chats-\d{4}-\d\d-\d\d\.json blob:chats$/),
+    ]);
+    const saved = JSON.parse(await files[0]!.text()) as { conversations: unknown[] };
+    expect(saved.conversations).toHaveLength(1);
+    const later = timers.mock.calls.find(([, ms]) => ms === 60_000)?.[0] as () => void;
+    later();
+    expect(revoke).toHaveBeenCalledWith("blob:chats");
   });
 });
 

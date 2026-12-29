@@ -8,6 +8,7 @@ How to sign in, add filings, search them and ask questions with cited answers.
 
 - Your username is the same in capitals and small letters: `Ada` and `ada` are one account.
 - A password has at least 15 characters. A few unrelated words work well. Well-known passwords, and ones made mostly from your username or the product's name, are refused.
+- You can change your password on the Account page. You need the current one. Your keys and chats stay, and you are signed out on every other browser.
 - The check runs in your browser, and the server never sees your password. If you lose it, nobody can open your vault: an admin can let you set a new password, but your vault starts empty, and your stored chats can only be opened with the old password (see "Your chats").
 
 ## Your vault
@@ -31,14 +32,17 @@ The Chat page keeps your conversations, so you can go on with one later or on an
 - **Deleting.** You can delete one conversation or all of them on the Chat page. They are gone at once and cannot be brought back; copies in your company's backups stay encrypted and go when those backups expire. If the conversation is open in another tab, that tab can no longer add to it.
 - **If the page says that a turn is not stored yet,** it is still on the page. Choose "Try again", or ask the next question. Leaving the page loses it.
 - **Changing your password keeps your chats.** You open them with the new password.
-- **If you forgot your password** and set a new one with a link from an admin, your old chats disappear from the list, because only the old password opens them. They are kept for 30 days in case you remember it, and then deleted. The page where you enter the old password is not built yet.
+- **If you forgot your password** and set a new one with a link from an admin, your old chats disappear from the list, because only the old password opens them. They are kept for 30 days in case you remember it, and then deleted. Until then the Chat page shows how many there are and the day they will be deleted. Enter the old password there to bring them back: your browser opens them and encrypts them again with your new key. Keep the page open until it says that they are back. If it stops halfway, what came back stays; enter the old password again for the rest. Wrong attempts count like failed sign-ins. You can also delete these chats at once.
+- **Export all** saves every chat in the list to a file on your computer: questions, answers, sources and dates, in JSON. Your browser makes the file. **It is not encrypted,** so keep it somewhere safe. Chats that still wait for an old password are not in it. A long history can take some minutes.
 - Questions on the Ask page and searches are not stored. Neither are chats with `sec-rag rag chat` on the server.
 
 ## What you can do
 
-Everybody with an account can search, ask questions, add filings, and follow and cancel the ingests they started themselves. An admin can also delete filings, invite and manage people, refresh the model catalogue, and see and cancel everybody's ingests, including which companies they cover.
+Everybody with an account can search, ask questions, add filings, and follow and cancel the ingests they started themselves. An admin can also delete filings, invite and manage people on the Admin page, refresh the model catalogue, and see and cancel everybody's ingests, including which companies they cover.
 
 If your role changes, it takes effect at once; you do not have to sign in again.
+
+Only an admin can delete an account. If yours is to be deleted, export the chats you want to keep first: afterwards nobody can read them, and nothing brings them back.
 
 ## Staying signed in and signing out
 
@@ -47,5 +51,5 @@ You stay signed in on a browser until you sign out, unless your company has set 
 - **Sign out** ends the session on this browser only.
 - **Sign out everywhere** ends it on every browser where you are signed in. Use it if you have lost a device.
 - Changing your password signs you out everywhere except on the browser where you changed it.
-- If your session ends while a page is open, for example because you signed out everywhere on another device, the page shows the sign-in form at its next request.
+- If your session ends while a page is open, for example because you signed out everywhere on another device or an admin disabled your account, the page shows the sign-in form at its next request.
 - If the page says that the server did not confirm the sign-out, you may still be signed in. Try again before you leave a shared computer.

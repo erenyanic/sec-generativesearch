@@ -33,7 +33,7 @@
       },
       "AdminUserCreateResponse": {
         "additionalProperties": false,
-        "description": "Result of a successful ``POST /api/admin/users``.\n\n``enrolment_token`` is the signed token the admin shares with the\nuser. ``expires_at`` is epoch seconds. ``enrol_url`` is a\nconvenience for the SPA — the route returns it verbatim with no\nextra parameters baked in.",
+        "description": "Result of a successful ``POST /api/admin/users`` or ``.../{id}/reset-link``.\n\n``enrolment_token`` is the signed token the admin shares with the\nuser. ``expires_at`` is epoch seconds. ``enrol_url`` is a\nconvenience for the SPA — the route returns it verbatim with no\nextra parameters baked in.",
         "properties": {
           "enrol_url": {
             "title": "Enrol Url",
@@ -85,6 +85,44 @@
         "title": "AdminUserDeleteResponse",
         "type": "object"
       },
+      "AdminUserDisabledResponse": {
+        "additionalProperties": false,
+        "description": "Result of disabling an account or enabling it again.",
+        "properties": {
+          "disabled": {
+            "title": "Disabled",
+            "type": "boolean"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "user_id",
+          "disabled"
+        ],
+        "title": "AdminUserDisabledResponse",
+        "type": "object"
+      },
+      "AdminUserListResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/admin/users``.",
+        "properties": {
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUserSchema"
+            },
+            "title": "Users",
+            "type": "array"
+          }
+        },
+        "required": [
+          "users"
+        ],
+        "title": "AdminUserListResponse",
+        "type": "object"
+      },
       "AdminUserRoleRequest": {
         "additionalProperties": false,
         "description": "Body for ``POST /api/admin/users/{id}/role``.",
@@ -116,6 +154,77 @@
           "role"
         ],
         "title": "AdminUserRoleResponse",
+        "type": "object"
+      },
+      "AdminUserSchema": {
+        "additionalProperties": false,
+        "description": "One account in an admin's list. Nothing of its password, vault or chats.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "disabled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Since when it is disabled; null: in use.",
+            "title": "Disabled At"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "last_login": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Login"
+          },
+          "locked_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Locked after too many failed sign-ins until then; null when it is not.",
+            "title": "Locked Until"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "role",
+          "created_at",
+          "last_login",
+          "locked_until",
+          "disabled_at"
+        ],
+        "title": "AdminUserSchema",
         "type": "object"
       },
       "AdminUserUnlockResponse": {
@@ -299,7 +408,7 @@
       },
       "ChatDeleteResponse": {
         "additionalProperties": false,
-        "description": "Result of deleting one conversation or all of them.",
+        "description": "Result of deleting one conversation, all of them, or those set aside.",
         "properties": {
           "deleted_turns": {
             "title": "Deleted Turns",
@@ -875,6 +984,204 @@
           "ingested_at"
         ],
         "title": "FilingSchema",
+        "type": "object"
+      },
+      "FormerChatsResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/chats/former``. Nothing in it allows guessing at a password.",
+        "properties": {
+          "former": {
+            "items": {
+              "$ref": "#/components/schemas/FormerChatsSchema"
+            },
+            "title": "Former",
+            "type": "array"
+          }
+        },
+        "required": [
+          "former"
+        ],
+        "title": "FormerChatsResponse",
+        "type": "object"
+      },
+      "FormerChatsSchema": {
+        "additionalProperties": false,
+        "description": "Chats that wait for a forgotten password (WI-2.8).",
+        "properties": {
+          "delete_at": {
+            "format": "date-time",
+            "title": "Delete At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "kdf_algo": {
+            "title": "Kdf Algo",
+            "type": "string"
+          },
+          "pbkdf2_iterations": {
+            "title": "Pbkdf2 Iterations",
+            "type": "integer"
+          },
+          "salt_m": {
+            "description": "With the next two, what a browser derives the proof with.",
+            "title": "Salt M",
+            "type": "string"
+          },
+          "turns": {
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "turns",
+          "delete_at",
+          "salt_m",
+          "kdf_algo",
+          "pbkdf2_iterations"
+        ],
+        "title": "FormerChatsSchema",
+        "type": "object"
+      },
+      "FormerChatsUnlockRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/chats/former/{key_id}/unlock``.",
+        "properties": {
+          "auth_proof": {
+            "description": "Derived from the old password, like the one for a sign-in. Never echoed.",
+            "maxLength": 44,
+            "minLength": 43,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Auth Proof",
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_proof"
+        ],
+        "title": "FormerChatsUnlockRequest",
+        "type": "object"
+      },
+      "FormerChatsUnlockResponse": {
+        "additionalProperties": false,
+        "description": "The old data key, locked with the old password that was just proven.",
+        "properties": {
+          "locked_data_key": {
+            "description": "The data key, locked with a key made from the password.",
+            "maxLength": 82,
+            "minLength": 82,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Locked Data Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "locked_data_key"
+        ],
+        "title": "FormerChatsUnlockResponse",
+        "type": "object"
+      },
+      "FormerTurnSchema": {
+        "additionalProperties": false,
+        "description": "A turn with its place, under the old data key or, coming back, under the present one.",
+        "properties": {
+          "answer": {
+            "description": "The answer with its sources, encrypted like the question.",
+            "maxLength": 699051,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Answer",
+            "type": "string"
+          },
+          "conversation_id": {
+            "format": "uuid",
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "question": {
+            "description": "The question, encrypted under the person's data key and bound to its conversation and turn. Opaque to the server.",
+            "maxLength": 5462,
+            "minLength": 40,
+            "pattern": "^[A-Za-z0-9_\\-]+$",
+            "title": "Question",
+            "type": "string"
+          },
+          "turn_id": {
+            "format": "uuid",
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "question",
+          "answer"
+        ],
+        "title": "FormerTurnSchema",
+        "type": "object"
+      },
+      "FormerTurnsResponse": {
+        "additionalProperties": false,
+        "description": "Result of ``GET /api/chats/former/{key_id}/turns``: one page, the oldest first.",
+        "properties": {
+          "total": {
+            "description": "How many turns are still set aside.",
+            "title": "Total",
+            "type": "integer"
+          },
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/FormerTurnSchema"
+            },
+            "title": "Turns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "turns",
+          "total"
+        ],
+        "title": "FormerTurnsResponse",
+        "type": "object"
+      },
+      "FormerTurnsRestoreRequest": {
+        "additionalProperties": false,
+        "description": "Body for ``POST /api/chats/former/{key_id}/turns``.",
+        "properties": {
+          "turns": {
+            "items": {
+              "$ref": "#/components/schemas/FormerTurnSchema"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Turns",
+            "type": "array"
+          }
+        },
+        "required": [
+          "turns"
+        ],
+        "title": "FormerTurnsRestoreRequest",
+        "type": "object"
+      },
+      "FormerTurnsRestoreResponse": {
+        "additionalProperties": false,
+        "description": "Result of bringing turns back.",
+        "properties": {
+          "left": {
+            "description": "How many turns are still set aside.",
+            "title": "Left",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "left"
+        ],
+        "title": "FormerTurnsRestoreResponse",
         "type": "object"
       },
       "GpuStatusResponse": {
@@ -3175,6 +3482,31 @@
       }
     },
     "/api/admin/users": {
+      "get": {
+        "description": "Every account, by username. An invitation nobody has used is not one yet.",
+        "operationId": "list_users_api_admin_users_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "List the accounts",
+        "tags": [
+          "admin-users"
+        ]
+      },
       "post": {
         "description": "Mint a single-use signed enrolment token bound to the username and role.\n\nThe token is HMAC'd under the deployment pepper and expires after\n:data:`~sec_generative_search.core.user_auth.INVITATION_TTL_SECONDS`\n(72 hours).  If the username already corresponds to\nan enrolled user, the route refuses with ``409 username_exists`` —\nthe admin must DELETE the existing user first. A second invitation for\nthe same username replaces the first one's link.",
         "operationId": "create_user_api_admin_users_post",
@@ -3223,7 +3555,7 @@
     },
     "/api/admin/users/{user_id}": {
       "delete": {
-        "description": "Hard-delete the user row.\n\nNo undo — the encrypted vault goes with it. The recovery path is a\nfresh enrolment under the same username (which will mint a fresh\nsalt + KEK, so the old ciphertext was already unreadable even if\nan attacker had it).",
+        "description": "Hard-delete the user row.\n\nNo undo — the encrypted vault, every locked copy of its key and the chats\ngo with it (D65). The recovery path is a\nfresh enrolment under the same username (which will mint a fresh\nsalt + KEK, so the old ciphertext was already unreadable even if\nan attacker had it).",
         "operationId": "delete_user_api_admin_users__user_id__delete",
         "parameters": [
           {
@@ -3265,6 +3597,153 @@
           }
         ],
         "summary": "Delete a user row + their encrypted vault",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
+    "/api/admin/users/{user_id}/disable": {
+      "post": {
+        "description": "End every session of the account and refuse new ones, until it is enabled again.\n\nIdempotent. The password, the vault and the chats stay; an open recovery link goes.",
+        "operationId": "disable_user_api_admin_users__user_id__disable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserDisabledResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Keep an account from signing in",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
+    "/api/admin/users/{user_id}/enable": {
+      "post": {
+        "description": "Undo Disable: the person signs in with the password they had. Idempotent.",
+        "operationId": "enable_user_api_admin_users__user_id__enable_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserDisabledResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Let a disabled account sign in again",
+        "tags": [
+          "admin-users"
+        ]
+      }
+    },
+    "/api/admin/users/{user_id}/reset-link": {
+      "post": {
+        "description": "What ``sec-rag account recover`` does, for an admin. The link lasts 30 minutes.\n\nUntil it is used nothing changes but a lock, which ends. Using it empties the\nperson's vault and sets their chats aside. The admin never sees a password.",
+        "operationId": "issue_reset_link_api_admin_users__user_id__reset_link_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "User Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserCreateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Issue a one-time link to set a forgotten password again",
         "tags": [
           "admin-users"
         ]
@@ -3794,6 +4273,248 @@
           }
         },
         "summary": "List one's conversations",
+        "tags": [
+          "chats"
+        ]
+      }
+    },
+    "/api/chats/former": {
+      "get": {
+        "description": "What waits for a forgotten password. Empty for almost everybody.",
+        "operationId": "list_former_chats_api_chats_former_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormerChatsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List one's chats set aside",
+        "tags": [
+          "chats"
+        ]
+      }
+    },
+    "/api/chats/former/{key_id}": {
+      "delete": {
+        "description": "Delete them and the old locked key, for good. Zero turns if nothing waits.",
+        "operationId": "delete_former_chats_api_chats_former__key_id__delete",
+        "parameters": [
+          {
+            "description": "Which forgotten password they wait for.",
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "description": "Which forgotten password they wait for.",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Key Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatDeleteResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete turns set aside, now",
+        "tags": [
+          "chats"
+        ]
+      }
+    },
+    "/api/chats/former/{key_id}/turns": {
+      "get": {
+        "description": "A page of them, still under the old data key, which is random: useless alone.",
+        "operationId": "read_former_turns_api_chats_former__key_id__turns_get",
+        "parameters": [
+          {
+            "description": "Which forgotten password they wait for.",
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "description": "Which forgotten password they wait for.",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Key Id",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "How many to skip.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "How many to skip.",
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormerTurnsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Read turns set aside",
+        "tags": [
+          "chats"
+        ]
+      },
+      "post": {
+        "description": "Replace turns set aside. Allowed while the mode is Off: nothing new is stored.",
+        "operationId": "restore_former_turns_api_chats_former__key_id__turns_post",
+        "parameters": [
+          {
+            "description": "Which forgotten password they wait for.",
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "description": "Which forgotten password they wait for.",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Key Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormerTurnsRestoreRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormerTurnsRestoreResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Bring turns back under the present data key",
+        "tags": [
+          "chats"
+        ]
+      }
+    },
+    "/api/chats/former/{key_id}/unlock": {
+      "post": {
+        "description": "A refused attempt counts like a failed sign-in: per username, and for the lock.",
+        "operationId": "unlock_former_chats_api_chats_former__key_id__unlock_post",
+        "parameters": [
+          {
+            "description": "Which forgotten password they wait for.",
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "description": "Which forgotten password they wait for.",
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "title": "Key Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormerChatsUnlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormerChatsUnlockResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Prove a forgotten password and get the data key it locks",
         "tags": [
           "chats"
         ]

@@ -32,8 +32,11 @@ __all__ = [
     "AdminUserCreateRequest",
     "AdminUserCreateResponse",
     "AdminUserDeleteResponse",
+    "AdminUserDisabledResponse",
+    "AdminUserListResponse",
     "AdminUserRoleRequest",
     "AdminUserRoleResponse",
+    "AdminUserSchema",
     "AdminUserUnlockResponse",
     "BulkDeleteRequest",
     "BulkDeleteResponse",
@@ -52,6 +55,14 @@ __all__ = [
     "EnrolmentCompleteResponse",
     "FilingListResponse",
     "FilingSchema",
+    "FormerChatsResponse",
+    "FormerChatsSchema",
+    "FormerChatsUnlockRequest",
+    "FormerChatsUnlockResponse",
+    "FormerTurnSchema",
+    "FormerTurnsResponse",
+    "FormerTurnsRestoreRequest",
+    "FormerTurnsRestoreResponse",
     "GpuStatusResponse",
     "HealthResponse",
     "IngestCancelResponse",
@@ -1804,9 +1815,71 @@ class ChatTurnResponse(_BaseModel):
 
 
 class ChatDeleteResponse(_BaseModel):
-    """Result of deleting one conversation or all of them."""
+    """Result of deleting one conversation, all of them, or those set aside."""
 
     deleted_turns: int
+
+
+class FormerChatsSchema(_BaseModel):
+    """Chats that wait for a forgotten password (WI-2.8)."""
+
+    id: int
+    turns: int
+    delete_at: datetime
+    salt_m: str = Field(description="With the next two, what a browser derives the proof with.")
+    kdf_algo: str
+    pbkdf2_iterations: int
+
+
+class FormerChatsResponse(_BaseModel):
+    """Result of ``GET /api/chats/former``. Nothing in it allows guessing at a password."""
+
+    former: list[FormerChatsSchema]
+
+
+class FormerChatsUnlockRequest(_BaseModel):
+    """Body for ``POST /api/chats/former/{key_id}/unlock``."""
+
+    auth_proof: str = Field(
+        min_length=43,
+        max_length=44,
+        pattern=_BASE64URL_PATTERN,
+        description="Derived from the old password, like the one for a sign-in. Never echoed.",
+    )
+
+
+class FormerChatsUnlockResponse(_BaseModel):
+    """The old data key, locked with the old password that was just proven."""
+
+    locked_data_key: _LockedDataKey
+
+
+class FormerTurnSchema(_BaseModel):
+    """A turn with its place, under the old data key or, coming back, under the present one."""
+
+    conversation_id: UUID
+    turn_id: UUID
+    question: _ChatQuestion
+    answer: _ChatAnswer
+
+
+class FormerTurnsResponse(_BaseModel):
+    """Result of ``GET /api/chats/former/{key_id}/turns``: one page, the oldest first."""
+
+    turns: list[FormerTurnSchema]
+    total: int = Field(description="How many turns are still set aside.")
+
+
+class FormerTurnsRestoreRequest(_BaseModel):
+    """Body for ``POST /api/chats/former/{key_id}/turns``."""
+
+    turns: list[FormerTurnSchema] = Field(min_length=1, max_length=20)
+
+
+class FormerTurnsRestoreResponse(_BaseModel):
+    """Result of bringing turns back."""
+
+    left: int = Field(description="How many turns are still set aside.")
 
 
 # ---------------------------------------------------------------------------
@@ -1828,7 +1901,7 @@ class AdminUserCreateRequest(_BaseModel):
 
 
 class AdminUserCreateResponse(_BaseModel):
-    """Result of a successful ``POST /api/admin/users``.
+    """Result of a successful ``POST /api/admin/users`` or ``.../{id}/reset-link``.
 
     ``enrolment_token`` is the signed token the admin shares with the
     user. ``expires_at`` is epoch seconds. ``enrol_url`` is a
@@ -1841,6 +1914,33 @@ class AdminUserCreateResponse(_BaseModel):
     enrolment_token: str
     expires_at: int
     enrol_url: str
+
+
+class AdminUserSchema(_BaseModel):
+    """One account in an admin's list. Nothing of its password, vault or chats."""
+
+    id: int
+    username: str
+    role: AccountRole
+    created_at: datetime
+    last_login: datetime | None
+    locked_until: datetime | None = Field(
+        description="Locked after too many failed sign-ins until then; null when it is not."
+    )
+    disabled_at: datetime | None = Field(description="Since when it is disabled; null: in use.")
+
+
+class AdminUserListResponse(_BaseModel):
+    """Result of ``GET /api/admin/users``."""
+
+    users: list[AdminUserSchema]
+
+
+class AdminUserDisabledResponse(_BaseModel):
+    """Result of disabling an account or enabling it again."""
+
+    user_id: int
+    disabled: bool
 
 
 class AdminUserDeleteResponse(_BaseModel):

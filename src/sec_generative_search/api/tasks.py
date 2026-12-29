@@ -655,6 +655,13 @@ class TaskManager:
         logger.info("Cancel requested for task %s", task_id[:8])
         return True
 
+    def cancel_tasks_of(self, owner_id: int) -> int:
+        """Request cancellation of every unfinished task an account started (D65).
+
+        Returns how many. For an account that was disabled or deleted.
+        """
+        return sum(self.cancel_task(task.task_id) for task in self.list_tasks_for_owner(owner_id))
+
     def has_active_task(self) -> bool:
         """``True`` if any task is pending or running."""
         with self._lock:
