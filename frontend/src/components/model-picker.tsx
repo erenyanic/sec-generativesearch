@@ -3,7 +3,7 @@
 // ModelPicker — provider + model selection plus OpenRouter
 // upstream-routing hints for the RAG and Chat surfaces.
 //
-// Provider list comes from `GET /api/providers/` via the admin proxy.
+// Provider list comes from `GET /api/providers/`.
 // The same `supports_upstream_routing` capability flag the backend
 // relies on for its fail-closed guard drives the UI: the routing-hint
 // fields only render when the selected provider advertises the

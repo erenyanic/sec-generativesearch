@@ -2,9 +2,8 @@
 
 // User-tier login gate.
 //
-// Sits INSIDE `WelcomeGate` — operator authentication mints the admin
-// session cookie first; this component then layers per-user vault
-// unlock on top.
+// The one way into the app: a personal account (D1). Signing in also opens
+// the person's vault.
 //
 // Lifecycle
 // ---------
@@ -21,6 +20,9 @@
 //     data key and the vault, and hydrates the in-memory cache. The password
 //     React state is wiped the moment `loginUser` resolves. The form also
 //     comes back when the session ends while the page is open.
+//   - Signing out: says so until the server has confirmed it, and says when it
+//     did not, with a way to try again. Never the sign-in form, which would look
+//     like a sign-out (D130).
 //   - Unlocked: render children. The unlocked status is derived from
 //     the user-vault subscription at render time — no shadow state.
 //
@@ -44,6 +46,7 @@ import {
 } from "react";
 
 import { ApiError, loginParamsRequest } from "@/lib/api";
+import { onSignOutChange, signOutAgain, signOutState } from "@/lib/sign-out";
 import {
   isUnlocked,
   loginUser,
@@ -64,6 +67,32 @@ function getSnapshot(): boolean {
   return isUnlocked();
 }
 
+/** What went wrong, and a button to try the same again. */
+function TryAgain({
+  children,
+  onClick,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+}): JSX.Element {
+  return (
+    <main className="flex min-h-screen items-center justify-center px-6">
+      <div className="w-full max-w-md space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow">
+        <p className="text-sm text-slate-700" role="alert">
+          {children}
+        </p>
+        <button
+          type="button"
+          onClick={onClick}
+          className="w-full rounded bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+        >
+          Try again
+        </button>
+      </div>
+    </main>
+  );
+}
+
 export function LoginGate({ children }: LoginGateProps): JSX.Element {
   // Subscribe to vault state so a successful login (or sign-out from
   // AppShell) re-renders without prop drilling. The bool comes from
@@ -72,6 +101,12 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
     (listener) => subscribe(() => listener()),
     getSnapshot,
     () => false,
+  );
+
+  const signingOut = useSyncExternalStore(
+    onSignOutChange,
+    signOutState,
+    () => "none" as const,
   );
 
   const [probe, setProbe] = useState<ProbeStatus>("probing");
@@ -176,11 +211,24 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
     return <>{children}</>;
   }
 
-  if (probe === "probing") {
+  if (signingOut === "failed") {
+    return (
+      <TryAgain
+        onClick={() => {
+          void signOutAgain();
+        }}
+      >
+        The server did not confirm the sign-out, so you may still be signed in on
+        this browser.
+      </TryAgain>
+    );
+  }
+
+  if (signingOut === "running" || probe === "probing") {
     return (
       <div className="flex min-h-screen items-center justify-center">
         <p className="text-sm text-slate-500" role="status">
-          Checking authentication…
+          {signingOut === "running" ? "Signing out…" : "Checking authentication…"}
         </p>
       </div>
     );
@@ -188,24 +236,15 @@ export function LoginGate({ children }: LoginGateProps): JSX.Element {
 
   if (probe === "retry") {
     return (
-      <main className="flex min-h-screen items-center justify-center px-6">
-        <div className="w-full max-w-md space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow">
-          <p className="text-sm text-slate-700" role="alert">
-            {errorMessage}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setErrorMessage(null);
-              setProbe("probing");
-              setAttempt((count) => count + 1);
-            }}
-            className="w-full rounded bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
-          >
-            Try again
-          </button>
-        </div>
-      </main>
+      <TryAgain
+        onClick={() => {
+          setErrorMessage(null);
+          setProbe("probing");
+          setAttempt((count) => count + 1);
+        }}
+      >
+        {errorMessage}
+      </TryAgain>
     );
   }
 

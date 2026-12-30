@@ -21,9 +21,16 @@ The master key is the secret file `db_column_master_key` (setting `DB_COLUMN_MAS
 - If the file is lost for good, the organisation's provider keys have to be entered again, and nobody can sign in with their password any more: every person needs a new password and starts with an empty vault and without their earlier chats.
 - Do not replace the file on a running installation: the stored keys would no longer open, and the API would refuse to start. Changing the master key is a separate, planned operation.
 
+## How the parts are reached
+
+Only nginx is open to your network, on ports 80 and 443. It answers for everything on one address: it sends `/api/` and `/ws/` to the API, and every other address to the server that delivers the pages. The API, the page server and the database publish no port.
+
+- nginx finds the API again by itself after a restart, within about five seconds. Until then an answer can be `502`.
+- Failed sign-ins are limited to 20 a minute from one address, so nginx tells the API which address a caller has. It passes on the address it sees and nothing that the caller claims. If you put a load balancer or another proxy in front of nginx, everybody seems to come from that one address and shares its limit. On rootless Podman the same is true without one.
+
 ## The first admin
 
-Every person has their own account, with the role admin or user. The first admin is created on the server, once the stack is running:
+There is no shared key or password for the application. Every person has their own account, with the role admin or user, and nothing opens without one; programs use access tokens (operations guide, "Access tokens for machines"). The first admin is created on the server, once the stack is running:
 
 ```bash
 docker compose exec api sec-rag account first-admin <username> --url https://<your installation>

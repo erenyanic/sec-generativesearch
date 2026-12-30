@@ -3321,7 +3321,7 @@
     "securitySchemes": {
       "APIKeyHeader": {
         "in": "header",
-        "name": "X-Admin-Key",
+        "name": "X-Demo-Reset-Token",
         "type": "apiKey"
       }
     }
@@ -3376,11 +3376,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "List the access tokens of machines",
         "tags": [
           "admin-tokens"
@@ -3421,11 +3416,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Make an access token for a machine",
         "tags": [
           "admin-tokens"
@@ -3470,11 +3460,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Revoke an access token",
         "tags": [
           "admin-tokens"
@@ -3497,11 +3482,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "List the accounts",
         "tags": [
           "admin-users"
@@ -3542,11 +3522,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Mint an enrolment token for a fresh username",
         "tags": [
           "admin-users"
@@ -3591,11 +3566,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Delete a user row + their encrypted vault",
         "tags": [
           "admin-users"
@@ -3640,11 +3610,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Keep an account from signing in",
         "tags": [
           "admin-users"
@@ -3689,11 +3654,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Let a disabled account sign in again",
         "tags": [
           "admin-users"
@@ -3738,11 +3698,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Issue a one-time link to set a forgotten password again",
         "tags": [
           "admin-users"
@@ -3797,11 +3752,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Promote or demote an account",
         "tags": [
           "admin-users"
@@ -3846,11 +3796,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Clear the lockout state for a user",
         "tags": [
           "admin-users"
@@ -4714,11 +4659,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Clear every filing from both stores",
         "tags": [
           "filings"
@@ -4859,11 +4799,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "List ingested filings",
         "tags": [
           "filings"
@@ -4906,11 +4841,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Bulk delete filings by ticker / form_type filter",
         "tags": [
           "filings"
@@ -4953,11 +4883,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Delete filings by accession-number list",
         "tags": [
           "filings"
@@ -5003,11 +4928,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Delete a single filing",
         "tags": [
           "filings"
@@ -5053,11 +4973,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Get a single filing by accession number",
         "tags": [
           "filings"
@@ -5122,11 +5037,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Ingest filings for a single ticker",
         "tags": [
           "ingest"
@@ -5169,11 +5079,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Ingest filings for one or more tickers",
         "tags": [
           "ingest"
@@ -5196,11 +5101,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "List the signed-in account's ingestion tasks; every task for an admin",
         "tags": [
           "ingest"
@@ -5245,11 +5145,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Cancel a running task: one's own, or any for an admin",
         "tags": [
           "ingest"
@@ -5292,11 +5187,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Get a single task's status",
         "tags": [
           "ingest"
@@ -5321,11 +5211,6 @@
             "description": "Metrics extra not installed."
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "OpenMetrics exposition (an admin, or a metrics:read token)",
         "tags": [
           "metrics",
@@ -5349,11 +5234,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "List registered providers",
         "tags": [
           "providers",
@@ -5377,11 +5257,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Refresh the model catalogue overlay (admin only)",
         "tags": [
           "providers",
@@ -5405,11 +5280,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Passive provider health snapshot (admin only)",
         "tags": [
           "providers",
@@ -5453,11 +5323,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Validate a provider API key",
         "tags": [
           "providers",
@@ -5507,11 +5372,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "List a provider's catalogued models and pricing tiers",
         "tags": [
           "providers",
@@ -5555,11 +5415,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Run query-understanding and return an editable plan",
         "tags": [
           "rag",
@@ -5603,11 +5458,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Generate an answer for an approved QueryPlan (non-streaming)",
         "tags": [
           "rag",
@@ -5644,11 +5494,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Stream an answer for an approved QueryPlan via Server-Sent Events",
         "tags": [
           "rag",
@@ -5672,11 +5517,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Embedder load-state snapshot",
         "tags": [
           "resources",
@@ -5720,11 +5560,6 @@
             "description": "Validation Error"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Retrieve filing chunks for a natural-language query",
         "tags": [
           "search",
@@ -5811,11 +5646,6 @@
             "description": "Successful Response"
           }
         },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
         "summary": "Deployment status snapshot",
         "tags": [
           "status",

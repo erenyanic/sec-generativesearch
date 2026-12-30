@@ -84,10 +84,10 @@ describe("ChatPage — render cost while streaming (F30)", () => {
     let streams = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({ plan: SAMPLE_PLAN, provider: "openai", model: "gpt-test" }),
           { status: 200 },

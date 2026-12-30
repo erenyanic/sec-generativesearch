@@ -2,8 +2,7 @@
 
 // Dashboard — operator landing surface.
 //
-// Pulls `GET /api/status/` (the only read-tier endpoint exposed on the
-// admin proxy that requires no further set-up) and surfaces the
+// Pulls `GET /api/status/` and surfaces the
 // deployment-profile-dependent metadata operators most often need: the
 // embedder identity (the seal that ChromaDB enforces), the storage
 // filing count, and whether persistent credential storage is enabled.

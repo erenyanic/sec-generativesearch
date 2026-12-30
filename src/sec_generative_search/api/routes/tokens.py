@@ -16,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, Path
 
 from sec_generative_search.api.dependencies import (
-    admin_route_dependencies,
     get_machine_token_store,
     require_session,
 )
@@ -35,7 +34,7 @@ from sec_generative_search.database.sessions import Session
 __all__ = ["router"]
 
 
-router = APIRouter(dependencies=admin_route_dependencies())
+router = APIRouter()
 
 
 @router.post(

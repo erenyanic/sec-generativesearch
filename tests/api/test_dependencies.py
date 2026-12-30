@@ -1,6 +1,6 @@
 """Security tests for the dependency providers and resolver factory.
 
-The suite covers API/admin authentication, session cookie handling,
+The suite covers who counts as an admin, session cookie handling,
 provider-key header parsing, and resolver-chain precedence.
 """
 
@@ -47,41 +47,10 @@ def _request(*, headers: dict[str, str] | None = None, role: AccountRole | None 
 @pytest.mark.security
 class TestIsAdminRequest:
     @pytest.mark.decision("D28")
-    def test_without_an_admin_key_the_accounts_role_decides(self, monkeypatch) -> None:
-        monkeypatch.delenv("API_ADMIN_KEY", raising=False)
-        from sec_generative_search.config.settings import reload_settings
-
-        reload_settings()
+    def test_without_an_admin_key_the_accounts_role_decides(self) -> None:
         assert is_admin_request(_request()) is False
         assert is_admin_request(_request(role=AccountRole.USER)) is False
         assert is_admin_request(_request(role=AccountRole.ADMIN)) is True
-
-    def test_admin_key_required_and_provided(self, monkeypatch) -> None:
-        admin_secret = "super-admin-key-1234"  # pragma: allowlist secret
-        monkeypatch.setenv("API_ADMIN_KEY", admin_secret)
-        from sec_generative_search.config.settings import reload_settings
-
-        reload_settings()
-        key = {"X-Admin-Key": admin_secret}
-        assert is_admin_request(_request(headers=key, role=AccountRole.ADMIN)) is True
-        # The shared key is not a role.
-        assert is_admin_request(_request(headers=key, role=AccountRole.USER)) is False
-        assert is_admin_request(_request(headers=key)) is False
-
-    def test_admin_key_required_and_wrong(self, monkeypatch) -> None:
-        monkeypatch.setenv("API_ADMIN_KEY", "real-admin-key")  # pragma: allowlist secret
-        from sec_generative_search.config.settings import reload_settings
-
-        reload_settings()
-        request = _request(headers={"X-Admin-Key": "wrong"}, role=AccountRole.ADMIN)
-        assert is_admin_request(request) is False
-
-    def test_admin_key_required_and_missing(self, monkeypatch) -> None:
-        monkeypatch.setenv("API_ADMIN_KEY", "real-admin-key")  # pragma: allowlist secret
-        from sec_generative_search.config.settings import reload_settings
-
-        reload_settings()
-        assert is_admin_request(_request(role=AccountRole.ADMIN)) is False
 
 
 @pytest.mark.security
@@ -123,17 +92,9 @@ class TestRequestScopedResolverChain:
         request: Request,
         *,
         encrypted_store=None,
-        admin_key: str | None = None,
     ) -> None:
         """Wire a tiny stand-in app onto the request for the resolver."""
         request.app.state.encrypted_credential_store = encrypted_store
-        if admin_key is not None:
-            import os
-
-            os.environ["API_ADMIN_KEY"] = admin_key
-            from sec_generative_search.config.settings import reload_settings
-
-            reload_settings()
 
     def test_chain_falls_through_to_admin_env(self, monkeypatch) -> None:
         monkeypatch.setenv("OPENAI_API_KEY", "sk-admin-env-1234")  # pragma: allowlist secret
@@ -180,26 +141,17 @@ class TestRequestScopedResolverChain:
             def clear(self, *a, **kw) -> int:
                 return 0
 
-        admin_secret = "real-admin-key"  # pragma: allowlist secret
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
         # Non-admin request — encrypted tier MUST be skipped.
-        non_admin = _request(headers={"X-Admin-Key": admin_secret}, role=AccountRole.USER)
-        self._attach_state(
-            non_admin,
-            encrypted_store=StubEncrypted(),
-            admin_key=admin_secret,
-        )
+        non_admin = _request(headers={"X-Admin-Key": "any"}, role=AccountRole.USER)
+        self._attach_state(non_admin, encrypted_store=StubEncrypted())
         resolver = request_scoped_resolver(non_admin)
         assert resolver("openai") is None  # encrypted tier was skipped
 
         # Admin request — encrypted tier MUST be consulted.
-        admin = _request(headers={"X-Admin-Key": admin_secret}, role=AccountRole.ADMIN)
-        self._attach_state(
-            admin,
-            encrypted_store=StubEncrypted(),
-            admin_key=admin_secret,
-        )
+        admin = _request(role=AccountRole.ADMIN)
+        self._attach_state(admin, encrypted_store=StubEncrypted())
         resolver = request_scoped_resolver(admin)
         assert resolver("openai") == "sk-encrypted-admin"  # pragma: allowlist secret
 

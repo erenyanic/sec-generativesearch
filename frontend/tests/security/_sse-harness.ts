@@ -122,7 +122,7 @@ export function finalFrame(
 /**
  * Mirror of `ProviderListResponse` for tests that mount a page whose
  * `useEffect(listProviders)` would otherwise race the consumable
- * `pendingStreamingResponse` body. Use as the `/api/admin/providers/`
+ * `pendingStreamingResponse` body. Use as the `/api/providers/`
  * branch of a routed fetch mock.
  */
 export function emptyProvidersResponse(): Response {

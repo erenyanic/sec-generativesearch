@@ -1,7 +1,7 @@
 // Typed backend client (`src/lib/api.ts`).
 //
 // Asserts:
-//  - all calls route through /api/admin/* — never the raw backend URL
+//  - all calls route through /api/* — never the raw backend URL
 //  - non-2xx responses surface as ApiError without echoing input
 //  - request bodies are JSON-encoded; GETs carry no body
 //  - 204 No Content does not error on `.json()`
@@ -99,16 +99,19 @@ afterEach(() => {
 });
 
 describe("api client routing", () => {
-  it("routes every call through /api/admin/* (never the raw backend)", async () => {
+  it("[D31] sends every call to /api/* on the page's own origin", async () => {
     const { calls } = recordingFetch(
       new Response(JSON.stringify({}), { status: 200 }),
     );
     await getStatus();
     await listFilings({ ticker: "AAPL" });
     await registerEdgarIdentity({ name: "Doe", email: "d@example.com" });
-    for (const call of calls) {
-      expect(call.url.startsWith("/api/admin/")).toBe(true);
-    }
+    // The trailing slashes are the backend's: without one it answers a redirect.
+    expect(calls.map((call) => call.url)).toEqual([
+      "/api/status/",
+      "/api/filings/?ticker=AAPL",
+      "/api/session/edgar",
+    ]);
   });
 
   it("uses same-origin credentials and no-store cache for every request", async () => {
@@ -252,7 +255,7 @@ describe("api client error contract", () => {
       new Response(JSON.stringify({ filings: [], total: 0 }), { status: 200 }),
     );
     await listFilings();
-    expect(calls[0]?.url).toBe("/api/admin/filings/");
+    expect(calls[0]?.url).toBe("/api/filings/");
   });
 
   it("URL-encodes accession numbers in path parameters", async () => {
@@ -261,7 +264,7 @@ describe("api client error contract", () => {
     );
     await deleteFiling("0000320193-23-000077");
     expect(calls[0]?.url).toBe(
-      "/api/admin/filings/0000320193-23-000077",
+      "/api/filings/0000320193-23-000077",
     );
   });
 
@@ -270,12 +273,12 @@ describe("api client error contract", () => {
       new Response(JSON.stringify({ cleared: true }), { status: 200 }),
     );
     await clearEdgarIdentity();
-    expect(calls[0]?.url).toBe("/api/admin/session/edgar");
+    expect(calls[0]?.url).toBe("/api/session/edgar");
     expect(calls[0]?.init.method).toBe("DELETE");
     expect(calls[0]?.init.body).toBeUndefined();
   });
 
-  it("ingest add submits JSON body to /api/admin/ingest/add", async () => {
+  it("ingest add submits JSON body to /api/ingest/add", async () => {
     const { calls } = recordingFetch(
       new Response(
         JSON.stringify({
@@ -291,13 +294,13 @@ describe("api client error contract", () => {
       form_types: ["10-K"],
       count: 1,
     });
-    expect(calls[0]?.url).toBe("/api/admin/ingest/add");
+    expect(calls[0]?.url).toBe("/api/ingest/add");
     expect(calls[0]?.init.method).toBe("POST");
   });
 });
 
 describe("provider catalogue + validation", () => {
-  it("listProviders calls GET /api/admin/providers/", async () => {
+  it("listProviders calls GET /api/providers/", async () => {
     const { calls } = recordingFetch(
       new Response(
         JSON.stringify({ providers: [], total: 0 }),
@@ -305,7 +308,7 @@ describe("provider catalogue + validation", () => {
       ),
     );
     await listProviders();
-    expect(calls[0]?.url).toBe("/api/admin/providers/");
+    expect(calls[0]?.url).toBe("/api/providers/");
     expect(calls[0]?.init.method ?? "GET").toBe("GET");
   });
 
@@ -324,7 +327,7 @@ describe("provider catalogue + validation", () => {
     });
     expect(verdict.valid).toBe(true);
     const init = calls[0]?.init;
-    expect(calls[0]?.url).toBe("/api/admin/providers/validate");
+    expect(calls[0]?.url).toBe("/api/providers/validate");
     expect(init?.method).toBe("POST");
     const headers = new Headers(init?.headers as HeadersInit);
     expect(headers.get("X-Provider-Key-openai")).toBe("sk-LONGENOUGHKEY");
@@ -435,7 +438,7 @@ describe("planRagQuery", () => {
     const res = await planRagQuery({ query: "How did AAPL describe AI risk?" });
     expect(res.plan.tickers).toEqual(["AAPL"]);
     const init = calls[0]?.init;
-    expect(calls[0]?.url).toBe("/api/admin/rag/plan");
+    expect(calls[0]?.url).toBe("/api/rag/plan");
     expect(init?.method).toBe("POST");
     // The raw query MUST appear in the body — never on the URL.
     expect(calls[0]?.url).not.toContain("How did AAPL");
@@ -533,7 +536,7 @@ describe("streamRagAnswer", () => {
       string,
       RequestInit,
     ];
-    expect(url).toBe("/api/admin/rag/stream");
+    expect(url).toBe("/api/rag/stream");
     expect(url).not.toContain(SAMPLE_PLAN.raw_query);
     expect(init.method).toBe("POST");
     const headers = new Headers(init.headers as HeadersInit);
@@ -649,7 +652,7 @@ describe("streamRagAnswer", () => {
       string,
       RequestInit,
     ];
-    expect(url).toBe("/api/admin/rag/stream");
+    expect(url).toBe("/api/rag/stream");
     // History MUST NOT land on the URL.
     expect(url).not.toContain("previous");
     // Body is JSON; parse and pin the wire shape.
@@ -700,7 +703,7 @@ describe("auth client routing", () => {
       ),
     );
     await loginParamsRequest("user with spaces");
-    expect(calls[0]?.url).toBe("/api/admin/auth/login-params");
+    expect(calls[0]?.url).toBe("/api/auth/login-params");
     expect(calls[0]?.init.method).toBe("POST");
     expect(JSON.parse(String(calls[0]?.init.body))).toEqual({
       username: "user with spaces",
@@ -720,7 +723,7 @@ describe("auth client routing", () => {
       ),
     );
     await loginRequest({ username: "pat", auth_proof: "proof-bytes" });
-    expect(calls[0]?.url).toBe("/api/admin/auth/login");
+    expect(calls[0]?.url).toBe("/api/auth/login");
     expect(calls[0]?.init.method).toBe("POST");
     expect(calls[0]?.init.body).toBe(
       JSON.stringify({ username: "pat", auth_proof: "proof-bytes" }),
@@ -747,13 +750,11 @@ describe("auth client routing", () => {
       kdf_algo: "pbkdf2-sha256",
       pbkdf2_iterations: 600_000,
     });
-    // Not through the admin proxy: a new user has no operator session, and the
-    // rate limit must count each caller's own address (WI-2.1).
     expect(calls[0]?.url).toBe("/api/auth/enrol");
     expect(calls[0]?.init.method).toBe("POST");
   });
 
-  it("posts /api/auth/password and /api/auth/vault on the admin proxy", async () => {
+  it("posts /api/auth/password and /api/auth/vault", async () => {
     const { calls } = recordingFetch(
       new Response(JSON.stringify({ rotated: true }), { status: 200 }),
     );
@@ -766,8 +767,8 @@ describe("auth client routing", () => {
       pbkdf2_iterations: 600_000,
     });
     await updateVaultRequest({ ciphertext_vault: "c", replaces: "n" });
-    expect(calls[0]?.url).toBe("/api/admin/auth/password");
-    expect(calls[1]?.url).toBe("/api/admin/auth/vault");
+    expect(calls[0]?.url).toBe("/api/auth/password");
+    expect(calls[1]?.url).toBe("/api/auth/vault");
   });
 
   it("[D8] locks the vault on session_required, from a plain call and a stream", async () => {
@@ -788,16 +789,16 @@ describe("auth client routing", () => {
     }
   });
 
-  it("hits DELETE /api/admin/auth/session on sign-out", async () => {
+  it("hits DELETE /api/auth/session on sign-out", async () => {
     const { calls } = recordingFetch(
       new Response(JSON.stringify({ cleared: true }), { status: 200 }),
     );
     await signOutRequest();
-    expect(calls[0]?.url).toBe("/api/admin/auth/session");
+    expect(calls[0]?.url).toBe("/api/auth/session");
     expect(calls[0]?.init.method).toBe("DELETE");
   });
 
-  it("admin user-management routes go through /api/admin/admin/users/*", async () => {
+  it("admin user-management routes go through /api/admin/users/*", async () => {
     const { calls } = recordingFetch(
       new Response(
         JSON.stringify({
@@ -811,7 +812,7 @@ describe("auth client routing", () => {
       ),
     );
     await createUserEnrolment({ username: "pat" });
-    expect(calls[0]?.url).toBe("/api/admin/admin/users");
+    expect(calls[0]?.url).toBe("/api/admin/users");
     expect(calls[0]?.init.method).toBe("POST");
   });
 
@@ -824,9 +825,9 @@ describe("auth client routing", () => {
     );
     await deleteUserEnrolment(42);
     await unlockUserEnrolment(42);
-    expect(calls[0]?.url).toBe("/api/admin/admin/users/42");
+    expect(calls[0]?.url).toBe("/api/admin/users/42");
     expect(calls[0]?.init.method).toBe("DELETE");
-    expect(calls[1]?.url).toBe("/api/admin/admin/users/42/unlock");
+    expect(calls[1]?.url).toBe("/api/admin/users/42/unlock");
     expect(calls[1]?.init.method).toBe("POST");
   });
 

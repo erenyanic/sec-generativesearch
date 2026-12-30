@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 
-from sec_generative_search.api.dependencies import get_embedder, verify_api_key
+from sec_generative_search.api.dependencies import get_embedder
 from sec_generative_search.api.schemas import GpuStatusResponse
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.providers.base import BaseEmbeddingProvider
@@ -37,7 +37,7 @@ from sec_generative_search.providers.local import LocalEmbeddingProvider
 __all__ = ["router"]
 
 
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 def _build_status(embedder: BaseEmbeddingProvider) -> GpuStatusResponse:

@@ -4,7 +4,7 @@
 # Four services and two start-up jobs, two private networks, two durable volumes:
 #
 #   nginx (edge, :80/:443)  --/api/, /ws/-->  api       (FastAPI, internal :8000)
-#                           --/, /api/admin/->  frontend (Next.js, internal :3000)
+#                           --/-->            frontend  (Next.js, internal :3000)
 #   api  --backend network-->  postgres  (PostgreSQL, internal :5432)
 #   db-roles  --local socket-->  postgres  (the database roles, then exits)
 #   migrate   --backend network-->  postgres  (the schema migrations, then exits)
@@ -18,7 +18,7 @@
 #   - The api service runs a SINGLE replica: the in-process TaskManager mints
 #     task IDs in-process, so a second replica orphans them.
 #   - Only nginx publishes host ports; api + frontend stay on the internal
-#     network (the browser reaches the backend only through the Next proxy).
+#     network (the browser reaches both through nginx, on one origin).
 #   - PostgreSQL publishes no port, ever. It is on the `backend` network, which
 #     has no route out and which only the api and the migrate job join.
 #   - Only the migrate job changes the schema, as the owner role; the api reads
@@ -83,9 +83,8 @@ services:
   # -----------------------------------------------------------------------
   # One-shot job on every `up`: the three database roles and their passwords
   # (postgres/). It reaches the server over the shared socket and has no network.
-  # After changing a password file, recreate what reads it, and nginx, which looks up
-  # the api's address only when it starts:
-  #   docker compose -f deploy/docker-compose.yml up -d --force-recreate db-roles api nginx
+  # After changing a password file, recreate what reads it:
+  #   docker compose -f deploy/docker-compose.yml up -d --force-recreate db-roles api
   # -----------------------------------------------------------------------
   db-roles:
     image: *postgres_image
@@ -145,13 +144,12 @@ services:
       DB_HOST: postgres
       DB_PASSWORD_FILE: /run/secrets/db_app_password
       # Trusted-proxy set for uvicorn's --proxy-headers. MUST be a bounded
-      # CIDR and MUST NEVER be "*": with "*" uvicorn trusts the LEFTMOST
-      # X-Forwarded-For entry, which nginx leaves client-controlled (it appends
-      # the real peer to the right), letting any caller rotate the per-IP
-      # rate-limit key at will. Bounded, uvicorn walks the chain from the right
-      # and returns the first untrusted host — the real client. This value is
-      # exactly the `sec_gs` subnet pinned under `networks:` below; change both
-      # together if the range collides with an existing network.
+      # CIDR and MUST NEVER be "*": with "*" uvicorn believes the header from
+      # anyone who reaches it, so a caller past nginx could make up an address
+      # per request and get round the rate limits that count by address. nginx
+      # sends the caller's own address alone. This value is exactly the
+      # `sec_gs` subnet pinned under `networks:` below; change both together if
+      # the range collides with an existing network.
       FORWARDED_ALLOW_IPS: 10.201.7.0/24
       # Embed on the reserved GPU or fail loudly: "auto" would silently fall
       # back to the CPU if CUDA were unusable (e.g. a driver mismatch).
@@ -206,7 +204,8 @@ services:
       - backend
 
   # -----------------------------------------------------------------------
-  # Next.js SPA — stateless, keyless. Reaches the API server-side only.
+  # Next.js SPA — serves the pages with their per-request CSP nonce. Stateless,
+  # keyless, no settings; it never calls the API, the browser does.
   # -----------------------------------------------------------------------
   frontend:
     build:
@@ -214,13 +213,9 @@ services:
       dockerfile: ../deploy/Dockerfile.frontend
     image: sec-gs-frontend:local
     restart: unless-stopped
-    environment:
-      # Server-side base URL the Next admin proxy forwards to. NEVER NEXT_PUBLIC_*
-      # (that would reach the browser).
-      SEC_API_BASE_URL: http://api:8000
     expose:
       - "3000"
-    # Not on the api: it is asked per request, and postgres waits for this service.
+    # Not on the api: postgres waits for this service.
     networks:
       - sec_gs
 
@@ -236,8 +231,14 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      # The image reads its name server into NGINX_LOCAL_RESOLVERS and fills the
+      # template in with it, and with no other variable. Docker and Podman use
+      # different addresses for theirs.
+      NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
+      NGINX_ENVSUBST_FILTER: ^NGINX_LOCAL_RESOLVERS$$
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/nginx.conf:/etc/nginx/templates/default.conf.template:ro
       # TLS material — operator-supplied, never committed.
       - ./certs:/etc/nginx/certs:ro
     depends_on:
@@ -250,7 +251,7 @@ networks:
   sec_gs:
     driver: bridge
     # Subnet is PINNED so the API's FORWARDED_ALLOW_IPS can name exactly the
-    # peers allowed to set X-Forwarded-For (nginx + the Next frontend proxy).
+    # peers allowed to set X-Forwarded-For (nginx; the frontend shares its network).
     # A Docker-assigned subnet would be unpredictable and force the wildcard
     # this deployment must never use. Keep in lockstep with
     # `services.api.environment.FORWARDED_ALLOW_IPS`.

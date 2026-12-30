@@ -15,7 +15,6 @@ from sec_generative_search import __version__
 from sec_generative_search.api.dependencies import (
     get_registry,
     is_admin_request,
-    verify_api_key,
 )
 from sec_generative_search.api.schemas import StatusResponse
 from sec_generative_search.config.settings import get_settings
@@ -24,7 +23,7 @@ from sec_generative_search.database import MetadataRegistry
 __all__ = ["router"]
 
 
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 @router.get(

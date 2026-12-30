@@ -19,6 +19,7 @@ contract:
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from collections.abc import Iterator
@@ -26,6 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
 from sec_generative_search.config.settings import reload_settings
@@ -369,79 +371,43 @@ class TestGetFiling:
 
 
 # ---------------------------------------------------------------------------
-# Destructive-tier tests
+# Destructive routes
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.security
-class TestDeleteFilingAuthGate:
-    """The destructive routes MUST require both API_KEY and API_ADMIN_KEY."""
+@pytest.mark.decision("D1", "D3")
+class TestOnlyAdminsDelete:
+    """Filings are shared: a delete removes one for everybody."""
 
-    def test_blocked_at_read_tier_when_only_api_key_supplied(self, filings_app_factory) -> None:
-        records = [_record(accession="0000320193-23-000077")]
-        app, _registry, store = filings_app_factory(
-            records=records,
-            env={
-                "API_KEY": "shared-team-key",  # pragma: allowlist secret
-                "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        client = signed_in(app, AccountRole.ADMIN)
+    _ACCESSION = "0000320193-23-000077"
+    _REQUESTS = (
+        ("DELETE", f"/api/filings/{_ACCESSION}", None),
+        ("POST", "/api/filings/delete-by-ids", {"accession_numbers": [_ACCESSION]}),
+        ("POST", "/api/filings/bulk-delete", {"ticker": "AAPL"}),
+        ("DELETE", "/api/filings/?confirm=true", None),
+    )
 
-        # No headers — read tier rejects first (401, not 403).
-        response = client.delete("/api/filings/0000320193-23-000077")
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-        assert store.deleted_single == []
+    @pytest.mark.parametrize(("method", "path", "body"), _REQUESTS)
+    def test_a_user_is_refused_and_nothing_is_deleted(
+        self, filings_app_factory, method: str, path: str, body: dict | None
+    ) -> None:
+        app, _registry, store = filings_app_factory(records=[_record(accession=self._ACCESSION)])
+        untouched = copy.deepcopy(vars(store))
+        nobody = TestClient(app, base_url="https://testserver")
+        # The shared keys of old make neither of them an admin.
+        keys = {"X-API-Key": "any", "X-Admin-Key": "any"}
+        for client, status, error in (
+            (nobody, 401, "session_required"),
+            (signed_in(app), 403, "admin_required"),
+        ):
+            r = client.request(method, path, json=body, headers=keys)
+            assert (r.status_code, r.json()["error"]) == (status, error)
+        assert vars(store) == untouched
 
-        # API key only — admin tier rejects.
-        response = client.delete(
-            "/api/filings/0000320193-23-000077",
-            headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 403
-        assert response.json()["error"] == "admin_required"
-        assert store.deleted_single == []
-
-    def test_admin_key_only_still_blocked_at_read_tier(self, filings_app_factory) -> None:
-        records = [_record(accession="0000320193-23-000077")]
-        app, _registry, _store = filings_app_factory(
-            records=records,
-            env={
-                "API_KEY": "shared-team-key",  # pragma: allowlist secret
-                "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        client = signed_in(app, AccountRole.ADMIN)
-        # X-Admin-Key alone surfaces 401 (not 403) — order is load-bearing.
-        response = client.delete(
-            "/api/filings/0000320193-23-000077",
-            headers={
-                "X-Admin-Key": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_both_headers_pass_through(self, filings_app_factory) -> None:
-        records = [_record(accession="0000320193-23-000077")]
-        app, _registry, store = filings_app_factory(
-            records=records,
-            env={
-                "API_KEY": "shared-team-key",  # pragma: allowlist secret
-                "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        client = signed_in(app, AccountRole.ADMIN)
-        response = client.delete(
-            "/api/filings/0000320193-23-000077",
-            headers={
-                "X-API-Key": "shared-team-key",  # pragma: allowlist secret
-                "X-Admin-Key": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        assert response.status_code == 200
-        assert store.deleted_single == ["0000320193-23-000077"]
+        r = signed_in(app, AccountRole.ADMIN).request(method, path, json=body)
+        assert r.status_code == 200, r.text
+        assert vars(store) != untouched
 
 
 class TestDeleteFiling:

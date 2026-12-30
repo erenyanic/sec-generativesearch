@@ -312,23 +312,26 @@ class TestErrorEnvelope:
 
 
 @pytest.mark.security
-class TestOpenAPIGating:
-    def test_docs_available_without_api_key(self, api_client: TestClient) -> None:
-        response = api_client.get("/docs")
-        # With no API key configured, the docs endpoints stay exposed.
-        assert response.status_code == 200
+@pytest.mark.decision("D1")
+class TestApiDescription:
+    def test_only_an_admin_gets_the_schema(
+        self, api_client: TestClient, user_client: TestClient, admin_client: TestClient
+    ) -> None:
+        path = "/api/openapi.json"
+        assert [c.get(path).status_code for c in (api_client, user_client)] == [401, 403]
+        answer = admin_client.get(path)
+        assert answer.status_code == 200
+        assert answer.headers["cache-control"] == "no-store"
+        assert "/api/search" in answer.json()["paths"]
 
-    def test_openapi_schema_available_without_api_key(self, api_client: TestClient) -> None:
-        response = api_client.get("/openapi.json")
-        assert response.status_code == 200
-        assert "openapi" in response.json()
-
-    def test_docs_disabled_when_api_key_set(self, api_client_factory) -> None:
-        client = api_client_factory(API_KEY="rotated-test-key")  # pragma: allowlist secret
-        # Docs / Redoc / openapi.json all 404 when auth is enabled.
-        for path in ("/docs", "/redoc", "/openapi.json"):
-            response = client.get(path)
-            assert response.status_code == 404, f"{path} leaked when API_KEY set"
+    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+    def test_fastapis_own_pages_are_off_for_everybody(
+        self, api_client: TestClient, admin_client: TestClient, path: str
+    ) -> None:
+        for client in (api_client, admin_client):
+            answer = client.get(path)
+            assert answer.status_code == 404
+            assert "detail" not in answer.json()  # the product's envelope, not Starlette's
 
 
 @pytest.mark.security
@@ -478,7 +481,7 @@ class TestOriginCheck:
     _ALLOWED = (
         {},  # not a browser
         {"Sec-Fetch-Site": "same-origin", "Origin": "https://testserver"},
-        # Behind the Next.js proxy, which changes Host.
+        # Behind a proxy that changes Host, as `next dev` does.
         {"Sec-Fetch-Site": "same-origin", "Origin": "https://sec.example.com"},
         {"Sec-Fetch-Site": "none"},
         {"Origin": "https://testserver"},
@@ -544,7 +547,7 @@ class TestSinglePolicyResolution:
 @pytest.mark.security
 class TestInsecureTransportWarning:
     """The one-shot insecure-transport warning. It fires exactly once when
-    authenticated traffic arrives over plain HTTP, and stays silent otherwise."""
+    traffic arrives over plain HTTP, and stays silent otherwise."""
 
     @staticmethod
     def _spy_warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
@@ -559,26 +562,17 @@ class TestInsecureTransportWarning:
         return recorded
 
     def test_warns_once_over_plain_http_when_auth_enabled(
-        self, api_client_factory, monkeypatch: pytest.MonkeyPatch
+        self, api_client, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         recorded = self._spy_warnings(monkeypatch)
-        client = api_client_factory(API_KEY="rotated-test-key")  # pragma: allowlist secret
         for _ in range(3):
-            client.get("/api/health", headers={"X-Forwarded-Proto": "http"})
+            api_client.get("/api/health", headers={"X-Forwarded-Proto": "http"})
         insecure = [m for m in recorded if "Insecure transport detected" in m]
         assert len(insecure) == 1  # one-shot across the three probes
 
-    def test_silent_over_https(self, api_client_factory, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_silent_over_https(self, api_client, monkeypatch: pytest.MonkeyPatch) -> None:
         recorded = self._spy_warnings(monkeypatch)
-        client = api_client_factory(API_KEY="rotated-test-key")  # pragma: allowlist secret
-        client.get("/api/health", headers={"X-Forwarded-Proto": "https"})
-        assert not [m for m in recorded if "Insecure transport detected" in m]
-
-    def test_silent_when_no_auth_configured(
-        self, api_client, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Local dev: no API key / admin key / EDGAR-session requirement,
-        # so plain HTTP is expected and MUST NOT warn.
-        recorded = self._spy_warnings(monkeypatch)
-        api_client.get("/api/health", headers={"X-Forwarded-Proto": "http"})
+        # Without the header nothing in front of the API said how the caller came.
+        for headers in ({"X-Forwarded-Proto": "https"}, {}):
+            api_client.get("/api/health", headers=headers)
         assert not [m for m in recorded if "Insecure transport detected" in m]

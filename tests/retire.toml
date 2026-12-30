@@ -535,6 +535,186 @@ decision = "D002"
 step = "2"
 work_item = "WI-2.2"
 
+[[retire]]
+test = "tests/api/test_admin_users.py::TestAdminTierGuard"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_catalogue_refresh.py::TestRefreshAuthGate::test_admin_key_only_surfaces_401_not_403"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_catalogue_refresh.py::TestRefreshAuthGate::test_api_key_only_is_forbidden"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_catalogue_refresh.py::TestRefreshAuthGate::test_both_keys_pass"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_catalogue_refresh.py::TestRefreshAuthGate::test_no_keys_rejected"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_dependencies.py::TestIsAdminRequest::test_admin_key_required_and_missing"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_dependencies.py::TestIsAdminRequest::test_admin_key_required_and_provided"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_dependencies.py::TestIsAdminRequest::test_admin_key_required_and_wrong"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_filings.py::TestDeleteFilingAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_machine_tokens.py::TestBesideTheSharedKeys"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_metrics.py::TestMetricsAuthGate::test_admin_key_only_surfaces_401_not_403"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_metrics.py::TestMetricsAuthGate::test_api_key_only_is_forbidden"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_metrics.py::TestMetricsAuthGate::test_both_keys_pass"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_metrics.py::TestMetricsAuthGate::test_no_keys_rejected_when_configured"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_middleware.py::TestInsecureTransportWarning::test_silent_when_no_auth_configured"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_middleware.py::TestOpenAPIGating"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_provider_health.py::TestProviderHealthAuthGate::test_admin_key_only_surfaces_401_not_403"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_provider_health.py::TestProviderHealthAuthGate::test_api_key_only_is_forbidden"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_provider_health.py::TestProviderHealthAuthGate::test_both_keys_pass"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_provider_health.py::TestProviderHealthAuthGate::test_no_keys_rejected_when_configured"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_providers.py::TestListProvidersAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_providers.py::TestProviderModelsAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_providers.py::TestValidateRouteAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_rag_plan.py::TestRagPlanAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_rag_query.py::TestRagQueryAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_rag_stream.py::TestRagStreamAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_resources.py::TestResourcesAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_search.py::TestSearchAuthGate"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/api/test_websocket.py::TestApiKeyHandshake"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
+[[retire]]
+test = "tests/config/test_settings.py::TestApiSettings::test_empty_string_api_key_becomes_none"
+decision = "D001"
+step = "2"
+work_item = "WI-2.9"
+
 [[moved]]
 from = "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_database_error_carries_no_piece_of_the_key"
 to = "tests/config/test_settings.py::TestValidationErrorsNeverEchoConfiguredValues::test_value_and_file_error_carries_no_piece_of_the_value"
@@ -669,3 +849,128 @@ work_item = "WI-2.4"
 from = "tests/api/test_security_cross_cutting.py::TestValidateRoutePerIpRateLimit::test_per_ip_bucket_fires_when_per_session_permissive"
 to = "tests/api/test_rate_limits.py::TestAccountLimit::test_the_address_does_not_matter"
 work_item = "WI-2.4"
+
+[[moved]]
+from = "tests/api/test_auth_tiers.py::TestNonAsciiCredentialIsAPlainMismatch::test_api_key_tier_is_an_audited_401"
+to = "tests/core/test_security.py::TestNonAsciiCredentialIsAPlainMismatch::test_a_non_ascii_value_never_raises"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_auth_tiers.py::TestNonAsciiCredentialIsAPlainMismatch::test_admin_tier_is_an_audited_403"
+to = "tests/core/test_security.py::TestNonAsciiCredentialIsAPlainMismatch::test_a_non_ascii_value_never_raises"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_auth_tiers.py::TestNonAsciiCredentialIsAPlainMismatch::test_both_tiers_compare_through_secure_compare"
+to = "tests/core/test_security.py::TestNonAsciiCredentialIsAPlainMismatch::test_it_compares_in_constant_time"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_auth_tiers.py::TestNonAsciiCredentialIsAPlainMismatch::test_only_core_security_calls_compare_digest"
+to = "tests/core/test_security.py::TestNonAsciiCredentialIsAPlainMismatch::test_only_core_security_calls_compare_digest"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_admin_users.py::TestTheRoleIsReadOnEveryRequest::test_both_shared_keys_do_not_make_a_user_an_admin"
+to = "tests/api/test_admin_users.py::TestTheRoleIsReadOnEveryRequest::test_nobody_but_an_admin_invites"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > api client error contract > ingest add submits JSON body to /api/admin/ingest/add"
+to = "frontend/tests/security/api-client.test.ts > api client error contract > ingest add submits JSON body to /api/ingest/add"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > api client routing > routes every call through /api/admin/* (never the raw backend)"
+to = "frontend/tests/security/api-client.test.ts > api client routing > [D31] sends every call to /api/* on the page's own origin"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > auth client routing > admin user-management routes go through /api/admin/admin/users/*"
+to = "frontend/tests/security/api-client.test.ts > auth client routing > admin user-management routes go through /api/admin/users/*"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > auth client routing > hits DELETE /api/admin/auth/session on sign-out"
+to = "frontend/tests/security/api-client.test.ts > auth client routing > hits DELETE /api/auth/session on sign-out"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > auth client routing > posts /api/auth/password and /api/auth/vault on the admin proxy"
+to = "frontend/tests/security/api-client.test.ts > auth client routing > posts /api/auth/password and /api/auth/vault"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/api-client.test.ts > provider catalogue + validation > listProviders calls GET /api/admin/providers/"
+to = "frontend/tests/security/api-client.test.ts > provider catalogue + validation > listProviders calls GET /api/providers/"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/edgar-identity-card.test.tsx > EdgarIdentityCard > clear hits DELETE /api/admin/session/edgar and wipes the vault slot"
+to = "frontend/tests/security/edgar-identity-card.test.tsx > EdgarIdentityCard > clear hits DELETE /api/session/edgar and wipes the vault slot"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/enrol-page.test.tsx > EnrolPage — reachable by a new user > [D1] shows the form without the operator screen and asks the server nothing"
+to = "frontend/tests/security/enrol-page.test.tsx > EnrolPage — reachable by a new user > [D1] shows the form to somebody without an account and asks the server nothing"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/middleware-matcher.test.ts > middleware matcher skips only /_next/static/ build assets > covers pages, the disabled image optimizer and the admin proxy"
+to = "frontend/tests/security/middleware-matcher.test.ts > middleware matcher skips only /_next/static/ build assets > covers pages and the disabled image optimizer"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/pages.test.tsx > DashboardPage > loads /api/admin/status/ and renders the snapshot"
+to = "frontend/tests/security/pages.test.tsx > DashboardPage > loads /api/status/ and renders the snapshot"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/pages.test.tsx > FilingsPage > opens a confirmation dialog before deleting"
+to = "frontend/tests/security/filings-page.test.tsx > FilingsPage > [D3] an admin deletes one filing, after a question whose safe answer has the focus"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/pages.test.tsx > FilingsPage > renders the filings list from /api/admin/filings/"
+to = "frontend/tests/security/filings-page.test.tsx > FilingsPage > [D3] shows an ordinary user the list and no way to delete"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/pages.test.tsx > IngestPage > submits to /api/admin/ingest/add for a single ticker"
+to = "frontend/tests/security/pages.test.tsx > IngestPage > submits to /api/ingest/add for a single ticker"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/pages.test.tsx > IngestPage > submits to /api/admin/ingest/batch for multiple tickers"
+to = "frontend/tests/security/pages.test.tsx > IngestPage > submits to /api/ingest/batch for multiple tickers"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/rag-page.test.tsx > RagPage — planning > submits the query to /api/admin/rag/plan via POST body (never the URL)"
+to = "frontend/tests/security/rag-page.test.tsx > RagPage — planning > submits the query to /api/rag/plan via POST body (never the URL)"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestAdminKeyOnlyProbe::test_no_header_returns_401_not_403"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_no_unlisted_route_is_unauthenticated"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestAdminKeyOnlyProbe::test_admin_key_only_returns_401_not_403"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_the_old_shared_keys_open_nothing_and_are_asked_for_nowhere"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestAdminKeyOnlyProbe::test_api_key_only_returns_403_admin_required"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_an_admin_route_refuses_a_user"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_every_admin_route_runs_api_key_before_admin_key"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_no_unlisted_route_is_unauthenticated"
+work_item = "WI-2.9"
+
+[[moved]]
+from = "frontend/tests/security/app-shell.test.tsx > AppShell sign-out > [D130] says so when the server did not confirm, and lets the person retry"
+to = "frontend/tests/security/sign-out.test.tsx > signing out > [D130] Sign out says when it failed, and tries the same again"
+work_item = "WI-2.9"

@@ -10,10 +10,7 @@ in-process scheduler.
 
 Security contract:
 
-    - **Admin-gated (rule A).** The router wires
-      ``admin_route_dependencies()`` = ``[verify_api_key, verify_admin_key]``
-      in that order, so an admin-key-only request surfaces ``401`` (read tier
-      first), never ``403``.
+    - **Admin only (rule A)**, by the route policy table.
     - **Content-free response (rule L).** The success body is an explicit
       allow-list lift of :class:`CatalogueRefreshReport` — source key, public
       metadata URL, and aggregate counts only.  The report's ``overlay_path``
@@ -39,7 +36,6 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from sec_generative_search.api.dependencies import admin_route_dependencies
 from sec_generative_search.api.errors import http_error
 from sec_generative_search.api.schemas import CatalogueRefreshResponse
 from sec_generative_search.config.settings import get_settings
@@ -54,7 +50,7 @@ __all__ = ["router"]
 logger = get_logger(__name__)
 
 
-router = APIRouter(dependencies=admin_route_dependencies())
+router = APIRouter()
 
 
 @router.post(

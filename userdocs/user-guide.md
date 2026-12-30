@@ -38,7 +38,7 @@ The Chat page keeps your conversations, so you can go on with one later or on an
 
 ## What you can do
 
-Everybody with an account can search, ask questions, add filings, and follow and cancel the ingests they started themselves. An admin can also delete filings, invite and manage people on the Admin page, refresh the model catalogue, and see and cancel everybody's ingests, including which companies they cover.
+Everybody with an account can search, ask questions, add filings, and follow and cancel the ingests they started themselves. An admin can also delete filings (one, or several ticked on the Filings page; a deleted filing is gone for everybody until somebody adds it again), invite and manage people on the Admin page, refresh the model catalogue, and see and cancel everybody's ingests, including which companies they cover.
 
 If your role changes, it takes effect at once; you do not have to sign in again.
 

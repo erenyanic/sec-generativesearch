@@ -11,9 +11,12 @@
 #                               database dump and no log, in any form.
 #   2. Boot refusal           — without the column master key the API exits
 #                               before uvicorn serves, naming the setting.
-#   3. Docs 404 under API_KEY — /docs, /redoc and /openapi.json are 404 (in
-#                               the unified error envelope) when API_KEY is
-#                               set, and 200 when it is not.
+#   3. Personal accounts only — the first admin, made with the image's own
+#                               `sec-rag account first-admin`, signs in and
+#                               reads the API's schema; nobody else does, the
+#                               shared keys of earlier versions included.
+#                               /docs, /redoc and /openapi.json are 404 (in
+#                               the unified error envelope) for everybody.
 #   4. 429 header set         — a rate-limited response still carries the
 #                               full SecurityHeadersMiddleware header set
 #                               plus Retry-After (SecurityHeaders sits
@@ -67,7 +70,8 @@ SECRETS_DIR="${WORK_DIR}/secrets"
 "${DEPLOY_DIR}/create-secrets.sh" "${SECRETS_DIR}" >/dev/null
 MASTER_KEY="$(cat "${SECRETS_DIR}/db_column_master_key")"
 PROVIDER_KEY="sk-smoke-$(openssl rand -hex 24)"
-API_KEY_VALUE="$(openssl rand -hex 24)"
+# What the shared keys looked like, to show that they open nothing.
+OLD_KEY="$(openssl rand -hex 24)"
 
 PASSES=0
 FAILURES=0
@@ -113,7 +117,7 @@ CONTAINER_LOG=""
 
 cleanup() {
     local name
-    for name in stored refuse docs-on docs-off rate migrate postgres; do
+    for name in stored refuse accounts rate migrate postgres; do
         "${ENGINE}" stop "${PREFIX}-${name}" >/dev/null 2>&1 || true
     done
     wait
@@ -142,6 +146,11 @@ start_api() {
 with_master_key=(
     -v "$(secret db_column_master_key)"
     -e DB_COLUMN_MASTER_KEY_FILE=/run/secrets/db_column_master_key
+)
+
+with_pepper=(
+    -v "$(secret api_auth_pepper)"
+    -e API_AUTH_PEPPER_FILE=/run/secrets/api_auth_pepper
 )
 
 # stop_api <name> — stop it and wait until it is gone, so the port is free.
@@ -324,17 +333,67 @@ check_contains "refusal names DB_COLUMN_MASTER_KEY_FILE" \
     "${REFUSE_OUTPUT}" "DB_COLUMN_MASTER_KEY_FILE"
 
 # ==========================================================================
-# Probe 3 — docs surfaces 404 under API_KEY (and 200 without it)
+# Probe 3 — personal accounts are the only way in
 # ==========================================================================
-banner "3. Docs endpoints 404 with API_KEY set"
+banner "3. Personal accounts only; no docs pages"
 
-start_api docs-on "${with_master_key[@]}" -e API_KEY="${API_KEY_VALUE}"
+# Configured as an earlier version would have been: the settings are gone.
+start_api accounts "${with_master_key[@]}" "${with_pepper[@]}" \
+    -e API_KEY="${OLD_KEY}" -e API_ADMIN_KEY="${OLD_KEY}"
 wait_for_health
 
+SCHEMA=/api/openapi.json
+check "GET ${SCHEMA} is 401 for nobody" "$(status_of "${SCHEMA}")" "401"
+check "GET ${SCHEMA} is 401 with the shared keys of old" \
+    "$(status_of "${SCHEMA}" -H "X-API-Key: ${OLD_KEY}" -H "X-Admin-Key: ${OLD_KEY}")" "401"
+
+# The first admin, as an installer makes one. The link goes to the next step on its
+# standard input and is not shown.
+LINK="$("${ENGINE}" exec -u appuser "${PREFIX}-accounts" \
+    sec-rag account first-admin smoke-admin --url "${BASE_URL}" \
+    | grep -Eo 'http://[^[:space:]]+/enrol#token=[^[:space:]]+' || true)"
+# The browser's part: the server sees a proof and locked values, never a password, so
+# random bytes of the right shape stand in for them. Prints the session cookie.
+COOKIE="$(printf '%s' "${LINK#*#token=}" | "${ENGINE}" exec -i -u appuser "${PREFIX}-accounts" \
+    python -c '
+import base64, json, os, sys, urllib.request
+
+def text(value):
+    return base64.urlsafe_b64encode(value).rstrip(b"=").decode()
+
+def post(path, body):
+    request = urllib.request.Request(
+        "http://127.0.0.1:8000/api/auth/" + path,
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    return urllib.request.urlopen(request)
+
+proof = text(os.urandom(32))
+post("enrol", {
+    "token": sys.stdin.read(),
+    "salt_m": text(os.urandom(16)),
+    "auth_proof": proof,
+    "ciphertext_vault": text(b"\x01" + os.urandom(60)),
+    "locked_data_key": text(b"\x01" + os.urandom(60)),
+    "kdf_algo": "pbkdf2-sha256",
+    "pbkdf2_iterations": 600000,
+})
+answer = post("login", {"username": "smoke-admin", "auth_proof": proof})
+print(answer.headers["Set-Cookie"].partition(";")[0])
+' || true)"
+if [ -n "${COOKIE}" ]; then
+    pass "the first admin enrols and signs in"
+else
+    fail "the first admin enrols and signs in"
+fi
+check "GET ${SCHEMA} is 200 for a signed-in admin" \
+    "$(status_of "${SCHEMA}" -H "Cookie: ${COOKIE}")" "200"
+
 for path in /docs /redoc /openapi.json; do
-    check "GET ${path} is 404 (unauthenticated)" "$(status_of "${path}")" "404"
-    check "GET ${path} is 404 (with a valid API key)" \
-        "$(status_of "${path}" -H "X-API-Key: ${API_KEY_VALUE}")" "404"
+    check "GET ${path} is 404 for nobody" "$(status_of "${path}")" "404"
+    check "GET ${path} is 404 for an admin" \
+        "$(status_of "${path}" -H "Cookie: ${COOKIE}")" "404"
 done
 
 # The 404 must use the unified {error,message,details,hint} envelope, not
@@ -345,20 +404,10 @@ check_contains "404 body uses the unified error envelope" "${DOCS_BODY}" '"error
 check_absent "404 body does not leak Starlette's raw detail shape" \
     "${DOCS_BODY}" '"detail"'
 
-stop_api docs-on
-
-# Control run: the same image with API_KEY unset must SERVE the docs.  Without
-# this differential the 404s above would also pass on a broken server.
-banner "3b. Control: docs served when API_KEY is unset"
-
-start_api docs-off "${with_master_key[@]}"
-wait_for_health
-
-for path in /docs /redoc /openapi.json; do
-    check "GET ${path} is 200 without API_KEY" "$(status_of "${path}")" "200"
-done
-
-stop_api docs-off
+stop_api accounts
+ACCOUNT_LOG="$(cat "${CONTAINER_LOG}")"
+check_absent "no log holds the session cookie" "${ACCOUNT_LOG}" "${COOKIE#*=}"
+check_absent "no log holds the one-time link" "${ACCOUNT_LOG}" "${LINK#*#token=}"
 
 # ==========================================================================
 # Probe 4 — a 429 carries the full security-header set
@@ -368,12 +417,11 @@ banner "4. 429 carries the security-header set + Retry-After"
 # API_RATE_LIMIT_SESSION=1 makes the breach deterministic in two requests.
 # The assertion is header presence on a 429, not the numeric limit, so
 # lowering the bucket is faithful to what is under test.
-start_api rate "${with_master_key[@]}" \
-    -e API_KEY="${API_KEY_VALUE}" -e API_RATE_LIMIT_SESSION=1
+start_api rate "${with_master_key[@]}" -e API_RATE_LIMIT_SESSION=1
 wait_for_health
 
 # Signing out works without an account, so it is limited by address and needs
-# neither a session nor a key to provoke the 429 (D4).
+# no session to provoke the 429 (D4).
 curl -s -o /dev/null -X DELETE "${BASE_URL}/api/auth/session"
 RATE_HEADERS="$(curl -s -D - -o /dev/null -X DELETE "${BASE_URL}/api/auth/session")"
 RATE_STATUS="$(printf '%s' "${RATE_HEADERS}" | head -1 | tr -d '\r')"
@@ -394,6 +442,7 @@ case "${RATE_STATUS}" in
             "referrer-policy: strict-origin-when-cross-origin" \
             "content-security-policy: default-src 'self'" \
             "permissions-policy: camera=()" \
+            "cache-control: no-store" \
             "retry-after:"
         do
             check_contains "429 carries '${header%%:*}'" "${RATE_HEADERS_LC}" "${header}"
@@ -405,10 +454,10 @@ case "${RATE_STATUS}" in
         ;;
 esac
 
-# The 429 body must stay the unified envelope and must not echo the API key.
-RATE_BODY="$(curl -s -X DELETE "${BASE_URL}/api/auth/session" -H "X-API-Key: ${API_KEY_VALUE}")"
+# The 429 body must stay the unified envelope and must not echo what was sent.
+RATE_BODY="$(curl -s -X DELETE "${BASE_URL}/api/auth/session" -H "Authorization: Bearer ${OLD_KEY}")"
 check_contains "429 body uses the unified error envelope" "${RATE_BODY}" '"rate_limited"'
-check_absent "429 body never echoes the API key" "${RATE_BODY}" "${API_KEY_VALUE}"
+check_absent "429 body never echoes a credential" "${RATE_BODY}" "${OLD_KEY}"
 
 stop_api rate
 

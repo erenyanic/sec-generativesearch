@@ -1,9 +1,8 @@
 // Typed browser-side client for the SEC-GenerativeSearch backend.
 //
-// Every call but enrolment routes through the Next.js admin proxy at
-// `/api/admin/*` (until WI-2.9).
-// The proxy strips inbound auth headers and injects the operator's
-// server-held keys; the browser never sees `X-API-Key` / `X-Admin-Key`.
+// Every call goes to `/api/…` on the page's own origin; nginx passes it to
+// the backend. The HttpOnly session cookie says who is asking, and no code
+// here can read it.
 //
 // Error contract
 // --------------
@@ -101,7 +100,7 @@ export type RagStreamFinalPayload = Omit<RagQueryResponse, "citations">;
 type AuthSignOutResponse =
   paths["/api/auth/session"]["delete"]["responses"]["200"]["content"]["application/json"];
 
-/** Error raised on any non-2xx response from the admin proxy. */
+/** Error raised on any non-2xx response from the backend. */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -170,49 +169,30 @@ function failure(res: Response, body: unknown): ApiError {
   return error;
 }
 
-const PROXY_PREFIX = "/api/admin/";
-
-function buildProxyUrl(path: string): string {
-  // Strip a leading `/api/` from the caller so both `/api/filings/` and
-  // `filings/` work. A leading `/` without `api/` is treated as a raw
-  // backend path. Trailing slashes are preserved — FastAPI is sensitive.
-  let rel = path;
-  if (rel.startsWith("/api/")) {
-    rel = rel.slice("/api/".length);
-  } else if (rel.startsWith("/")) {
-    rel = rel.slice(1);
-  }
-  return PROXY_PREFIX + rel;
+/** The address of a backend path such as `filings/`. A trailing slash matters. */
+function apiUrl(path: string): string {
+  return `/api/${path}`;
 }
 
 interface ApiFetchOptions extends RequestInit {
   /**
    * Attach `X-Provider-Key-{provider}` headers from the browser-side
-   * vault. Default `false` — most endpoints are
-   * server-side admin proxy routes that do not need a downstream
+   * vault. Default `false` — most endpoints do not need a downstream
    * provider call. Set to `true` for the RAG / search / validation
    * paths that actually invoke an upstream provider so the backend
    * resolver picks the per-request tier first.
    */
   attachProviderKeys?: boolean;
-  /**
-   * Call the backend at `/api/…` without the proxy. For enrolment only: a new
-   * user has no operator session, and the backend must see each caller's own
-   * address, or strangers would use up the rate limit every proxied browser
-   * shares.
-   */
-  direct?: boolean;
 }
 
 async function apiFetch<T>(
   path: string,
   init: ApiFetchOptions = {},
 ): Promise<T> {
-  const { attachProviderKeys, direct, ...rest } = init;
+  const { attachProviderKeys, ...rest } = init;
   const providerHeaders =
     attachProviderKeys === true ? providerKeyHeaders() : {};
-  const url = direct === true ? `/api/${path}` : buildProxyUrl(path);
-  const res = await fetch(url, {
+  const res = await fetch(apiUrl(path), {
     credentials: "same-origin",
     cache: "no-store",
     ...rest,
@@ -493,9 +473,7 @@ export function validateProvider(
  * configured upstream metadata source, re-validates it as untrusted input,
  * and writes an additive overlay; the handling worker reloads it in place.
  *
- * Admin-tier: the admin proxy injects the operator's `X-Admin-Key`. A
- * non-admin caller (or a deployment with a configured admin key the proxy
- * lacks) surfaces as `ApiError` 403. Fetch / validation failures surface as
+ * For admins only: anybody else gets an `ApiError` 403. Fetch / validation failures surface as
  * `ApiError` 502 — the refresh is fail-closed, so the prior catalogue keeps
  * serving. No request body: source / URL / overlay-path are server config.
  */
@@ -526,10 +504,6 @@ export function apiFetchWithProviderKeys<T>(
 // ---------------------------------------------------------------------------
 // User-tier authentication
 // ---------------------------------------------------------------------------
-//
-// Every request flows through the admin proxy at `/api/admin/auth/*` so the
-// operator's `X-API-Key` is injected server-side — these routes are
-// auth-gated at the backend.
 
 /**
  * Resolve `salt_M` + KDF params for a username. The backend returns a
@@ -573,7 +547,7 @@ export function loginRequest(
  * Close the enrolment loop: the user has visited `/enrol#token=…`,
  * derived their material client-side, encrypted an empty vault, and
  * ships the artefacts in one POST. The server uses up the link and
- * creates the account. The one call that needs no operator session.
+ * creates the account.
  */
 export function enrolUserRequest(
   body: EnrolmentCompleteRequest,
@@ -581,7 +555,6 @@ export function enrolUserRequest(
   return apiFetch<EnrolmentCompleteResponse>("auth/enrol", {
     method: "POST",
     body: JSON.stringify(body),
-    direct: true,
   });
 }
 
@@ -850,7 +823,7 @@ export async function streamRagAnswer(
   signal?: AbortSignal,
 ): Promise<void> {
   const providerHeaders = providerKeyHeaders();
-  const res = await fetch(buildProxyUrl("rag/stream"), {
+  const res = await fetch(apiUrl("rag/stream"), {
     method: "POST",
     credentials: "same-origin",
     cache: "no-store",

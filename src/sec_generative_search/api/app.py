@@ -9,7 +9,7 @@ What this file owns:
             counters, and the optional ``EncryptedCredentialStore``.
         - Wire the middleware stack and the structured-error handlers.
         - Mount the API routes exposed by this application module.
-        - Toggle OpenAPI docs off when ``API_KEY`` is configured.
+        - Serve the OpenAPI schema to admins; there are no docs pages.
 
 Notes for the lifespan:
 
@@ -38,6 +38,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from sec_generative_search import __version__
 from sec_generative_search.api.dependencies import enforce_route_role
@@ -395,12 +396,6 @@ def create_app() -> FastAPI:
     """
     settings = get_settings()
 
-    # Disable OpenAPI / Swagger / Redoc when API_KEY is set.
-    # In Scenario-A development the docs remain available; in
-    # Scenarios B/C they are off so an unauthenticated probe cannot
-    # discover the surface.
-    is_protected = bool(settings.api.key)
-
     app = FastAPI(
         title="SEC-GenerativeSearch API",
         description=(
@@ -408,9 +403,12 @@ def create_app() -> FastAPI:
             "Health, status, session, provider validation, and retrieval routes."
         ),
         version=__version__,
-        docs_url=None if is_protected else "/docs",
-        redoc_url=None if is_protected else "/redoc",
-        openapi_url=None if is_protected else "/openapi.json",
+        # FastAPI adds its own schema and docs routes past the role gate, and the docs
+        # pages load scripts from a CDN that our content policy refuses. The schema
+        # has a route of its own below.
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
         lifespan=lifespan,
         # Rule A: every route's role, from the route policy table.
         dependencies=[Depends(enforce_route_role)],
@@ -470,8 +468,6 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=[
             "Content-Type",
-            "X-API-Key",
-            "X-Admin-Key",
             "X-Edgar-Name",
             "X-Edgar-Email",
         ],
@@ -500,9 +496,14 @@ def create_app() -> FastAPI:
     # WebSocket router is mounted at the root — the path itself
     # (``/ws/ingest/{task_id}``) carries the namespace.  Browser
     # ``WebSocket`` constructors cannot supply custom headers, so the
-    # route owns its own origin + API-key + ownership handshake; the
+    # route owns its own origin + session + ownership handshake; the
     # HTTP middleware stack is bypassed for upgrades.
     app.include_router(websocket_router, tags=["ingest"])
+
+    @app.get("/api/openapi.json", include_in_schema=False)
+    def openapi_schema() -> JSONResponse:
+        """The API's description, for admins (the route policy table)."""
+        return JSONResponse(app.openapi())
 
     return app
 

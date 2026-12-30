@@ -5,7 +5,7 @@ Single endpoint: ``POST /api/search``. Wraps the pre-built
 ranked list of :class:`RetrievalResult` as :class:`SearchHit` rows.
 
 The query stays in the request body, the response never echoes it back,
-and the route only depends on the read-tier API key gate.
+and the route is for every signed-in account.
 
 Error mapping:
 
@@ -21,7 +21,6 @@ from fastapi import APIRouter, Depends, Request
 from sec_generative_search.api.dependencies import (
     client_ip,
     get_retrieval_service,
-    verify_api_key,
 )
 from sec_generative_search.api.errors import database_error, http_error
 from sec_generative_search.api.schemas import (
@@ -44,7 +43,7 @@ __all__ = ["router"]
 logger = get_logger(__name__)
 
 
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 def _hit_from_result(result: RetrievalResult) -> SearchHit:

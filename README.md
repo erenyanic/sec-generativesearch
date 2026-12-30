@@ -127,7 +127,6 @@ Every command that reads or writes filings needs PostgreSQL at this release's sc
 | `DB_COLUMN_MASTER_KEY_FILE`   | unset   | The column master key's file; the API refuses to start without it                                       |
 | `DB_MAX_FILINGS`              | `2500`  | Corpus ceiling                                                                                          |
 | `API_AUTH_PEPPER_FILE`        | unset   | A secret file; signing in needs it, and the API refuses every request without an account                |
-| `API_KEY` / `API_ADMIN_KEY`   | unset   | Shared keys asked for on top of the account when set; they open nothing by themselves                   |
 | `API_EDGAR_SESSION_REQUIRED`  | `false` | Require per-session EDGAR identity (recommended for shared servers)                                     |
 | `LOG_REDACT_QUERIES`          | `false` | Hash query text, tickers and accession numbers before they reach the logs                               |
 
@@ -175,7 +174,7 @@ pnpm install
 pnpm dev                                          # webpack dev server on :3000
 ```
 
-Open the link from step 1, choose a password, then sign in at `http://localhost:3000`. Before the sign-in, `WelcomeGate` asks for the API and admin keys; when none is set, any two values pass.
+Open the link from step 1, choose a password, then sign in at `http://localhost:3000`. `pnpm dev` forwards `/api/` to `http://127.0.0.1:8000`; set `SEC_API_BASE_URL` if the API runs elsewhere. The Compose stack below needs neither: its nginx does this.
 
 ---
 
@@ -234,11 +233,11 @@ A full SPA built with FastAPI (backend) and Next.js 16 + React 19 (frontend).
 - **Ingest** — tag-style ticker input, real-time WebSocket progress per filing, cancel and recovery.
 - **RAG / Chat** — two-step *plan → answer* flow with citation chips and cancellable streaming.
 - **Provider settings** — manage your own LLM keys, encrypted in a per-user vault the server cannot read.
-- **Filings** — sortable, filterable, paginated table with single and bulk delete.
+- **Filings** — filterable, paginated table; admins delete one filing or the rows they tick.
 - **Account** — change your password.
 - **Admin** — for admins: invite people, change roles, unlock, disable or delete accounts, issue password reset links; make and revoke access tokens for machines.
 
-The admin key never reaches the browser: a server-side Next.js proxy injects it, and the browser only ever holds an `HttpOnly`/`Secure`/`SameSite=Strict` session cookie. Full interactive API docs are at `http://localhost:8000/docs` (exposed in the local profile only).
+The pages and the API share one origin: nginx sends `/api/` to the API and everything else to the Next.js server, which only serves pages. The browser holds an `HttpOnly`/`Secure`/`SameSite=Strict` session cookie and no other credential. A signed-in admin can fetch the API's OpenAPI description from `/api/openapi.json`; there are no interactive docs pages.
 
 ---
 
@@ -271,13 +270,13 @@ Twelve hosted providers, each via its first-party SDK, plus a self-hosted `local
 
 | Scenario      | Who it is for             | Auth                          | At rest            | EDGAR identity              |
 | ------------- | ------------------------- | ----------------------------- | ------------------ | --------------------------- |
-| **A — Local** | Single user, own machine  | disabled                      | stored keys column-encrypted; disk encryption | env var                     |
-| **B — Team**  | Small team, shared server | API + admin key               | stored keys column-encrypted; disk encryption | per-session, per-user vault |
-| **C — Cloud** | Internet-facing           | API + admin key + rate limits | stored keys column-encrypted; disk encryption | per-session, per-user vault |
+| **A — Local** | Single user, own machine  | personal account              | stored keys column-encrypted; disk encryption | env var                     |
+| **B — Team**  | Small team, shared server | personal accounts with roles  | stored keys column-encrypted; disk encryption | per-session, per-user vault |
+| **C — Cloud** | Internet-facing           | personal accounts with roles  | stored keys column-encrypted; disk encryption | per-session, per-user vault |
 
 The repo ships a digest-pinned API image (`deploy/Dockerfile.api`), a stateless frontend image (`deploy/Dockerfile.frontend`), and a portable Compose + nginx stack.
 
-> **HTTPS is mandatory for Scenarios B and C.** Without TLS, API keys, per-session EDGAR credentials, and queries cross the network in plaintext. The `api` service must run as **exactly one replica** — task IDs are minted in process.
+> **HTTPS is mandatory for Scenarios B and C.** Without TLS, session cookies, provider keys, per-session EDGAR credentials, and queries cross the network in plaintext. The `api` service must run as **exactly one replica** — task IDs are minted in process.
 
 Local quick run (the API needs PostgreSQL and its secret files, so it runs as the Compose stack):
 
@@ -302,7 +301,7 @@ All deployment artefacts live under [`deploy/`](deploy/): the two Dockerfiles, t
 | Rows belong to the account                                                    | One person cannot read or cancel another's ingest tasks, or reach their vault or chats; admins see all tasks. |
 | Offboarding: an admin disables or deletes an account                          | Disabling ends every session at once and can be undone; deleting removes the vault, every copy of its key and the chats. |
 | Access tokens for machines: one permission each, stored as a hash, revocable   | A monitoring server reads the metrics and nothing else; a copy of the token table opens nothing.     |
-| Two-tier API key (`API_KEY` + `API_ADMIN_KEY`), on top of the account          | Destructive routes require both keys; a leaked read key cannot probe the delete surface.             |
+| No shared key: a personal account, or a machine's token, is the only way in    | Access ends with the account; an action has a person or a token behind it.                           |
 | Per-user vault under a random data key (AES-256-GCM), encrypted in the browser | The server stores only the encrypted vault and locked copies of its key; it never sees the password.  |
 | Vault unlock split between browser and session                                | Neither the browser's copy nor the session table opens a vault alone; ending the session ends it.    |
 | Stored provider keys and password-locked vault keys column-encrypted (AES-256-GCM, envelope keys) | A dump, backup or SQL read without the master-key file yields no provider key and no way to test passwords. |
@@ -373,7 +372,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3226 tests, of which 1503 are security-regression locks (`@pytest.mark.security`), and 585 more that need PostgreSQL, 472 of them security locks. **Frontend:** 444 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3164 tests, of which 1440 are security-regression locks (`@pytest.mark.security`), and 582 more that need PostgreSQL, 469 of them security locks. **Frontend:** 395 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

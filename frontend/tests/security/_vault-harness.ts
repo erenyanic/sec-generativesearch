@@ -172,7 +172,7 @@ export class FakeBackend {
   }
 
   protected handle(url: string, init: RequestInit): Response {
-    const route = `${init.method ?? "GET"} ${url.replace("/api/admin/", "")}`;
+    const route = `${init.method ?? "GET"} ${url.replace("/api/", "")}`;
     const body = JSON.parse((init.body as string | undefined) ?? "{}") as Record<
       string,
       unknown

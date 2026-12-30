@@ -2,17 +2,16 @@
 
 Surface for inspecting and removing filings already ingested into the
 dual store.  The routes are written against the current package seams
-— :class:`FilingStore` for every write, the ``admin_route_dependencies()``
-helper for destructive routes, and the structured
+— :class:`FilingStore` for every write, the route policy table for who may
+call what, and the structured
 ``{error, message, details, hint}`` envelope.
 
-Read tier (``Depends(verify_api_key)``):
+Every signed-in account:
 
     - ``GET /api/filings/``               — list with optional filters
     - ``GET /api/filings/{accession}``    — single-record lookup
 
-Destructive tier (``admin_route_dependencies()`` —
-``verify_api_key`` THEN ``verify_admin_key``):
+Admins only, because filings are shared by the whole installation (D3):
 
     - ``DELETE /api/filings/{accession}``    — remove one filing
     - ``POST   /api/filings/delete-by-ids``  — remove by accession list
@@ -51,11 +50,9 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Path, Query, Request
 
 from sec_generative_search.api.dependencies import (
-    admin_route_dependencies,
     client_ip,
     get_filing_store,
     get_registry,
-    verify_api_key,
 )
 from sec_generative_search.api.errors import database_error, http_error
 from sec_generative_search.api.schemas import (
@@ -93,8 +90,7 @@ _ACCESSION_PATH_PATTERN = r"^[0-9]{10}-[0-9]{2}-[0-9]{6}$"
 _MAX_PAGE_SIZE = 10_000
 
 
-# Read-tier router: list / detail are gated by ``verify_api_key`` only.
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 def _record_to_schema(record: FilingRecord) -> FilingSchema:
@@ -243,7 +239,6 @@ def get_filing(
     "/{accession}",
     response_model=DeleteResponse,
     summary="Delete a single filing",
-    dependencies=admin_route_dependencies(),
 )
 def delete_filing(
     request: Request,
@@ -302,7 +297,6 @@ def delete_filing(
     "/delete-by-ids",
     response_model=DeleteByIdsResponse,
     summary="Delete filings by accession-number list",
-    dependencies=admin_route_dependencies(),
 )
 def delete_by_ids(
     request: Request,
@@ -360,7 +354,6 @@ def delete_by_ids(
     "/bulk-delete",
     response_model=BulkDeleteResponse,
     summary="Bulk delete filings by ticker / form_type filter",
-    dependencies=admin_route_dependencies(),
 )
 def bulk_delete(
     request: Request,
@@ -430,7 +423,6 @@ def bulk_delete(
     "/",
     response_model=ClearAllResponse,
     summary="Clear every filing from both stores",
-    dependencies=admin_route_dependencies(),
 )
 def clear_all(
     request: Request,

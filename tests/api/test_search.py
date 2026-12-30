@@ -475,51 +475,6 @@ class TestSearchPrivacyContract:
 
 
 # ---------------------------------------------------------------------------
-# Auth tier — search is read-tier
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-class TestSearchAuthGate:
-    def test_api_key_required_when_configured(self, search_app_factory) -> None:
-        app, _service = search_app_factory(
-            results=[_result()],
-            env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
-        )
-        client = signed_in(app)
-
-        unauthed = client.post("/api/search", json={"query": "any"})
-        assert unauthed.status_code == 401
-        assert unauthed.json()["error"] == "unauthorised"
-
-        ok = client.post(
-            "/api/search",
-            json={"query": "any"},
-            headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
-        )
-        assert ok.status_code == 200
-
-    def test_admin_key_not_required(self, search_app_factory) -> None:
-        # Search is read-tier — a leaked-but-not-elevated API key MUST
-        # still reach the route.  Without this, ``API_ADMIN_KEY`` would
-        # silently become a global gate.
-        app, _service = search_app_factory(
-            results=[_result()],
-            env={
-                "API_KEY": "shared-team-key",  # pragma: allowlist secret
-                "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        client = signed_in(app)
-        response = client.post(
-            "/api/search",
-            json={"query": "any"},
-            headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 200
-
-
-# ---------------------------------------------------------------------------
 # Rate-limit classification
 # ---------------------------------------------------------------------------
 
@@ -689,12 +644,12 @@ _REAL_CLIENT_IP = "203.0.113.7"
 
 
 def _spoofed_chain(nonce: int) -> str:
-    """Reproduce what uvicorn sees for a client forging X-Forwarded-For.
+    """What uvicorn sees behind a proxy that appends to a forged X-Forwarded-For.
 
-    nginx forwards ``$proxy_add_x_forwarded_for``, which APPENDS the real
-    peer to the RIGHT of whatever the caller already sent.  So a caller
-    who forges a per-request value controls the LEFTMOST entry and the
-    real address is always rightmost.
+    Our nginx sends the caller's address alone (WI-2.9).  This is the second
+    lock, for a proxy that APPENDS the real peer to the RIGHT of whatever the
+    caller sent: the caller controls the LEFTMOST entry, and the real address
+    is always rightmost.
     """
     return f"198.51.100.{nonce}, {_REAL_CLIENT_IP}"
 

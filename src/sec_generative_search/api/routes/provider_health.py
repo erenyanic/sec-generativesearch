@@ -15,7 +15,6 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from sec_generative_search.api.dependencies import admin_route_dependencies
 from sec_generative_search.api.schemas import (
     ProviderHealthResponse,
     ProviderHealthSchema,
@@ -25,7 +24,7 @@ from sec_generative_search.core.provider_health import get_provider_health
 __all__ = ["router"]
 
 
-router = APIRouter(dependencies=admin_route_dependencies())
+router = APIRouter()
 
 
 @router.get(

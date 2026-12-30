@@ -12,9 +12,6 @@
 // `/enrol` lives OUTSIDE the `(app)` route group on purpose:
 //   - It must NOT be wrapped by `LoginGate` — the user has no account
 //     yet, so the login form would trap them before they could enrol.
-//   - It must NOT be wrapped by `WelcomeGate` either — a new user does
-//     not hold the operator keys. The enrol POST goes to the backend
-//     directly, not through the admin proxy.
 //
 // Security contract
 // -----------------

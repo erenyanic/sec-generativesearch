@@ -2,10 +2,10 @@
 //
 // Component-level coverage of `CatalogueRefreshCard` — the dashboard's
 // admin action that triggers `POST /api/providers/catalogue/refresh`
-// through the admin proxy. Drives the card's own state machine directly
+// for admins. Drives the card's own state machine directly
 // (no page mount):
 //
-//   - a click POSTs to the proxy path and renders the content-free
+//   - a click POSTs and renders the content-free
 //     success summary (source + provider/model counts);
 //   - the request carries METHOD POST and no request body (source / URL /
 //     overlay path are server config, never client input);
@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe("CatalogueRefreshCard", () => {
-  it("POSTs to the proxy and renders the content-free summary", async () => {
+  it("POSTs and renders the content-free summary", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -60,7 +60,7 @@ describe("CatalogueRefreshCard", () => {
     expect(status).toHaveTextContent("7 providers");
     expect(status).toHaveTextContent("42 models");
 
-    // The request is a bare POST through the admin proxy with no body.
+    // The request is a bare POST with no body.
     const call = fetchMock.mock.calls.find(([input]) => {
       const url = typeof input === "string" ? input : String(input);
       return url.includes(REFRESH_PATH);

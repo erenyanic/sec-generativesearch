@@ -15,7 +15,8 @@ scaffold and grows into the main product flows from there.
 
 ```bash
 pnpm install                 # one-off: materialise node_modules/
-pnpm dev                     # start the dev server on :3000 (webpack)
+pnpm dev                     # start the dev server on :3000 (webpack); it forwards /api/ to
+                             # SEC_API_BASE_URL (default http://127.0.0.1:8000)
 pnpm test                    # run the Vitest suite (incl. security regression tests)
 pnpm lint                    # run ESLint with the XSS-hygiene rule set
 pnpm typecheck               # run tsc --noEmit
@@ -32,6 +33,9 @@ pnpm audit:ci                # mirror the CI gate locally
 > `--webpack` flag opts the dev server into the proven runtime; production
 > (`next build` / `next start`) uses Turbopack-compiled middleware and is
 > unaffected. Revisit when Turbopack closes the gap.
+
+The browser calls `/api/…` on its own origin. In an installation nginx sends that to the
+API; this server only serves pages, so there is no route handler and no key in it.
 
 ## Security posture
 

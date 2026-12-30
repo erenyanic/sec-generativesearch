@@ -13,7 +13,10 @@ Security-focused checks are marked with ``@pytest.mark.security`` so that
 
 from __future__ import annotations
 
+import ast
+import hmac
 import string
+from pathlib import Path
 
 import pytest
 
@@ -138,6 +141,48 @@ class TestSecureCompare:
         """Non-ASCII strings must compare correctly after UTF-8 encoding."""
         assert secure_compare("café", "café") is True
         assert secure_compare("café", "cafe") is False
+
+
+@pytest.mark.security
+class TestNonAsciiCredentialIsAPlainMismatch:
+    """A non-ASCII value is a wrong secret and never an error.  A bare
+    ``hmac.compare_digest`` on ``str`` raises ``TypeError`` there: an unaudited
+    ``500`` with a traceback."""
+
+    def test_a_non_ascii_value_never_raises(self) -> None:
+        for wrong in ("é" * 24, "\U0001f511", b"\xe9" * 24):
+            assert secure_compare(wrong, "a-configured-secret") is False
+            assert secure_compare("a-configured-secret", wrong) is False
+
+    def test_it_compares_in_constant_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An ``==`` would pass every other test here and open a timing oracle."""
+        seen: list[tuple[object, object]] = []
+        real = hmac.compare_digest
+
+        def spy(a: bytes, b: bytes) -> bool:
+            seen.append((a, b))
+            return real(a, b)
+
+        monkeypatch.setattr(hmac, "compare_digest", spy)
+        assert secure_compare("guess", "secret") is False
+        assert seen == [(b"guess", b"secret")]
+
+    def test_only_core_security_calls_compare_digest(self) -> None:
+        """Every secret comparison goes through ``secure_compare``, which
+        owns the ``str`` / ``bytes`` / ``None`` edges exactly once."""
+        src = Path(__file__).resolve().parents[2] / "src" / "sec_generative_search"
+        offenders = [
+            f"{path.relative_to(src)}:{node.lineno}"
+            for path in sorted(src.rglob("*.py"))
+            if path.relative_to(src).as_posix() != "core/security.py"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if (isinstance(node, ast.Attribute) and node.attr == "compare_digest")
+            or (
+                isinstance(node, ast.ImportFrom)
+                and any(alias.name == "compare_digest" for alias in node.names)
+            )
+        ]
+        assert offenders == []
 
 
 # ---------------------------------------------------------------------------

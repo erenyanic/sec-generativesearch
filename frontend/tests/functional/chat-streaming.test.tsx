@@ -63,7 +63,7 @@ describe("ChatPage — streaming mechanics", () => {
     const pending = pendingStreamingResponse();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -73,7 +73,7 @@ describe("ChatPage — streaming mechanics", () => {
           { status: 200 },
         );
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return pending.response;
@@ -110,13 +110,13 @@ describe("ChatPage — streaming mechanics", () => {
     const pending = pendingStreamingResponse();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({ plan: SAMPLE_PLAN, provider: "openai", model: "gpt-test" }),
           { status: 200 },
         );
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return pending.response;

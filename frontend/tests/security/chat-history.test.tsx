@@ -58,13 +58,13 @@ class ChatBackend extends FakeBackend {
   private asked = "";
 
   protected override handle(url: string, init: RequestInit): Response {
-    if (url === "/api/admin/rag/plan") {
+    if (url === "/api/rag/plan") {
       this.asked = (JSON.parse(init.body as string) as { query: string }).query;
       return new Response(
         JSON.stringify({ plan: PLAN, provider: "openai", model: "gpt-test" }),
       );
     }
-    if (url === "/api/admin/rag/stream") {
+    if (url === "/api/rag/stream") {
       this.sent.push({
         route: "POST rag/stream",
         body: JSON.parse(init.body as string) as Record<string, unknown>,

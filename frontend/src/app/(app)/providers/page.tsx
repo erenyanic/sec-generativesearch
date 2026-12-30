@@ -2,18 +2,9 @@
 
 // Lists every registered provider surfaced by `GET /api/providers/` and
 // lets the operator add, validate, or remove a per-provider API key.
-// Keys are held in browser `sessionStorage` only; they NEVER reach the
-// Next.js server (the admin proxy holds only the operator's API and
-// admin keys). Downstream RAG / search calls attach the keys as
+// Keys live in the person's encrypted vault and, once it is open, in this
+// tab's memory. Downstream RAG / search calls attach the keys as
 // `X-Provider-Key-{provider}` headers via `apiFetchWithProviderKeys`.
-//
-// Browser-tier trust boundary
-// ---------------------------
-// `sessionStorage` is bounded by the lifetime of the browser tab. We
-// deliberately do NOT use `localStorage` (would persist across browser
-// restarts and tabs). The ESLint config bans direct `localStorage`
-// access outside this module's allow-list; a regression test pins the
-// rule in place.
 
 import {
   useCallback,

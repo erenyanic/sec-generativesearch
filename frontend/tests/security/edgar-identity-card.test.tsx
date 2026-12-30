@@ -1,13 +1,13 @@
 // EDGAR identity card UI.
 //
 // Asserts:
-//  - submitting pushes to the session store (POST /api/admin/session/edgar)
-//    AND persists into the encrypted vault (POST /api/admin/auth/vault)
+//  - submitting pushes to the session store (POST /api/session/edgar)
+//    AND persists into the encrypted vault (POST /api/auth/vault)
 //  - on success, the card swaps to the vault-saved state and clears
 //    local form state
 //  - on 400/422 the error message NEVER echoes the offending input value
 //  - the registered view is driven by the vault's EDGAR slot
-//  - clear hits DELETE /api/admin/session/edgar and wipes the vault slot
+//  - clear hits DELETE /api/session/edgar and wipes the vault slot
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -190,7 +190,7 @@ describe("EdgarIdentityCard", () => {
     expect(document.body.innerHTML).not.toContain("dave@example.com");
   });
 
-  it("clear hits DELETE /api/admin/session/edgar and wipes the vault slot", async () => {
+  it("clear hits DELETE /api/session/edgar and wipes the vault slot", async () => {
     // Vault already carries an identity.
     const account = await makeAccount("pw", {
       providers: {},

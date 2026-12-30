@@ -473,10 +473,8 @@ SEARCH_RERANK_OVER_FETCH_FACTOR: Final = _terminal(
 )
 
 # API
-API_CORS_ORIGINS: Final = _terminal(
-    "API_CORS_ORIGINS", "api", Kind.STR_LIST, ("http://localhost:3000",)
-)
-API_KEY: Final = _terminal("API_KEY", "api", Kind.OPTIONAL_STR, None, secret=True)
+# Empty: the pages and the API are one origin (D31).
+API_CORS_ORIGINS: Final = _terminal("API_CORS_ORIGINS", "api", Kind.STR_LIST, ())
 API_RATE_LIMIT_SEARCH: Final = _terminal("API_RATE_LIMIT_SEARCH", "api", Kind.INT, 60)
 API_RATE_LIMIT_INGEST: Final = _terminal("API_RATE_LIMIT_INGEST", "api", Kind.INT, 10)
 API_RATE_LIMIT_DELETE: Final = _terminal("API_RATE_LIMIT_DELETE", "api", Kind.INT, 30)
@@ -490,7 +488,6 @@ API_RATE_LIMIT_LOGIN: Final = _terminal("API_RATE_LIMIT_LOGIN", "api", Kind.INT,
 API_RATE_LIMIT_LOGIN_PER_USERNAME: Final = _terminal(
     "API_RATE_LIMIT_LOGIN_PER_USERNAME", "api", Kind.INT, 3
 )
-API_ADMIN_KEY: Final = _terminal("API_ADMIN_KEY", "api", Kind.OPTIONAL_STR, None, secret=True)
 API_AUTH_PEPPER: Final = _terminal("API_AUTH_PEPPER", "api", Kind.OPTIONAL_STR, None, secret=True)
 API_AUTH_PEPPER_FILE: Final = _terminal("API_AUTH_PEPPER_FILE", "api", Kind.OPTIONAL_STR, None)
 API_RECOVERY_PUBLIC_KEY_FILE: Final = _terminal(

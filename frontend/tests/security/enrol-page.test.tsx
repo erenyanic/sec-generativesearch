@@ -44,9 +44,8 @@ async function renderEnrol(): Promise<void> {
 }
 
 describe("EnrolPage — reachable by a new user", () => {
-  it("[D1] shows the form without the operator screen and asks the server nothing", async () => {
+  it("[D1] shows the form to somebody without an account and asks the server nothing", async () => {
     await renderEnrol();
-    expect(screen.queryByLabelText("Operator sign-in")).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

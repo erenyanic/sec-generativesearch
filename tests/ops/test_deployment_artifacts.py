@@ -463,10 +463,8 @@ def test_hf_home_is_on_the_volume_and_matches_the_entrypoint(
 def test_dockerfile_never_bakes_a_wildcard_trusted_proxy_set(dockerfile: str) -> None:
     # M2 regression lock. `--forwarded-allow-ips *` puts uvicorn's
     # _TrustedHosts into always_trust mode, where get_trusted_client_host()
-    # returns the LEFTMOST X-Forwarded-For entry. nginx forwards
-    # `$proxy_add_x_forwarded_for`, which APPENDS the real peer to the RIGHT of
-    # whatever the client sent — so the leftmost value is fully
-    # client-controlled and `scope["client"]` (the per-IP rate-limit key)
+    # returns the LEFTMOST X-Forwarded-For entry, whoever sent it — so for a
+    # caller that reaches the port, `scope["client"]` (the per-IP rate-limit key)
     # becomes rotatable per request. The trusted set must be
     # deployment-supplied via $FORWARDED_ALLOW_IPS and always bounded.
     flat = re.sub(r"\\\s*\n", " ", dockerfile)
@@ -1090,10 +1088,7 @@ def test_frontend_runs_non_root(frontend_dockerfile: str) -> None:
 
 @pytest.mark.security
 def test_frontend_image_is_keyless(frontend_dockerfile: str) -> None:
-    # The frontend bakes NO secret. The operator/admin keys live only in the
-    # Next server-side admin-session Map (minted at runtime via WelcomeGate);
-    # the only runtime env knob is SEC_API_BASE_URL, and even that is supplied
-    # at run time, never assigned a literal in the image.
+    # The frontend bakes NO secret and needs none: it serves pages only.
     lowered = frontend_dockerfile.lower()
     assert not re.search(r"\bsk-[a-z0-9]{8,}", lowered), (
         "frontend Dockerfile contains an sk- API-key-shaped token"
@@ -1317,9 +1312,8 @@ def _api_forwarded_allow_ips(compose: dict[str, Any]) -> str:
 
 @pytest.mark.security
 def test_compose_trusted_proxy_set_is_bounded(compose: dict[str, Any]) -> None:
-    # M2. With "*" uvicorn reads the LEFTMOST X-Forwarded-For entry, which
-    # nginx leaves client-controlled (it appends the real peer to the right),
-    # so any caller rotates the per-IP rate-limit key at will. Runtime proof of
+    # M2. With "*" uvicorn reads the LEFTMOST X-Forwarded-For entry from anyone,
+    # so a caller past nginx rotates the per-IP rate-limit key at will. Runtime proof of
     # both halves: tests/api/test_search.py::TestForwardedForRateLimitKeying.
     value = _api_forwarded_allow_ips(compose)
     assert value != "*" and "*" not in value, (
@@ -1336,7 +1330,7 @@ def test_compose_trusted_proxy_set_matches_the_pinned_subnet(
 ) -> None:
     # The two values are a pair: FORWARDED_ALLOW_IPS names exactly the peers
     # that can reach the api service, which is the pinned `sec_gs` subnet
-    # (nginx + the Next frontend proxy). Drift between them either over-trusts
+    # (nginx, and the frontend beside it). Drift between them either over-trusts
     # (a wider CIDR re-opens spoofing from any co-located peer) or breaks the
     # real-client lookup entirely. Pinning the subnet is what makes the
     # bounded set expressible at all — a Docker-assigned range is unpredictable.
@@ -1365,8 +1359,8 @@ def test_compose_only_nginx_publishes_ports(compose: dict[str, Any]) -> None:
     services = _services(compose)
     for name in set(services) - {"nginx"}:
         assert not services[name].get("ports"), (
-            f"{name} publishes host ports — the browser must reach the backend only "
-            "through the Next proxy; only nginx should publish ports."
+            f"{name} publishes host ports — the browser must reach everything "
+            "through nginx; only nginx should publish ports."
         )
     assert services["nginx"].get("ports"), "nginx publishes no host ports — nothing is reachable"
 
@@ -1434,18 +1428,8 @@ def test_compose_top_level_secrets_are_file_sourced(compose: dict[str, Any]) -> 
 @pytest.mark.security
 def test_compose_frontend_is_keyless(compose: dict[str, Any]) -> None:
     fe = _services(compose)["frontend"]
-    env = fe.get("environment", {}) or {}
-    # The only runtime knob is the server-side backend base URL. No key, and
-    # crucially no NEXT_PUBLIC_* (that would ship to the browser).
-    for key in env:
-        assert not key.startswith("NEXT_PUBLIC_"), (
-            f"frontend sets {key} — a NEXT_PUBLIC_* var reaches the browser bundle"
-        )
-    assert "SEC_API_BASE_URL" in env, "frontend must point at the backend via SEC_API_BASE_URL"
-    # The base URL is server-side; it must NOT be advertised through a public var.
-    assert "NEXT_PUBLIC_SEC_API_BASE_URL" not in env, (
-        "SEC_API_BASE_URL must stay server-side, never NEXT_PUBLIC_*"
-    )
+    # It serves pages and calls nothing (D31): no key, no address, no secret file.
+    assert not {"environment", "env_file", "secrets"} & set(fe)
 
 
 @pytest.mark.security
@@ -1751,7 +1735,6 @@ def test_the_origin_check_gets_the_browsers_host_and_no_foreign_origin(
     hosts = re.findall(r"^\s*proxy_set_header\s+Host\s+(\S+);", nginx_conf, re.MULTILINE)
     assert len(hosts) == len(re.findall(r"^\s*proxy_pass\s", nginx_conf, re.MULTILINE)) > 0
     assert set(hosts) == {"$http_host"}
-    # The setting's own default allows http://localhost:3000, for development.
     env = _key_values(_services(compose)["api"]["environment"])
     assert env["API_CORS_ORIGINS"] == "${API_CORS_ORIGINS:-[]}"
 
@@ -1766,27 +1749,59 @@ def test_nginx_sets_no_csp_or_security_headers(nginx_conf: str) -> None:
     )
 
 
+def _nginx_locations(nginx_conf: str) -> dict[str, str]:
+    """Each ``location`` with its directives, without the comments."""
+    live = "\n".join(line.split("#", 1)[0] for line in nginx_conf.splitlines())
+    return {name.strip(): body for name, body in re.findall(r"location\s+([^{]+)\{([^}]*)\}", live)}
+
+
 @pytest.mark.security
-def test_nginx_admin_proxy_routes_to_frontend_before_api(nginx_conf: str) -> None:
-    # The browser reaches the backend ONLY through the Next admin proxy at
-    # /api/admin/*. That route lives on the frontend (it injects the server-held
-    # keys), so its location MUST proxy to the frontend AND be declared before the
-    # bare /api/ location so longest-prefix-wins keeps it ahead.
-    admin_idx = nginx_conf.find("location /api/admin/")
-    api_idx = nginx_conf.find("location /api/ ")
-    assert admin_idx != -1, "nginx has no `location /api/admin/` — SPA admin proxy unreachable"
-    assert api_idx != -1, "nginx has no `location /api/` for direct API consumers"
-    assert admin_idx < api_idx, (
-        "`location /api/admin/` must precede `location /api/` so the admin proxy wins"
-    )
-    # The admin-proxy block targets the frontend upstream; the bare /api/ block
-    # targets the api upstream.
-    admin_block = nginx_conf[admin_idx:api_idx]
-    assert "proxy_pass http://frontend" in admin_block, (
-        "`location /api/admin/` must proxy to the frontend (the key-injecting Next proxy)"
-    )
-    api_block = nginx_conf[api_idx : api_idx + 600]
-    assert "proxy_pass http://api" in api_block, "`location /api/` must proxy to the api upstream"
+@pytest.mark.decision("D31")
+def test_nginx_sends_the_whole_api_to_the_api_and_only_pages_to_the_frontend(
+    nginx_conf: str,
+) -> None:
+    targets = {
+        name: match[1]
+        for name, body in _nginx_locations(nginx_conf).items()
+        if (match := re.search(r"proxy_pass\s+(\S+);", body))
+    }
+    assert targets == {
+        "/ws/": "http://api",
+        "/api/": "http://api",
+        "/_next/static/": "http://frontend",
+        "/": "http://frontend",
+    }
+
+
+@pytest.mark.security
+@pytest.mark.decision("D4", "D31")
+def test_nginx_never_passes_on_an_address_the_caller_made_up(nginx_conf: str) -> None:
+    """The limits before sign-in count by address, so a caller must not choose it."""
+    assert "$proxy_add_x_forwarded_for" not in nginx_conf
+    assert "$http_x_forwarded" not in nginx_conf
+    for name, body in _nginx_locations(nginx_conf).items():
+        if name in {"/", "/api/", "/ws/"}:
+            values = re.findall(r"proxy_set_header\s+X-Forwarded-For\s+(\S+);", body)
+            assert values == ["$remote_addr"], name
+
+
+@pytest.mark.decision("D31")
+def test_nginx_finds_a_restarted_container_again(nginx_conf: str, compose: dict[str, Any]) -> None:
+    """An address looked up only at start is ``502`` for good after a restart elsewhere."""
+    assert re.search(r"^resolver \$\{NGINX_LOCAL_RESOLVERS\} valid=\d+s", nginx_conf, re.MULTILINE)
+    upstreams = re.findall(r"upstream (\w+) \{([^}]*)\}", nginx_conf)
+    assert [name for name, _ in upstreams] == ["api", "frontend"]
+    for name, body in upstreams:
+        assert re.search(rf"zone {name} \S+;", body), "`resolve` needs shared memory"
+        assert re.search(rf"server {name}:\d+ resolve;", body)
+    # The image fills the template in, and with this variable only: nginx's own
+    # variables look the same and must stay.
+    nginx = _services(compose)["nginx"]
+    env = _key_values(nginx["environment"])
+    assert env["NGINX_ENTRYPOINT_LOCAL_RESOLVERS"] == "1"
+    assert env["NGINX_ENVSUBST_FILTER"] == "^NGINX_LOCAL_RESOLVERS$$"
+    assert set(re.findall(r"\$\{(\w+)\}", nginx_conf)) == {"NGINX_LOCAL_RESOLVERS"}
+    assert "./nginx/nginx.conf:/etc/nginx/templates/default.conf.template:ro" in nginx["volumes"]
 
 
 @pytest.mark.security

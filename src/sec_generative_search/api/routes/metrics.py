@@ -9,8 +9,7 @@ and provider-failure counters.
 Security contract:
 
     - **An admin's session or a token with ``metrics:read``** (the route policy
-      table; D45), and nothing else. Until WI-2.9 an admin also needs both
-      shared keys, where they are set. The token is a bridge until WI-6.9's
+      table; D45), and nothing else. The token is a bridge until WI-6.9's
       metrics routes take it over (D128).
     - **Content-free body.** The exposition only ever contains the
       content-free, cardinality-bounded labels the metrics facade
@@ -31,14 +30,13 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import Response
 
-from sec_generative_search.api.dependencies import admin_route_dependencies
 from sec_generative_search.api.errors import http_error
 from sec_generative_search.core.metrics import get_metrics
 
 __all__ = ["router"]
 
 
-router = APIRouter(dependencies=admin_route_dependencies())
+router = APIRouter()
 
 
 @router.get(

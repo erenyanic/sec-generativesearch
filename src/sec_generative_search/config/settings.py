@@ -11,7 +11,6 @@ Environment variable mapping (examples):
     PROVIDER_TIMEOUT         -> settings.provider.timeout
     RAG_CONTEXT_TOKEN_BUDGET -> settings.rag.context_token_budget
     DB_CHROMA_PATH          -> settings.database.chroma_path
-    API_KEY                 -> settings.api.key
 
 Defaults, environment prefixes, bounds and cross-checks come from the
 settings catalogue (:mod:`config.settings_catalogue`, D108).  Each model's
@@ -684,7 +683,6 @@ class ApiSettings(BaseSettings):
     """
 
     cors_origins: list[str] = list(cat.API_CORS_ORIGINS.default)
-    key: str | None = cat.API_KEY.default  # API key; None = auth disabled (local dev)
 
     # Rate limiting (requests per minute; 0 = disabled): per account once signed
     # in, per address before (D4).  One bucket per name in ``ROUTE_POLICIES``.
@@ -700,12 +698,9 @@ class ApiSettings(BaseSettings):
     rate_limit_login: int = cat.API_RATE_LIMIT_LOGIN.default
     rate_limit_login_per_username: int = cat.API_RATE_LIMIT_LOGIN_PER_USERNAME.default
 
-    # Admin key for destructive operations; unset = unrestricted (Scenario A).
-    admin_key: str | None = cat.API_ADMIN_KEY.default
-
     # HMAC pepper for the ``auth_hash`` column. Mutually exclusive with
     # ``auth_pepper_file``. Settings load coerces empty string to
-    # ``None`` (same pattern as the API keys); the runtime ``UserStore``
+    # ``None``; the runtime ``UserStore``
     # refuses to operate a non-empty ``users`` table when both sources
     # are unset. The pepper turns a leaked ``auth_hash`` column into a
     # useless artefact for offline attack — without the
@@ -733,8 +728,8 @@ class ApiSettings(BaseSettings):
     # Bearer token for ``POST /api/admin/demo-reset`` (F27): the scheduled
     # demo-corpus reset runs INSIDE the API — the single writer of the
     # SQLite / ChromaDB files — instead of a second process on the shared
-    # volume.  Deliberately not ``API_KEY`` / ``API_ADMIN_KEY``: the caller
-    # (Cloud Scheduler) must hold a secret that can do nothing but this reset.
+    # volume.  The caller (Cloud Scheduler) holds a secret that can do
+    # nothing but this reset.
     # Mutually exclusive with ``demo_reset_token_file``; only valid with
     # ``demo_mode`` (the catalogue refuses it otherwise).  Unset = the route answers
     # 401 to everyone.
@@ -749,7 +744,7 @@ class ApiSettings(BaseSettings):
     max_filings_per_request: int = cat.API_MAX_FILINGS_PER_REQUEST.default
     max_task_duration_minutes: int = cat.API_MAX_TASK_DURATION_MINUTES.default
 
-    @field_validator("key", "admin_key", "auth_pepper", "demo_reset_token", mode="before")
+    @field_validator("auth_pepper", "demo_reset_token", mode="before")
     @classmethod
     def _empty_str_to_none(cls, v: str | None) -> str | None:
         return v or None
@@ -880,7 +875,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",  # Ignore prefixed env vars handled by nested classes
         # Every settings model hides its input from validation errors: pydantic
-        # would otherwise render the configured values — API / admin keys, the
+        # would otherwise render the configured values — the
         # pepper, the EDGAR identity — in full or as a tail
         # into the boot error, i.e. into the container log.
         hide_input_in_errors=True,

@@ -16,24 +16,17 @@ configured allow-list (``API_CORS_ORIGINS``).  Non-browser clients that
 need to connect (CLI tools, server-side proxies) must therefore supply
 an explicit allowed origin.
 
-Auth ordering on the upgrade (when ``API_KEY`` is set):
-
-1.  ``X-API-Key`` header on the upgrade request — the standard path.
-2.  First-message fallback ``{"type": "auth", "api_key": "..."}`` —
-    needed because browser ``WebSocket`` constructors cannot attach
-    custom headers.  The window is bounded by ``_AUTH_TIMEOUT_SECONDS``;
-    silence rounds to a 4001 close.
-
-After the API-key gate the **session cookie** must name a live session, as on
-the HTTP routes; without one the connection closes with 4001.  **Ownership is
-enforced** against that account; an admin may follow anyone's task (D3).  Another account's task
+After the origin check the **session cookie** must name a live session, as on
+the HTTP routes; without one the connection closes with 4001.  No header and no
+message replaces it.  **Ownership is enforced** against that account; an admin
+may follow anyone's task (D3).  Another account's task
 surfaces with the same 4404 ``not_found`` envelope as a genuinely
 missing one, so the route never confirms a task's existence to a
 non-owner — the same information-leak discipline the ingest HTTP routes
 already follow.
 
-The route never reads the API key or cookie value into a log record;
-the access-log layer already redacts both header families, and audit-log
+The route never reads the cookie value into a log record;
+the access-log layer already redacts that header, and audit-log
 lines carry only the masked task-id tail and the client IP.
 
 Message protocol
@@ -54,11 +47,10 @@ Server → client (all framed as JSON text frames):
                        half-close the connection.
 - ``completed`` / ``failed`` / ``cancelled`` — terminal frames; the
    route closes the WebSocket after sending one of these.
-- ``error``          — pre-stream rejection envelope (auth / ownership);
+- ``error``          — pre-stream rejection envelope (session / ownership);
                        always followed by a close frame.
 
-Client → server: only the optional ``auth`` payload during the
-handshake.  Everything else is dropped — the worker is the sole source
+Client → server: nothing.  A frame is dropped — the worker is the sole source
 of events for an in-flight task and a client cannot mutate it through
 this surface (cancellation goes through ``DELETE /api/ingest/tasks/{id}``).
 
@@ -69,7 +61,7 @@ We use the application-layer range (4000-4999) per RFC 6455 §7.4.2:
 
 - ``4400`` — invalid task-id shape (rejected pre-accept).
 - ``4003`` — origin not on the allow-list.
-- ``4001`` — unauthenticated (missing / invalid API key, or not signed in).
+- ``4001`` — not signed in.
 - ``4404`` — task not found, or started by another account.
 - ``4503`` — PostgreSQL cannot be reached; connect again later (D74).
 
@@ -100,7 +92,7 @@ from sec_generative_search.api.tasks import TaskInfo, TaskManager, TaskState, ne
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.exceptions import DatabaseUnavailableError
 from sec_generative_search.core.logging import audit_log, get_logger
-from sec_generative_search.core.security import mask_secret, secure_compare
+from sec_generative_search.core.security import mask_secret
 from sec_generative_search.database.sessions import Session, SessionStore
 
 __all__ = ["router"]
@@ -133,12 +125,6 @@ _TERMINAL_STATES: frozenset[TaskState] = frozenset(
 _HEARTBEAT_SECONDS = 15.0
 
 
-# First-message auth timeout when the browser cannot attach the
-# ``X-API-Key`` header.  Short enough that an unauthenticated probe
-# cannot hold a slot open for long.
-_AUTH_TIMEOUT_SECONDS = 5.0
-
-
 # Application-layer close codes (RFC 6455 §7.4.2 private-use range).
 _CLOSE_INVALID_TASK_ID = 4400
 _CLOSE_ORIGIN_NOT_ALLOWED = 4003
@@ -157,7 +143,7 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
     """Stream live ingestion progress for a task the caller owns.
 
     Lifecycle: validate task-id shape → origin allow-list → ``accept``
-    → API-key handshake → session → ownership → snapshot frame →
+    → session → ownership → snapshot frame →
     queue forward / heartbeat loop until terminal or disconnect.
 
     Errors before ``accept`` close with a code in the 4000-4999 range and
@@ -175,10 +161,6 @@ async def ingest_progress(websocket: WebSocket, task_id: str) -> None:
         return
 
     await websocket.accept()
-
-    if not await _authenticate_websocket(websocket):
-        # ``_authenticate_websocket`` has already sent the close frame.
-        return
 
     try:
         # In a thread: the session and a finished task are read from PostgreSQL.
@@ -306,62 +288,8 @@ def _find_task(websocket: WebSocket, task_id: str, session: Session) -> TaskInfo
 
 
 # ---------------------------------------------------------------------------
-# API-key handshake
+# Refusal
 # ---------------------------------------------------------------------------
-
-
-async def _authenticate_websocket(websocket: WebSocket) -> bool:
-    """Validate ``API_KEY`` via header (preferred) or first message.
-
-    Returns ``True`` on success or when auth is disabled.  Returns
-    ``False`` after sending a 4001 close frame; callers MUST NOT send
-    any further frames in that case.
-
-    The header path is preferred because every non-browser client can
-    populate ``X-API-Key`` on the upgrade.  The browser fallback exists
-    because the standard ``WebSocket`` constructor exposes no
-    application-supplied header surface; we accept a single ``auth``
-    message within ``_AUTH_TIMEOUT_SECONDS``.
-
-    Both comparisons use :func:`secure_compare` (constant time, like the
-    HTTP auth path, and a plain mismatch — never a ``TypeError`` — for a
-    non-ASCII value, which a JSON ``auth`` frame can carry trivially).
-    """
-    expected = get_settings().api.key
-    if expected is None:
-        return True
-
-    header_key = websocket.headers.get("x-api-key")
-    if secure_compare(header_key, expected):
-        return True
-
-    try:
-        message = await asyncio.wait_for(
-            websocket.receive_json(),
-            timeout=_AUTH_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        await _close_unauth(websocket, "Authentication timed out")
-        return False
-    except WebSocketDisconnect:
-        return False
-    except (ValueError, TypeError):
-        # Malformed JSON / non-text frame surfaces here; collapse to the
-        # same 4001 close as a missing key so the route never confirms
-        # *why* the handshake failed (which would leak the auth model).
-        await _close_unauth(websocket, "Invalid auth payload")
-        return False
-
-    if not isinstance(message, dict) or message.get("type") != "auth":
-        await _close_unauth(websocket, "Invalid auth payload")
-        return False
-
-    provided = message.get("api_key")
-    if not isinstance(provided, str) or not secure_compare(provided, expected):
-        await _close_unauth(websocket, "Invalid or missing API key")
-        return False
-
-    return True
 
 
 async def _close_unauth(websocket: WebSocket, reason: str) -> None:

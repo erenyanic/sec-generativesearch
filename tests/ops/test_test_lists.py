@@ -438,6 +438,12 @@ def _vitest_rows(keys: list[str]) -> list[dict[str, str]]:
     return rows
 
 
+def _vitest_keys_on_disk() -> list[str]:
+    """The inventory without the tests of files that a work item has deleted."""
+    keys = ctl.load_inventory(ctl.INVENTORY)["vitest"]
+    return [k for k in keys if (_REPO / k.partition(ctl.VT_SEP)[0]).is_file()]
+
+
 class TestScriptEndToEnd:
     def test_vitest_side_fails_on_a_deleted_security_test(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -454,15 +460,12 @@ class TestScriptEndToEnd:
         )
 
     def test_vitest_side_passes_when_a_retired_file_is_deleted(self, tmp_path: Path) -> None:
-        keys = ctl.load_inventory(ctl.INVENTORY)["vitest"]
-        kept = [
-            k for k in keys if not k.startswith("frontend/tests/security/welcome-gate.test.tsx > ")
-        ]
-        assert len(kept) < len(keys)
+        gone = "frontend/tests/security/welcome-gate.test.tsx"  # retired and deleted at WI-2.9
+        assert any(k.startswith(f"{gone} > ") for k in ctl.load_inventory(ctl.INVENTORY)["vitest"])
+        kept = _vitest_keys_on_disk()
+        assert not any(k.startswith(gone) for k in kept)
         listing = tmp_path / "vitest.json"
         listing.write_text(json.dumps(_vitest_rows(kept)), encoding="utf-8")
-        # The file is still on disk, so its triage entry stays valid; only the
-        # inventory side is exercised here.
         assert ctl.main(["--vitest", str(listing)]) == 0
 
     def test_vitest_side_fails_when_the_inventory_line_is_deleted_too(
@@ -474,7 +477,7 @@ class TestScriptEndToEnd:
         inventory = ctl.load_inventory(ctl.INVENTORY)
         kept = [
             k
-            for k in inventory["vitest"]
+            for k in _vitest_keys_on_disk()
             if not k.startswith("frontend/tests/security/csp.test.ts > ")
         ]
         listing = tmp_path / "vitest.json"

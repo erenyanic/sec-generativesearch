@@ -26,12 +26,8 @@
 # excludes frontend/ — it ships here, in its own image):
 #   docker build -f deploy/Dockerfile.frontend -t sec-gs-frontend:local frontend
 #
-# Runtime config is a SINGLE env var, supplied at run time, NEVER baked:
-#   SEC_API_BASE_URL  — server-side base URL the Next admin proxy forwards to.
-# The operator/admin keys live only in the Next server-side admin-session Map
-# (minted via WelcomeGate at runtime) — they are never an image artefact, and
-# SEC_API_BASE_URL is server-side only (never a NEXT_PUBLIC_* leak to the
-# browser).
+# It takes no runtime configuration and holds no secret: it serves the pages, and
+# the browser calls the API through nginx.
 #
 # Digest-pinned base (supply-chain hardening), mirroring the SHA-pinned
 # Actions in ci.yml and the API image. Pin the multi-platform INDEX digest,

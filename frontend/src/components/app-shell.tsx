@@ -2,16 +2,15 @@
 
 // Application shell: top navigation bar shared by every authenticated page.
 //
-// `WelcomeGate` renders the shell only once the operator is authenticated,
-// so this component is never visible to anonymous callers. Sign-out lives
-// here (in the nav bar) rather than on `WelcomeGate` so unauthenticated
-// pages do not carry an unnecessary button.
+// `LoginGate` renders the shell only once somebody has signed in, so this
+// component is never visible to anonymous callers. It starts a sign-out; the gate
+// shows how it goes, because the shell is gone at once.
 
 import Link from "next/link";
-import { useCallback, useState, type JSX, type ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { NavLink } from "@/components/nav-link";
-import { signOutUser } from "@/lib/user-vault";
+import { signOut } from "@/lib/sign-out";
 
 interface NavItem {
   href: string;
@@ -35,49 +34,6 @@ interface AppShellProps {
 }
 
 export function AppShell({ children, adminLink }: AppShellProps): JSX.Element {
-  const [signingOut, setSigningOut] = useState(false);
-  const [signOutFailed, setSignOutFailed] = useState(false);
-
-  const handleSignOut = useCallback(async (everywhere: boolean) => {
-    if (signingOut) {
-      return;
-    }
-    setSigningOut(true);
-    // Lock the vault FIRST (this tab, the browser's other tabs and its stored
-    // copy of the data key, before any network hop) and revoke the backend
-    // user session via DELETE /api/auth/session, so a slow / failed call
-    // cannot leave the cleartext keys reachable from a stale render.
-    if (!(await signOutUser(everywhere))) {
-      // The session has no time limit by default, so it is still open. Say
-      // so and let the person try again, instead of showing a sign-in form
-      // that looks like a sign-out.
-      setSignOutFailed(true);
-      setSigningOut(false);
-      return;
-    }
-    // Tear down the operator (admin) session in lockstep. Best-effort:
-    // the HttpOnly cookies expire on their own if this fails.
-    try {
-      await fetch("/api/admin/session", {
-        method: "DELETE",
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-    } catch {
-      // Best-effort.
-    }
-    // Reload to re-trigger the WelcomeGate + LoginGate probes; the
-    // server-side store entries are already revoked.
-    //
-    // The HARD navigation is load-bearing and must NOT become
-    // `router.push()`. `user-vault.ts` held the data key and the decrypted
-    // provider-key map in MODULE MEMORY; only a full document teardown
-    // is sure to discard them. A soft client-side navigation keeps the module
-    // graph alive, so they could survive "sign out" in the tab's JS heap.
-    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- see above: full teardown of in-memory vault state
-    window.location.assign("/");
-  }, [signingOut]);
-
   return (
     <div className="min-h-screen">
       <header className="border-b border-slate-200 bg-white">
@@ -103,34 +59,23 @@ export function AppShell({ children, adminLink }: AppShellProps): JSX.Element {
             <button
               type="button"
               onClick={() => {
-                void handleSignOut(true);
+                void signOut(true);
               }}
-              disabled={signingOut}
-              className="rounded px-3 py-1 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              className="rounded px-3 py-1 text-sm text-slate-700 hover:bg-slate-100"
             >
               Sign out everywhere
             </button>
             <button
               type="button"
               onClick={() => {
-                void handleSignOut(false);
+                void signOut(false);
               }}
-              disabled={signingOut}
-              className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              className="rounded border border-slate-300 px-3 py-1 text-sm text-slate-700 hover:bg-slate-100"
             >
-              {signingOut ? "Signing out…" : "Sign out"}
+              Sign out
             </button>
           </div>
         </nav>
-        {signOutFailed ? (
-          <p
-            role="alert"
-            className="border-t border-red-200 bg-red-50 px-6 py-2 text-sm text-red-700"
-          >
-            The server did not confirm the sign-out, so you may still be signed
-            in on this browser. Try again.
-          </p>
-        ) : null}
       </header>
       <main className="mx-auto max-w-6xl px-6 py-8">{children}</main>
     </div>

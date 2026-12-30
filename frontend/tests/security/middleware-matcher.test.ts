@@ -79,13 +79,12 @@ describe("middleware matcher skips only /_next/static/ build assets", () => {
     expect(formerlyExcluded.filter((p) => !covers(p))).toEqual([]);
   });
 
-  it("covers pages, the disabled image optimizer and the admin proxy", () => {
+  it("covers pages and the disabled image optimizer", () => {
     const pages = [
       "/",
       "/dashboard",
       "/nonexistent",
       "/_next/image",
-      "/api/admin/session",
       // A page's RSC transport form; the old `.ext` exclusion skipped it.
       "/dashboard.rsc",
     ];

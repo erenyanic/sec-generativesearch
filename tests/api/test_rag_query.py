@@ -30,7 +30,6 @@ Coverage focuses on:
     - audit-log emission (``rag_query`` action; raw query / plan body
       never appears in any audit-log line);
     - rate-limit classification (the request hits the ``rag`` bucket);
-    - auth gate (read-tier — admin-key NOT required).
 """
 
 from __future__ import annotations
@@ -810,56 +809,6 @@ class TestRagQueryPrivacyContract:
         # 200-success responses (chip UI), the error envelope MUST stay
         # clean.
         assert secret_query not in response.text
-
-
-# ---------------------------------------------------------------------------
-# Auth tier — read-tier (no admin gate)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-class TestRagQueryAuthGate:
-    def test_api_key_required_when_configured(self, rag_query_app_factory) -> None:
-        app, _build, _orch = rag_query_app_factory(
-            env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
-        )
-        client = signed_in(app)
-
-        unauthed = client.post(
-            "/api/rag/query",
-            json={"plan": _sample_plan_payload()},
-            headers={"X-Provider-Key-openai": "sk-1234"},  # pragma: allowlist secret
-        )
-        assert unauthed.status_code == 401
-        assert unauthed.json()["error"] == "unauthorised"
-
-        ok = client.post(
-            "/api/rag/query",
-            json={"plan": _sample_plan_payload()},
-            headers={
-                "X-API-Key": "shared-team-key",  # pragma: allowlist secret
-                "X-Provider-Key-openai": "sk-1234",  # pragma: allowlist secret
-            },
-        )
-        assert ok.status_code == 200
-
-    def test_admin_key_not_required(self, rag_query_app_factory) -> None:
-        app, _build, _orch = rag_query_app_factory(
-            env={
-                "API_KEY": "shared-team-key",  # pragma: allowlist secret
-                "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        client = signed_in(app)
-        response = client.post(
-            "/api/rag/query",
-            json={"plan": _sample_plan_payload()},
-            headers={
-                "X-API-Key": "shared-team-key",  # pragma: allowlist secret
-                "X-Provider-Key-openai": "sk-1234",  # pragma: allowlist secret
-            },
-        )
-        assert response.status_code == 200
 
 
 # ---------------------------------------------------------------------------

@@ -29,7 +29,7 @@ from sec_generative_search.database.postgres import PostgresPool
 from sec_generative_search.database.rate_counters import RateCounterStore
 from sec_generative_search.database.sessions import SessionStore
 from sec_generative_search.database.users import UserStore
-from tests.conftest import KEY_RING, PostgresDatabase, enrol_account, sign_in, signed_in
+from tests.conftest import KEY_RING, PostgresDatabase, enrol_account, signed_in
 
 pytestmark = [pytest.mark.security, pytest.mark.decision("D45")]
 
@@ -110,37 +110,6 @@ class TestTheMetricsRoute:
         headers = _bearer(api_app.state.machine_tokens.plant())
         for method in ("POST", "PUT", "PATCH", "DELETE"):
             assert _client(api_app).request(method, _METRICS, headers=headers).status_code == 405
-
-
-class TestBesideTheSharedKeys:
-    """Until WI-2.9.  The keys are people's; a machine has its token and nothing else."""
-
-    _KEYS = {"X-API-Key": "shared-key", "X-Admin-Key": "shared-admin"}  # noqa: RUF012
-
-    @pytest.fixture
-    def app(self, api_client_factory) -> FastAPI:
-        return api_client_factory(
-            API_KEY="shared-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="shared-admin",  # pragma: allowlist secret
-        ).app
-
-    def test_the_token_alone_is_enough(self, app) -> None:
-        headers = _bearer(app.state.machine_tokens.plant())
-        assert _client(app).get(_METRICS, headers=headers).status_code == 200
-
-    def test_the_keys_alone_are_not(self, app) -> None:
-        answer = _client(app).get(_METRICS, headers=self._KEYS)
-        assert (answer.status_code, answer.json()["error"]) == (401, "session_required")
-
-    def test_a_wrong_token_with_the_keys_is_refused(self, app) -> None:
-        headers = self._KEYS | _bearer("secgs_no")
-        assert _client(app).get(_METRICS, headers=headers).status_code == 401
-
-    def test_a_token_does_not_replace_the_keys_anywhere_else(self, app) -> None:
-        client = _client(app)
-        sign_in(client, role=AccountRole.ADMIN)
-        answer = client.get(_TOKENS, headers=_bearer(app.state.machine_tokens.plant()))
-        assert (answer.status_code, answer.json()["error"]) == (401, "unauthorised")
 
 
 class TestItIsNoSession:

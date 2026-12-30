@@ -80,9 +80,9 @@ Replace it if somebody may have seen it. Nobody loses their password or vault:
    chmod a-w deploy/secrets/api_auth_pepper
    ```
 
-2. Restart the API, then nginx: `docker compose -f deploy/docker-compose.yml restart api`, and the same with `nginx`.
+2. Restart the API: `docker compose -f deploy/docker-compose.yml restart api`.
 3. Each account moves to the new pepper the next time its owner signs in with their password. People who stay signed in do not move until then; "Sign out everywhere" and a new sign-in moves an account at once.
-4. At each start the API log says how many accounts still use an older pepper. When it says that no account uses version 1 any more, delete the first line and restart both again. If you delete it earlier, the remaining accounts can no longer sign in with their password, and the log says how many they are. Put the line back, or let each of them set a new password with `sec-rag account recover`, which empties their vault. The log also says until when chats that wait for a forgotten password still need an old line; without it nobody can bring them back.
+4. At each start the API log says how many accounts still use an older pepper. When it says that no account uses version 1 any more, delete the first line and restart the API again. If you delete it earlier, the remaining accounts can no longer sign in with their password, and the log says how many they are. Put the line back, or let each of them set a new password with `sec-rag account recover`, which empties their vault. The log also says until when chats that wait for a forgotten password still need an old line; without it nobody can bring them back.
 
 The next time, use `3:` and so on. The line with the highest number is the one in use; a line without a number counts as 1. The API refuses to start if two lines have the same number.
 

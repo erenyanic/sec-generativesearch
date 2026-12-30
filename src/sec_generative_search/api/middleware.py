@@ -53,7 +53,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sec_generative_search.api.errors import envelope, internal_error
-from sec_generative_search.api.policies import RoutePolicy, RouteRole, resolve_policy
+from sec_generative_search.api.policies import RoutePolicy, resolve_policy
 from sec_generative_search.config.settings import get_settings
 from sec_generative_search.core.correlation import (
     new_correlation_id,
@@ -203,6 +203,7 @@ _SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"referrer-policy", b"strict-origin-when-cross-origin"),
     (b"content-security-policy", _CONTENT_SECURITY_POLICY.encode()),
     (b"permissions-policy", _PERMISSIONS_POLICY.encode()),
+    (b"cache-control", b"no-store"),
 )
 
 # Header names we force onto every response — computed once at import
@@ -213,9 +214,9 @@ _FORCED_SECURITY_HEADER_NAMES: frozenset[bytes] = frozenset(name for name, _ in 
 class SecurityHeadersMiddleware:
     """Append a fixed set of security headers to every HTTP response.
 
-    A response of a route that needs an account also carries
-    ``Cache-Control: no-store``, refusals included, whatever the route set
-    itself (rule A, D28).
+    Every response also carries ``Cache-Control: no-store``, refusals included,
+    whatever the route set itself (D31): nothing between the API and the
+    browser may keep an answer.
 
     Pure ASGI — intercepts the ``http.response.start`` message and
     extends the headers list directly.  Avoids Starlette's
@@ -233,7 +234,6 @@ class SecurityHeadersMiddleware:
             return
 
         self._maybe_warn_insecure_transport(scope)
-        no_store = resolve_policy_cached(scope).role is not RouteRole.ANONYMOUS
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -241,11 +241,10 @@ class SecurityHeadersMiddleware:
                 # Filter out any header we are about to set so the final
                 # response carries exactly one of each (callers that try
                 # to override are silently corrected, not duplicated).
-                headers = [(n, v) for n, v in headers if n not in _FORCED_SECURITY_HEADER_NAMES]
+                headers = [
+                    (n, v) for n, v in headers if n.lower() not in _FORCED_SECURITY_HEADER_NAMES
+                ]
                 headers.extend(_SECURITY_HEADERS)
-                if no_store:
-                    headers = [(n, v) for n, v in headers if n.lower() != b"cache-control"]
-                    headers.append((b"cache-control", b"no-store"))
                 message["headers"] = headers
             await send(message)
 
@@ -259,17 +258,13 @@ class SecurityHeadersMiddleware:
         """
         if self._insecure_warned:
             return
-        api = get_settings().api
-        if not (api.key or api.admin_key or api.edgar_session_required):
-            return
         forwarded_proto = _header(scope, b"x-forwarded-proto") or ""
         if forwarded_proto.split(",", 1)[0].strip().lower() != "http":
             return
         self._insecure_warned = True
         logger.warning(
-            "Insecure transport detected (X-Forwarded-Proto=http) while "
-            "authentication or per-session EDGAR credentials are enabled. "
-            "Scenarios B/C require TLS — terminate HTTPS at the reverse "
+            "Insecure transport detected (X-Forwarded-Proto=http): sign-ins and "
+            "sessions travel over plain HTTP. Terminate HTTPS at the reverse "
             "proxy or launch uvicorn with --ssl-certfile/--ssl-keyfile."
         )
 
@@ -520,7 +515,7 @@ class OriginCheckMiddleware:
     The browser says where a request comes from, and a page cannot forge it:
     ``Sec-Fetch-Site`` where the browser sends it, otherwise ``Origin``
     compared with ``Host``.  ``Sec-Fetch-Site`` comes first because it stays
-    true behind the Next.js proxy, which changes ``Host``.  A request with
+    true behind a proxy that changes ``Host``, as ``next dev`` does.  A request with
     neither header is not from a browser, so nobody's cookie was attached
     behind their back.  ``API_CORS_ORIGINS`` names the origins allowed besides
     our own; the server's own WebSocket route checks it itself.

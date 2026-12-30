@@ -90,10 +90,10 @@ describe("RagPage — streaming mechanics", () => {
   it("tolerates interleaved heartbeat frames and assembles the full answer", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return streamingResponse([
@@ -128,10 +128,10 @@ describe("RagPage — streaming mechanics", () => {
     const pending = pendingStreamingResponse();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return pending.response;
@@ -163,10 +163,10 @@ describe("RagPage — streaming mechanics", () => {
     const pending = pendingStreamingResponse();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return pending.response;
@@ -188,10 +188,10 @@ describe("RagPage — streaming mechanics", () => {
   it("renders the refusal notice when the orchestrator refuses (final.refused)", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return streamingResponse([
@@ -226,10 +226,10 @@ describe("RagPage — failure states", () => {
   it("treats a transport failure as maybe-retry with a Retry affordance", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       // The fetch itself rejects (TCP reset / DNS failure) — NOT an HTTP
@@ -250,10 +250,10 @@ describe("RagPage — failure states", () => {
     let streamCalls = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       streamCalls += 1;
@@ -297,10 +297,10 @@ describe("RagPage — failure states", () => {
     const pending = pendingStreamingResponse();
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return pending.response;

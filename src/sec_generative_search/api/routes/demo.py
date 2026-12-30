@@ -9,19 +9,15 @@ writer processes on unlockable files.  The reset now runs inside the API,
 the single writer, under :meth:`TaskManager.exclusive_maintenance` so no
 ingest writes beside it.
 
-Access model — a deliberate, reviewed exception to rule **A**
-(``admin_route_dependencies``):
+Access model — a deliberate, reviewed exception to rule **A**:
 
 - The caller (Cloud Scheduler, over internal ingress) presents
-  ``X-Demo-Reset-Token`` = ``API_DEMO_RESET_TOKEN``.  **Not** ``API_KEY``
-  / ``API_ADMIN_KEY``: the API key alone can spend the admin-env provider
-  keys, so the scheduler holds a secret that can do nothing but this.
+  ``X-Demo-Reset-Token`` = ``API_DEMO_RESET_TOKEN``, a secret that can do
+  nothing but this.
 - Missing token, wrong token and no configured token are indistinguishable
   (``401``); settings refuse a token outside ``API_DEMO_MODE``.
-- Kept **off** the SPA admin proxy's allow-list — the browser cannot reach
-  it even with an admin session.
 - The token is never logged in clear (the access-log layer masks the
-  header like ``X-API-Key``) and never echoed.
+  header) and never echoed.
 """
 
 from __future__ import annotations

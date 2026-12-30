@@ -564,7 +564,7 @@ jobs:
   e2e:
     # D34, D129, D37 (WI-0.11): the end-to-end smoke test. The Compose stack on its
     # CPU override file, with the real embedding model, and a browser against it:
-    # open the app, pass WelcomeGate, run one search on an empty store. It asks no
+    # open the app, sign in, run one search on an empty store. It asks no
     # LLM question. tests/e2e/stack.sh holds every command, so a local run is the
     # same run. The model needs the HF_TOKEN secret, so the job skips on a fork's
     # pull request, as the embedder job does; a missing secret anywhere else fails.

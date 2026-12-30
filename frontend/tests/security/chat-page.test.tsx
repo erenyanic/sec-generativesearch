@@ -3,8 +3,8 @@
 // Mounts the multi-turn chat surface in isolation and asserts the
 // contract:
 //
-//   - Each user message runs `POST /api/admin/rag/plan` then
-//     `POST /api/admin/rag/stream`; the raw query travels in the body
+//   - Each user message runs `POST /api/rag/plan` then
+//     `POST /api/rag/stream`; the raw query travels in the body
 //     of BOTH calls, never on the URL.
 //   - After a clean `final` event, the turn is committed to the
 //     transcript; the next message includes the prior turn in the
@@ -74,7 +74,7 @@ describe("ChatPage — happy path", () => {
   it("sends a message, streams the answer, and renders the assistant turn", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -104,11 +104,11 @@ describe("ChatPage — happy path", () => {
     expect(screen.getByText("tell me about AAPL")).toBeInTheDocument();
     // Both plan + stream were hit; query is in the body, never on the URL.
     const planCall = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/rag/plan",
+      (c) => (c[0] as string) === "/api/rag/plan",
     );
     expect(planCall).toBeDefined();
     const streamCall = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/rag/stream",
+      (c) => (c[0] as string) === "/api/rag/stream",
     );
     expect(streamCall).toBeDefined();
     expect(streamCall![0]).not.toContain("AAPL");
@@ -117,7 +117,7 @@ describe("ChatPage — happy path", () => {
   it("forwards the prior turn as history on the next message", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -152,12 +152,12 @@ describe("ChatPage — happy path", () => {
 
     await waitFor(() => {
       const streamCall = fetchMock.mock.calls.find(
-        (c) => (c[0] as string) === "/api/admin/rag/stream",
+        (c) => (c[0] as string) === "/api/rag/stream",
       );
       expect(streamCall).toBeDefined();
     });
     const streamCall = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/rag/stream",
+      (c) => (c[0] as string) === "/api/rag/stream",
     );
     const [, init] = streamCall as unknown as [string, RequestInit];
     const body = JSON.parse(init.body as string) as {
@@ -173,7 +173,7 @@ describe("ChatPage — session cost summary", () => {
   it("accumulates an estimated session cost across priced turns", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -208,7 +208,7 @@ describe("ChatPage — session cost summary", () => {
   it("shows '—' for unknown-cost turns and flags them in the summary", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -242,7 +242,7 @@ describe("ChatPage — cancellation semantics", () => {
     const pending = pendingStreamingResponse();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -255,7 +255,7 @@ describe("ChatPage — cancellation semantics", () => {
       // The page calls listProviders() on mount;
       // serve it an empty catalogue so the consume-once `pending`
       // body is reserved for the SSE stream call below.
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return new Response(
           JSON.stringify({ providers: [], total: 0 }),
           { status: 200 },
@@ -293,7 +293,7 @@ describe("ChatPage — cancellation semantics", () => {
     const followup = pendingStreamingResponse();
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -303,7 +303,7 @@ describe("ChatPage — cancellation semantics", () => {
           { status: 200 },
         );
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return new Response(
           JSON.stringify({ providers: [], total: 0 }),
           { status: 200 },
@@ -317,12 +317,12 @@ describe("ChatPage — cancellation semantics", () => {
 
     await waitFor(() => {
       const streamCall = fetchMock.mock.calls.find(
-        (c) => (c[0] as string) === "/api/admin/rag/stream",
+        (c) => (c[0] as string) === "/api/rag/stream",
       );
       expect(streamCall).toBeDefined();
     });
     const streamCall = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/rag/stream",
+      (c) => (c[0] as string) === "/api/rag/stream",
     );
     const [, init] = streamCall as unknown as [string, RequestInit];
     const body = JSON.parse(init.body as string) as {
@@ -336,7 +336,7 @@ describe("ChatPage — cancellation semantics", () => {
   it("clears history on demand", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -369,7 +369,7 @@ describe("ChatPage — error contract", () => {
   it("surfaces a pre-stream 4xx without echoing the user input", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,

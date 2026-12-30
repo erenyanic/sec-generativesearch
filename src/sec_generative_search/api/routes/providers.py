@@ -1,7 +1,6 @@
 """Provider catalogue + key-validation routes.
 
-Three endpoints, all read-tier (``Depends(verify_api_key)`` only — never
-admin-gated):
+Three endpoints, all for every signed-in account:
 
 - ``GET /api/providers/`` — lifts the curated :class:`ProviderRegistry`
   tuple onto the wire as ``(name, surface, supports_upstream_routing)``.
@@ -31,10 +30,9 @@ Security contract (validate):
       Every other :class:`ProviderError` propagates as a 502 / 503
       envelope so the caller does not interpret a network blip as
       a "wrong key" verdict and rotate a working credential.
-    - The route is API-key gated (read-tier) when ``API_KEY`` is set;
-      it is NOT admin-gated — validation is a read-only side effect on
-      the upstream provider and tenants must be able to verify their
-      own keys.
+    - The route needs an account but not an admin: validation is a
+      read-only side effect on the upstream provider, and people must be
+      able to verify their own keys.
 
 Security contract (list):
 
@@ -53,9 +51,8 @@ Security contract (list):
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Path
 
-from sec_generative_search.api.dependencies import verify_api_key
 from sec_generative_search.api.errors import http_error
 from sec_generative_search.api.schemas import (
     ModelPricingSchema,
@@ -83,7 +80,7 @@ __all__ = ["router"]
 logger = get_logger(__name__)
 
 
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 @router.get(

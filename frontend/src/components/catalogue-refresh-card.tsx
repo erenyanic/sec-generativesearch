@@ -10,8 +10,7 @@
 //
 // Trust boundary
 // --------------
-// The refresh is admin-tier — the admin proxy injects the operator's
-// server-held `X-Admin-Key`. This card is rendered only when the status
+// The refresh is for admins only, and the backend checks that. This card is rendered only when the status
 // snapshot reports `is_admin`, so a non-admin never sees a button that would
 // 403. The response is content-free (source + counts only); there is no
 // per-token cost, model slug, credential, or filesystem path to leak.

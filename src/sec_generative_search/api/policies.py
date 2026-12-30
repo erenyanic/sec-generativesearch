@@ -4,11 +4,9 @@ Single source of truth consulted by
 
 - :func:`~sec_generative_search.api.dependencies.enforce_route_role`
   (the role; rule A, D28),
-- the rate limits in :mod:`sec_generative_search.api.limits` (the bucket),
+- the rate limits in :mod:`sec_generative_search.api.limits` (the bucket), and
 - :class:`~sec_generative_search.api.middleware.ContentSizeLimitMiddleware`
-  (per-route body cap), and
-- :class:`~sec_generative_search.api.middleware.SecurityHeadersMiddleware`
-  (``Cache-Control: no-store`` on every route that needs an account).
+  (per-route body cap).
 
 Design notes
 ------------
@@ -208,7 +206,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _KIB),
     ),
     # Admin user management. ``delete`` bucket reuses the
-    # destructive-tier rate so a leaking admin key cannot churn user
+    # destructive-tier rate so a stolen admin session cannot churn user
     # rows in a tight loop.
     (
         "/api/admin/users",
@@ -240,7 +238,7 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
     ),
     # Catalogue refresh trigger: admin-gated POST with no body. It drives an
     # outbound HTTPS fetch, so it rides the destructive ``delete`` bucket — a
-    # leaking admin key must not be able to hammer the upstream metadata source
+    # stolen admin session must not be able to hammer the upstream metadata source
     # in a tight loop. MUST precede the ``/api/providers`` GET entry so the
     # longer prefix wins. 1 KiB cap defends against declared-Content-Length
     # probes against a body-free route.
@@ -353,6 +351,12 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         "GET",
         RoutePolicy(RouteRole.USER, rate_category="general", max_body_bytes=1 * _KIB),
     ),
+    # The API's description: every route and its shapes.
+    (
+        "/api/openapi.json",
+        "GET",
+        RoutePolicy(RouteRole.ADMIN, rate_category="general", max_body_bytes=1 * _KIB),
+    ),
     # Status snapshot.
     (
         "/api/status",
@@ -394,8 +398,8 @@ def resolve_policy(path: str, method: str) -> RoutePolicy:
     """Return the effective policy for a request.
 
     Unmatched paths inherit :data:`DEFAULT_POLICY` (admin only, ``general``
-    rate bucket, 1 MiB body cap) — that includes Swagger / OpenAPI artefacts
-    and any future route added before its policy entry lands.
+    rate bucket, 1 MiB body cap) — that includes any future route added before
+    its policy entry lands.
     """
     return find_policy(path, method) or DEFAULT_POLICY
 

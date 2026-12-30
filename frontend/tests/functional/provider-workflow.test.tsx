@@ -88,7 +88,7 @@ describe("ProviderKeyRow — validation verdict", () => {
   it("renders a Rejected badge when the backend reports valid:false", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/providers/validate") {
+      if (url === "/api/providers/validate") {
         return new Response(
           JSON.stringify({ valid: false, provider: "openai", surface: "llm" }),
           { status: 200 },
@@ -111,7 +111,7 @@ describe("ProviderKeyRow — validation verdict", () => {
     // The candidate key rode the JSON body (never the URL) under the
     // stored value.
     const call = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/providers/validate",
+      (c) => (c[0] as string) === "/api/providers/validate",
     ) as unknown as [string, RequestInit];
     expect(call[0]).not.toContain("sk-storedkey12345");
     expect(JSON.parse(call[1].body as string)).toMatchObject({

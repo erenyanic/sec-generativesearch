@@ -67,13 +67,6 @@ test("[D34] [D28] the first admin enrols, signs in, searches and signs out", asy
   await page.goto("/");
   await expect(page).toHaveURL(/\/dashboard$/);
 
-  // Compose sets no API_KEY, so any two non-empty values pass the gate; it
-  // still insists on both. WI-2.9 removes it.
-  const operator = page.getByRole("form", { name: "Operator sign-in" });
-  await operator.getByLabel("API key").fill("e2e-no-key-is-set");
-  await operator.getByLabel("Admin key").fill("e2e-no-key-is-set");
-  await operator.getByRole("button", { name: "Sign in" }).click();
-
   const user = page.getByRole("form", { name: "User sign-in" });
   await expect(user).toBeVisible();
   await expect(user.getByRole("alert")).toHaveCount(0);
@@ -99,8 +92,9 @@ test("[D34] [D28] the first admin enrols, signs in, searches and signs out", asy
   const empty: SearchResponse = { hits: [], total: 0 };
   expect(await search(page)).toEqual({ status: 200, body: empty });
 
+  // The sign-in form is the server's confirmation: nothing shows it before (SV-F20).
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
-  await expect(page.getByRole("form", { name: "Operator sign-in" })).toBeVisible();
+  await expect(page.getByRole("form", { name: "User sign-in" })).toBeVisible();
   expect((await search(page)).status).toBe(401);
 
   expect(faults).toEqual([]);

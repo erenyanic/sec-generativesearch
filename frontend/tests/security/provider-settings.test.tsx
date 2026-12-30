@@ -1,10 +1,10 @@
 // Provider Settings page + ProviderKeyRow.
 //
 // Asserts:
-//   - the page loads /api/admin/providers/ and renders each entry
+//   - the page loads /api/providers/ and renders each entry
 //   - "Save" re-encrypts + uploads the vault and clears the password
 //     input (NEVER touches browser storage)
-//   - "Validate" POSTs to /api/admin/providers/validate, body carries
+//   - "Validate" POSTs to /api/providers/validate, body carries
 //     the key but the UI never echoes it back
 //   - "Remove" wipes the stored key
 //   - "Clear all keys" wipes every provider entry
@@ -76,7 +76,7 @@ afterEach(() => {
 function mockCatalogue(): ReturnType<typeof vi.fn> {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
-    if (url === "/api/admin/providers/") {
+    if (url === "/api/providers/") {
       return new Response(JSON.stringify(CATALOGUE), { status: 200 });
     }
     return new Response("{}", { status: 200 });
@@ -134,10 +134,10 @@ describe("ProviderSettingsPage", () => {
   it("Validate POSTs to /providers/validate with key in body, surfaces verdict", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return new Response(JSON.stringify(CATALOGUE), { status: 200 });
       }
-      if (url === "/api/admin/providers/validate") {
+      if (url === "/api/providers/validate") {
         return new Response(
           JSON.stringify({
             valid: true,
@@ -191,7 +191,7 @@ describe("ProviderSettingsPage", () => {
   it("surfaces a 502 validation error without echoing the key", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return new Response(JSON.stringify(CATALOGUE), { status: 200 });
       }
       return new Response(

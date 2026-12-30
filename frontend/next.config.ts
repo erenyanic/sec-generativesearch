@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
-import { buildBackendUrl } from "./src/lib/backend";
+// `next dev` alone: nothing but this server sits in front of the backend there.
+const IS_DEVELOPMENT = process.env.NODE_ENV === "development";
 
 // Per-request CSP nonces live in src/middleware.ts, not here — config-level
 // `headers()` cannot mint a per-request value. Static security headers that
@@ -14,25 +15,23 @@ import { buildBackendUrl } from "./src/lib/backend";
 // release fixes Turbopack, drop `--webpack` from `pnpm build`: the end-to-end test
 // (`tests/e2e/smoke.spec.ts`) says whether it did.
 const config: NextConfig = {
-  // Enrolment calls the backend directly. In an installation nginx routes
-  // `/api/` to it; `next dev` has no nginx in front, so it forwards this one
-  // path. Never in a build: there the backend must see the caller's address.
-  rewrites: () =>
-    Promise.resolve(
-      process.env.NODE_ENV === "development"
-        ? [
-            {
-              source: "/api/auth/enrol",
-              destination: buildBackendUrl("/api/auth/enrol"),
-            },
-          ]
-        : [],
-    ),
-  // The proxy under `/api/admin/` keeps a trailing slash (LR361). Next would
-  // redirect it away first, and the backend then sent the browser to its own
-  // internal address: the dashboard, filings and providers pages stayed empty.
-  // Goes with the proxy at WI-2.9.
-  skipTrailingSlashRedirect: true,
+  // In an installation nginx sends `/api/` to the backend and this server only
+  // serves pages (D31). `next dev` has no nginx in front, so it forwards the calls
+  // itself. Never in a build: there the backend must see the caller's address.
+  rewrites: () => {
+    if (!IS_DEVELOPMENT) {
+      return Promise.resolve([]);
+    }
+    const backend = process.env.SEC_API_BASE_URL ?? "http://127.0.0.1:8000";
+    return Promise.resolve([
+      // The backend tells `/api/filings/` from `/api/filings`, so the slash stays.
+      { source: "/api/:path*/", destination: `${backend}/api/:path*/` },
+      { source: "/api/:path*", destination: `${backend}/api/:path*` },
+    ]);
+  },
+  skipTrailingSlashRedirect: IS_DEVELOPMENT,
+  // Compressing would hold a streamed answer back until it is complete.
+  compress: !IS_DEVELOPMENT,
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,

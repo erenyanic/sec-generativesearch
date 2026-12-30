@@ -72,11 +72,9 @@ def test_the_helper_refuses_unknown_arguments(helper: ModuleType, argv: list[str
     assert helper.main(["openapi_schema.py", *argv]) == 2
 
 
-def test_the_export_does_not_depend_on_the_protected_mode_switch(
+def test_the_export_does_not_depend_on_the_settings(
     helper: ModuleType, schema: dict[str, Any], clean_env: pytest.MonkeyPatch
 ) -> None:
-    # With a key set the /openapi.json route is off; the app object still answers.
-    clean_env.setenv("API_KEY", "a-key-for-this-test-only")
     clean_env.setenv("SEARCH_TOP_K", "17")
     reload_settings()
     assert helper.export() == schema

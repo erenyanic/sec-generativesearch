@@ -5,9 +5,7 @@ Single endpoint under test: ``GET /api/providers/health``.
 Coverage:
 
     - the snapshot body shape + ``Cache-Control: no-store``;
-    - the admin gate: with both keys configured, no keys → 401,
-      API-key only → 403, admin-key only → 401 (read tier rejects first),
-      both → 200;
+    - the admin gate: nobody → 401, a user → 403, an admin → 200;
         - the route reflects no request input and the body carries only the
             content-free snapshot fields;
     - rate-limit / body-cap classification (``general`` bucket, 1 KiB).
@@ -24,8 +22,6 @@ from sec_generative_search.core.provider_health import (
     get_provider_health,
     reset_provider_health,
 )
-from sec_generative_search.core.user_auth import AccountRole
-from tests.conftest import sign_in
 
 pytestmark = pytest.mark.usefixtures("_reset_provider_health_singleton")
 
@@ -86,59 +82,6 @@ class TestSnapshotBody:
 
 @pytest.mark.security
 class TestProviderHealthAuthGate:
-    def test_no_keys_rejected_when_configured(self, api_client_factory) -> None:
-        client = api_client_factory(
-            API_KEY="shared-team-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
-        )
-        response = client.get("/api/providers/health")
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_api_key_only_is_forbidden(self, api_client_factory) -> None:
-        # A valid read key alone must not reach the admin surface.
-        client = api_client_factory(
-            API_KEY="shared-team-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
-        )
-        sign_in(client, role=AccountRole.ADMIN)
-        response = client.get(
-            "/api/providers/health",
-            headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 403
-        assert response.json()["error"] == "admin_required"
-
-    def test_admin_key_only_surfaces_401_not_403(self, api_client_factory) -> None:
-        # The read-tier dependency runs first, so an admin-key-only request
-        # is rejected 401.
-        client = api_client_factory(
-            API_KEY="shared-team-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
-        )
-        response = client.get(
-            "/api/providers/health",
-            headers={"X-Admin-Key": "secret-admin-key"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_both_keys_pass(self, api_client_factory) -> None:
-        client = api_client_factory(
-            API_KEY="shared-team-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="secret-admin-key",  # pragma: allowlist secret
-        )
-        sign_in(client, role=AccountRole.ADMIN)
-        response = client.get(
-            "/api/providers/health",
-            headers={
-                "X-API-Key": "shared-team-key",  # pragma: allowlist secret
-                "X-Admin-Key": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        assert response.status_code == 200
-        assert response.headers["cache-control"] == "no-store"
-
     @pytest.mark.decision("D28")
     def test_without_shared_keys_the_role_still_decides(
         self, api_client: TestClient, user_client: TestClient, admin_client: TestClient

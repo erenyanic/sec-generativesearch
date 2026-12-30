@@ -191,20 +191,6 @@ class TestValidateRouteUnknownProvider:
 
 
 @pytest.mark.security
-class TestValidateRouteAuthGate:
-    def test_api_key_required_when_configured(self, api_client_factory, stub_provider) -> None:
-        stub_provider("ok")
-        client = api_client_factory(API_KEY="rotated-key")  # pragma: allowlist secret
-        # Missing X-API-Key header → 401.
-        response = client.post(
-            "/api/providers/validate",
-            json={"provider": "openai", "api_key": "sk-test-1234"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-
-@pytest.mark.security
 class TestValidateRouteRateLimit:
     @pytest.mark.decision("D4")
     def test_the_limit_is_the_accounts_in_every_browser(
@@ -357,31 +343,6 @@ class TestListProvidersNoSecrets:
             assert "models" not in entry
             assert "model_catalogue" not in entry
             assert "default_model" not in entry
-
-
-@pytest.mark.security
-class TestListProvidersAuthGate:
-    def test_api_key_required_when_configured(self, api_client_factory) -> None:
-        client = api_client_factory(API_KEY="rotated-key")  # pragma: allowlist secret
-        # Missing X-API-Key header → 401, even though the route is a
-        # read-only catalogue (the catalogue's existence is a deployment
-        # fingerprint and is gated when auth is on).
-        response = client.get("/api/providers/")
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_admin_key_not_required(self, api_client_factory) -> None:
-        # Read-tier: an X-API-Key alone (no X-Admin-Key) MUST succeed.
-        client = api_client_factory(
-            API_KEY="read-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="admin-key",  # pragma: allowlist secret
-        )
-        sign_in(client)
-        response = client.get(
-            "/api/providers/",
-            headers={"X-API-Key": "read-key"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 200
 
 
 @pytest.mark.security
@@ -627,27 +588,6 @@ class TestProviderModelsNoSecrets:
         text = response.text.lower()
         for needle in ("api_key", "api-key", "secret", "bearer", "authorization", "***"):
             assert needle not in text, f"forbidden substring {needle!r} leaked into models response"
-
-
-@pytest.mark.security
-class TestProviderModelsAuthGate:
-    def test_api_key_required_when_configured(self, api_client_factory) -> None:
-        client = api_client_factory(API_KEY="rotated-key")  # pragma: allowlist secret
-        response = client.get("/api/providers/openai/models")
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_admin_key_not_required(self, api_client_factory) -> None:
-        client = api_client_factory(
-            API_KEY="read-key",  # pragma: allowlist secret
-            API_ADMIN_KEY="admin-key",  # pragma: allowlist secret
-        )
-        sign_in(client)
-        response = client.get(
-            "/api/providers/openai/models",
-            headers={"X-API-Key": "read-key"},  # pragma: allowlist secret
-        )
-        assert response.status_code == 200
 
 
 @pytest.mark.security

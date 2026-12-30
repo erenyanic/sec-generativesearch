@@ -1,7 +1,7 @@
 // RAG page (`src/app/(app)/rag/page.tsx`).
 //
 // Mounts the page in isolation and asserts:
-//   - the plan request hits `/api/admin/rag/plan` with the raw query in
+//   - the plan request hits `/api/rag/plan` with the raw query in
 //     the body (never on the URL)
 //   - the planned chips render exactly the backend response (no input
 //     splicing)
@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe("RagPage — planning", () => {
-  it("submits the query to /api/admin/rag/plan via POST body (never the URL)", async () => {
+  it("submits the query to /api/rag/plan via POST body (never the URL)", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL) => {
       return new Response(
         JSON.stringify({
@@ -83,15 +83,15 @@ describe("RagPage — planning", () => {
       // mount; we don't care about the order, only that the plan call
       // carries the body and never the URL).
       const planCall = fetchMock.mock.calls.find(
-        (call) => (call[0] as string) === "/api/admin/rag/plan",
+        (call) => (call[0] as string) === "/api/rag/plan",
       );
       expect(planCall).toBeDefined();
     });
     const planCall = fetchMock.mock.calls.find(
-      (call) => (call[0] as string) === "/api/admin/rag/plan",
+      (call) => (call[0] as string) === "/api/rag/plan",
     ) as unknown as [string, RequestInit];
     const [url, init] = planCall;
-    expect(url).toBe("/api/admin/rag/plan");
+    expect(url).toBe("/api/rag/plan");
     expect(url).not.toContain("Apple");
     expect(init.body).toContain("Apple AI risk");
   });
@@ -149,7 +149,7 @@ describe("RagPage — generation streaming", () => {
   it("streams delta + citation + final events into the answer + source panel", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -211,14 +211,14 @@ describe("RagPage — generation streaming", () => {
 
     // The stream call must POST and never include the query in the URL.
     const streamCall = fetchMock.mock.calls.find(
-      (call) => (call[0] as string) === "/api/admin/rag/stream",
+      (call) => (call[0] as string) === "/api/rag/stream",
     );
     expect(streamCall).toBeDefined();
     const [streamUrl, streamInit] = streamCall as unknown as [
       string,
       RequestInit,
     ];
-    expect(streamUrl).toBe("/api/admin/rag/stream");
+    expect(streamUrl).toBe("/api/rag/stream");
     expect(streamUrl).not.toContain("Apple");
     expect(streamInit.method).toBe("POST");
   });
@@ -226,7 +226,7 @@ describe("RagPage — generation streaming", () => {
   it("forwards the advanced retrieval-tuning inputs on the stream body and omits blank ones", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -269,7 +269,7 @@ describe("RagPage — generation streaming", () => {
 
     const streamCall = await waitFor(() => {
       const call = fetchMock.mock.calls.find(
-        (c) => (c[0] as string) === "/api/admin/rag/stream",
+        (c) => (c[0] as string) === "/api/rag/stream",
       );
       expect(call).toBeDefined();
       return call as unknown as [string, RequestInit];
@@ -284,7 +284,7 @@ describe("RagPage — generation streaming", () => {
   it("surfaces an in-stream error event with a retry affordance and preserves the partial answer", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -327,7 +327,7 @@ describe("RagPage — generation streaming", () => {
   it("surfaces a pre-stream 4xx HTTP envelope without echoing the query", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -368,7 +368,7 @@ describe("RagPage — ModelPicker wiring", () => {
   it("forwards picker provider/model/routing_hints into the stream POST body", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return new Response(
           JSON.stringify({
             providers: [
@@ -384,7 +384,7 @@ describe("RagPage — ModelPicker wiring", () => {
           { status: 200 },
         );
       }
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -440,12 +440,12 @@ describe("RagPage — ModelPicker wiring", () => {
 
     await waitFor(() => {
       const streamCall = fetchMock.mock.calls.find(
-        (c) => (c[0] as string) === "/api/admin/rag/stream",
+        (c) => (c[0] as string) === "/api/rag/stream",
       );
       expect(streamCall).toBeDefined();
     });
     const streamCall = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/rag/stream",
+      (c) => (c[0] as string) === "/api/rag/stream",
     ) as unknown as [string, RequestInit];
     const body = JSON.parse(streamCall[1].body as string) as {
       provider: string;
@@ -460,7 +460,7 @@ describe("RagPage — ModelPicker wiring", () => {
   it("does NOT attach routing_hints when the provider is non-OpenRouter", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return new Response(
           JSON.stringify({
             providers: [
@@ -471,7 +471,7 @@ describe("RagPage — ModelPicker wiring", () => {
           { status: 200 },
         );
       }
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return new Response(
           JSON.stringify({
             plan: SAMPLE_PLAN,
@@ -518,12 +518,12 @@ describe("RagPage — ModelPicker wiring", () => {
 
     await waitFor(() => {
       const streamCall = fetchMock.mock.calls.find(
-        (c) => (c[0] as string) === "/api/admin/rag/stream",
+        (c) => (c[0] as string) === "/api/rag/stream",
       );
       expect(streamCall).toBeDefined();
     });
     const streamCall = fetchMock.mock.calls.find(
-      (c) => (c[0] as string) === "/api/admin/rag/stream",
+      (c) => (c[0] as string) === "/api/rag/stream",
     ) as unknown as [string, RequestInit];
     const body = JSON.parse(streamCall[1].body as string) as Record<
       string,

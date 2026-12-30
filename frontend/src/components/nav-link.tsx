@@ -4,9 +4,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, type JSX } from "react";
+import type { JSX } from "react";
 
-import { getStatus } from "@/lib/api";
+import { useIsAdmin } from "@/lib/use-is-admin";
 
 export function NavLink({
   href,
@@ -37,22 +37,5 @@ export function NavLink({
 
 /** The way to the Admin page, for admins. The server checks the role, not this. */
 export function AdminNavLink(): JSX.Element | null {
-  const [isAdmin, setIsAdmin] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    getStatus().then(
-      (status) => {
-        if (!cancelled) {
-          setIsAdmin(status.is_admin);
-        }
-      },
-      () => {
-        // The page can still be opened by its address.
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return isAdmin ? <NavLink href="/admin" label="Admin" /> : null;
+  return useIsAdmin() ? <NavLink href="/admin" label="Admin" /> : null;
 }

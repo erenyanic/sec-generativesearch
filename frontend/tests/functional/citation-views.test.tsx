@@ -110,10 +110,10 @@ describe("RagPage — citation chip rendering", () => {
   it("links each in-text [N] marker to its source card with a descriptive title", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return streamingResponse([
@@ -164,10 +164,10 @@ describe("RagPage — citation chip rendering", () => {
   it("renders an unmatched marker as an inert 'unmatched citation' chip", async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
-      if (url === "/api/admin/rag/plan") {
+      if (url === "/api/rag/plan") {
         return planResponse();
       }
-      if (url === "/api/admin/providers/") {
+      if (url === "/api/providers/") {
         return emptyProvidersResponse();
       }
       return streamingResponse([

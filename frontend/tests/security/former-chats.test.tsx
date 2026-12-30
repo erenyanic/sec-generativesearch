@@ -124,7 +124,7 @@ describe("bringing old chats back", () => {
     waiting.turns = waiting.turns.map((t, i) => ({ ...t, index: i }));
     const kept: number[] = [];
     vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
-      const path = url.replace("/api/admin/chats/former/1/", "");
+      const path = url.replace("/api/chats/former/1/", "");
       const rows = waiting.turns as ((typeof waiting.turns)[number] & { index: number })[];
       if (path === "unlock") {
         return Promise.resolve(

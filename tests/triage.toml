@@ -46,7 +46,7 @@ reason = "Citation views; inline markers at step 6a."
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D031"]
-reason = "The development-only enrolment rewrite (WI-2.1); WI-2.9 sends every call to /api/ directly and rewrites it."
+reason = "`next dev` forwards the API calls, a build never does (WI-2.9)."
 
 [files."frontend/tests/functional/filings-pagination.test.tsx"]
 class = "keep"
@@ -80,29 +80,11 @@ class = "keep"
 decisions = ["D001", "D003", "D045", "D065"]
 reason = "The Admin page: people and machine tokens; what is asked first, sent and shown once (WI-2.8)."
 
-[files."frontend/tests/security/admin-proxy.test.ts"]
-class = "retire"
-step = "2"
-decisions = ["D001", "D031"]
-reason = "Next.js admin proxy; removed at WI-2.9."
-
-[files."frontend/tests/security/admin-session-route.test.ts"]
-class = "retire"
-step = "2"
-decisions = ["D001", "D031"]
-reason = "Admin-session route of the Next.js proxy; removed at WI-2.9."
-
-[files."frontend/tests/security/admin-session.test.ts"]
-class = "retire"
-step = "2"
-decisions = ["D001", "D031"]
-reason = "Server-side admin keystore of the Next.js proxy; removed at WI-2.9."
-
 [files."frontend/tests/security/api-client.test.ts"]
 class = "rewrite"
 step = "2, 6a"
 decisions = ["D031", "D084"]
-reason = "API client; direct routes at WI-2.9, key headers at WI-6a.2."
+reason = "API client; key headers at WI-6a.2."
 
 [files."frontend/tests/security/app-shell.test.tsx"]
 class = "keep"
@@ -164,6 +146,11 @@ reason = "ESLint hygiene rules; the one browser-database exception at WI-2.6."
 class = "keep"
 decisions = []
 reason = "No external assets; convention."
+
+[files."frontend/tests/security/filings-page.test.tsx"]
+class = "keep"
+decisions = ["D003"]
+reason = "The filings page: who sees the delete buttons, one or several rows (WI-2.9)."
 
 [files."frontend/tests/security/former-chats.test.tsx"]
 class = "keep"
@@ -235,7 +222,17 @@ reason = "Provider settings UI; reworded at WI-6a.2."
 class = "rewrite"
 step = "2, 6a"
 decisions = ["D031", "D092"]
-reason = "RAG page; direct routes at WI-2.9, the flow at step 6a."
+reason = "RAG page; the flow at step 6a."
+
+[files."frontend/tests/security/sign-out.test.tsx"]
+class = "keep"
+decisions = ["D130"]
+reason = "Signing out with the shell inside the gate: no sign-in form before the server confirms (SV-F20)."
+
+[files."frontend/tests/security/single-origin.test.ts"]
+class = "keep"
+decisions = ["D001", "D031"]
+reason = "No route handler, shared key or backend address in the frontend (WI-2.9)."
 
 [files."frontend/tests/security/skeleton.test.tsx"]
 class = "keep"
@@ -262,23 +259,17 @@ class = "keep"
 decisions = ["D011", "D061", "D115"]
 reason = "The vault's formats against the shared known-answer vectors (WI-2.6)."
 
-[files."frontend/tests/security/welcome-gate.test.tsx"]
-class = "retire"
-step = "2"
-decisions = ["D001"]
-reason = "Shared-key welcome gate; removed at WI-2.9."
-
 [files."tests/api/test_access_log.py"]
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D083"]
-reason = "Access-log header masking; the masked header set changes when the shared-key and demo-reset headers go (WI-2.9, WI-2.10)."
+reason = "Access-log header masking; the masked header set changes when the demo-reset header goes (WI-2.10); the old shared-key headers stay masked."
 
 [files."tests/api/test_admin_users.py"]
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D003"]
-reason = "Admin user routes gated by the shared admin key; regated by the admin role (WI-2.1, WI-2.9)."
+reason = "Admin user routes, gated by the admin role (WI-2.1, WI-2.9)."
 
 [files."tests/api/test_auth_routes.py"]
 class = "rewrite"
@@ -286,17 +277,11 @@ step = "2"
 decisions = ["D002", "D008", "D011"]
 reason = "Sign-in and enrolment routes on in-memory sessions; rebuilt on server-side sessions and the vault (WI-2.2, WI-2.6); the EDGAR lockstep part moves at step 4 (D18)."
 
-[files."tests/api/test_auth_tiers.py"]
-class = "rewrite"
-step = "2"
-decisions = ["D001"]
-reason = "Mixed: the shared-key tier classes retire at WI-2.9 (retire list); the secure_compare class moves to the core tests and stays."
-
 [files."tests/api/test_catalogue_refresh.py"]
 class = "rewrite"
 step = "2, 6a"
 decisions = ["D001", "D086"]
-reason = "Admin catalogue-refresh route: regated by role at WI-2.9; catalogue rules at step 6a."
+reason = "Admin catalogue-refresh route; catalogue rules at step 6a."
 
 [files."tests/api/test_chats.py"]
 class = "keep"
@@ -319,7 +304,7 @@ reason = "Demo-reset route and token; today's demo mode retires at WI-2.10."
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D002"]
-reason = "Shared-key dependencies and the resolver chain; rebuilt on sessions and roles (WI-2.2, WI-2.9)."
+reason = "Who is an admin, and the resolver chain, which goes at step 6a."
 
 [files."tests/api/test_edgar_identity.py"]
 class = "rewrite"
@@ -349,7 +334,7 @@ reason = "Ingest routes on the in-process TaskManager; rebuilt on the PostgreSQL
 class = "rewrite"
 step = "2, 6, 7"
 decisions = ["D004", "D025", "D045", "D074"]
-reason = "Access tokens for machines (WI-2.5); the shared keys go at WI-2.9, the metrics routes change at WI-6.9, upgrade-check comes at WI-7.5."
+reason = "Access tokens for machines (WI-2.5); the metrics routes change at WI-6.9, upgrade-check comes at WI-7.5."
 
 [files."tests/api/test_metrics.py"]
 class = "rewrite"
@@ -383,7 +368,7 @@ reason = "ROUTE_POLICIES; reworded with roles at WI-2.3 and WI-2.4."
 class = "rewrite"
 step = "6a"
 decisions = ["D073", "D084"]
-reason = "Provider health surface; gated by role from WI-2.9, rebuilt at step 6a."
+reason = "Provider health surface, gated by role; rebuilt at step 6a."
 
 [files."tests/api/test_providers.py"]
 class = "rewrite"
@@ -436,12 +421,12 @@ reason = "Search route on ChromaDB; rebuilt on pgvector at step 5."
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D002", "D028"]
-reason = "Cross-cutting auth properties of shared keys and in-memory sessions; rebuilt around accounts at step 2."
+reason = "Cross-cutting auth properties of accounts and sessions."
 
 [files."tests/api/test_security_route_inventory.py"]
 class = "keep"
 decisions = ["D003", "D028"]
-reason = "The route policy table's roles, checked route by route (WI-2.3); the shared-key probe goes at WI-2.9."
+reason = "The route policy table's roles, checked route by route (WI-2.3)."
 
 [files."tests/api/test_account_isolation.py"]
 class = "keep"

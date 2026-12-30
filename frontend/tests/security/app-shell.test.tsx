@@ -1,15 +1,10 @@
-// Signing out from the navigation bar (D2, D130; WI-2.2).
+// Signing out from the navigation bar (D2; WI-2.2). `sign-out.test.tsx` has the whole
+// page, the gate included.
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
-
-// `api` first: `user-vault`, `api` and `provider-keys` import each other.
-import "@/lib/api";
-
-import { AppShell } from "@/components/app-shell";
-import * as vault from "@/lib/user-vault";
 
 const originalFetch = globalThis.fetch;
 const originalLocation = window.location;
@@ -35,27 +30,19 @@ describe("AppShell sign-out", () => {
     ["Sign out", false],
     ["Sign out everywhere", true],
   ])("[D2] %s ends the session, then reloads the whole page", async (label, everywhere) => {
+    // Fresh modules: a real page is gone after the first sign-out.
+    vi.resetModules();
+    await import("@/lib/api"); // first: `user-vault`, `api` and `provider-keys` form a ring
+    const vault = await import("@/lib/user-vault");
+    const { AppShell } = await import("@/components/app-shell");
     const signOut = vi.spyOn(vault, "signOutUser").mockResolvedValue(true);
     render(<AppShell>page</AppShell>);
     fireEvent.click(screen.getByRole("button", { name: label }));
     await waitFor(() => {
       expect(assign).toHaveBeenCalledWith("/");
     });
-    expect(signOut).toHaveBeenCalledWith(everywhere);
-    expect(screen.queryByRole("alert")).toBeNull();
-  });
-
-  it("[D130] says so when the server did not confirm, and lets the person retry", async () => {
-    // Without a time limit the session stays open; a sign-in form would hide that.
-    vi.spyOn(vault, "signOutUser").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    render(<AppShell>page</AppShell>);
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/still be signed in/i);
-    expect(assign).not.toHaveBeenCalled();
+    expect(signOut).toHaveBeenCalledExactlyOnceWith(everywhere);
+    // One session to end, and `signOutUser` ends it.
     expect(fetchMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-    await waitFor(() => {
-      expect(assign).toHaveBeenCalledWith("/");
-    });
   });
 });

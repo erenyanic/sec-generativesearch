@@ -8,9 +8,8 @@ route-level tests already cover three of the six dimensions in depth:
       exhaustively walks the header → session → encrypted-user (admin
       gated) → admin-env precedence, including the forged-cookie
       fall-through and the admin gate on the encrypted tier.
-    - Two-tier admin-key gating — :mod:`tests.api.test_auth_tiers`
-      exercises the full ``API_KEY`` x ``API_ADMIN_KEY`` matrix with
-      ``admin_route_dependencies()``.
+    - Roles — :mod:`tests.api.test_security_route_inventory` calls every
+      route as nobody, as a user and as an admin.
     - Rate limits — :mod:`tests.api.test_rate_limits`.
 
 This module fills the remaining gaps in a single file so the cross-
@@ -167,7 +166,7 @@ class TestCrossRouteAuditNoLeak:
     Hits one read-tier route (``/api/auth/session``) and one destructive
     admin-tier route (``DELETE /api/filings/{accession}``) so the
     invariant is verified across at least two surfaces. The route-level
-    audit lines (``session_minted``, ``api_key_denied``, ``admin_denied``)
+    audit lines (``session_minted``, ``admin_role_denied``)
     have been individually tested; this assertion is the *cross-cutting*
     check that no header value lands in any audit line from any route.
     """
@@ -177,10 +176,7 @@ class TestCrossRouteAuditNoLeak:
         api_client_factory,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        client = api_client_factory(
-            API_KEY=_API_KEY,
-            API_ADMIN_KEY=_ADMIN_KEY,
-        )
+        client = api_client_factory()
 
         package_logger = logging.getLogger(LOGGER_NAME)
         prior_propagate = package_logger.propagate
@@ -202,10 +198,10 @@ class TestCrossRouteAuditNoLeak:
                         "Authorization": f"Bearer {_PROVIDER_KEY}",
                     },
                 )
-                # Trigger a 401 on a destructive route — the
-                # ``api_key_denied`` audit line must not echo the
-                # supplied (wrong) key. Use a wrong API key shaped like
-                # the real one so the check is not trivially satisfied.
+                # Trigger a 403 on a destructive route — its
+                # ``admin_role_denied`` audit line must not echo what
+                # the caller sent.
+                sign_in(client)
                 client.delete(
                     "/api/filings/0000320193-23-000077",
                     headers={
@@ -223,7 +219,7 @@ class TestCrossRouteAuditNoLeak:
         ]
         # We must have produced at least one audit line so the assertion
         # below is actually exercising something.
-        assert audit_messages, "expected at least one SECURITY_AUDIT line"
+        assert any("admin_role_denied" in message for message in audit_messages)
 
         for message in audit_messages:
             assert _API_KEY not in message

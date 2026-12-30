@@ -32,7 +32,7 @@ Security contract (shared by both routes):
         - Query / plan travels in the body, never the URL. Audit-log carries
             metadata only; the raw query never lands in any non-redacted log
             line.
-        - Both routes are read-tier (``Depends(verify_api_key)``). Generation
+        - Both routes are for every signed-in account. Generation
             is a read-only side effect on the upstream LLM (no server-state
             mutation) and every authenticated tenant must be able to run it.
         - Rate-limited per account in the ``rag`` bucket (``ROUTE_POLICIES``).
@@ -71,7 +71,6 @@ from sec_generative_search.api.dependencies import (
     client_ip,
     get_retrieval_service,
     request_scoped_resolver,
-    verify_api_key,
 )
 from sec_generative_search.api.errors import envelope, http_error
 from sec_generative_search.api.schemas import (
@@ -146,7 +145,7 @@ __all__ = ["router"]
 logger = get_logger(__name__)
 
 
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 class _ProviderChoice(Protocol):
@@ -459,8 +458,7 @@ def plan_query(
         except ProviderError as exc:
             # Terminal auth (401), transient (503) and generic-provider (502)
             # failures collapse onto the shared ladder.  The auth rung is
-            # distinct from the route-level 401 ``unauthorised`` (invalid
-            # ``X-API-Key``).
+            # distinct from the gate's 401 ``session_required``.
             _raise_provider_http_error(
                 exc,
                 provider_name=provider_name,

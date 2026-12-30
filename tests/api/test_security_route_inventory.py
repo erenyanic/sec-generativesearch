@@ -4,9 +4,6 @@
 opening a route takes two deliberate edits.  The sweeps then call every route the
 live app has, as nobody, as a user and as an admin, and judge by the HTTP answer,
 never by FastAPI's internals, which change between versions.
-
-Until WI-2.9 the shared ``API_KEY`` and ``API_ADMIN_KEY`` are checked too; the probe at
-the end holds their order: API key, session, role, admin key.
 """
 
 from __future__ import annotations
@@ -91,6 +88,7 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     ("GET", "/api/providers/health"): _ADMIN,
     ("POST", "/api/providers/catalogue/refresh"): _ADMIN,
     ("GET", "/api/metrics/"): _ADMIN,
+    ("GET", "/api/openapi.json"): _ADMIN,
     ("POST", "/api/admin/tokens"): _ADMIN,
     ("GET", "/api/admin/tokens"): _ADMIN,
     ("DELETE", "/api/admin/tokens/{token_id}"): _ADMIN,
@@ -122,8 +120,15 @@ _RELAXED_RATE_LIMITS = {
     )
 }
 
-_SWEEP_API_KEY = "sweep-shared-api-key"  # pragma: allowlist secret
-_SWEEP_ADMIN_KEY = "sweep-shared-admin-key"  # pragma: allowlist secret
+# The shared keys D1 removed, configured and sent as they used to be.
+_OLD_SETTINGS = {
+    "API_KEY": "sweep-shared-api-key",  # pragma: allowlist secret
+    "API_ADMIN_KEY": "sweep-shared-admin-key",  # pragma: allowlist secret
+}
+_OLD_HEADERS = {
+    "X-API-Key": _OLD_SETTINGS["API_KEY"],
+    "X-Admin-Key": _OLD_SETTINGS["API_ADMIN_KEY"],
+}
 
 
 def _concrete_path(path: str) -> str:
@@ -132,15 +137,14 @@ def _concrete_path(path: str) -> str:
 
 
 def _live_routes(app) -> set[tuple[str, str]]:
-    """Every route the app serves except FastAPI's own documentation pages.
+    """Every route the app serves.
 
     ``iter_route_contexts`` and not ``app.routes``: FastAPI keeps an included router as
     one entry there, so a sweep over it saw no route at all and passed (SV-F18).
     """
     found: set[tuple[str, str]] = set()
     for route in iter_route_contexts(app.routes):
-        if route.path not in {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}:
-            found |= {(method, route.path) for method in route.methods or {"WEBSOCKET"}}
+        found |= {(method, route.path) for method in route.methods or {"WEBSOCKET"}}
     return found
 
 
@@ -226,7 +230,7 @@ class TestRouteAuthTierInventory:
 
     @pytest.mark.parametrize("role", list(AccountRole))
     def test_an_account_reaches_the_routes_of_its_role(self, sweep_app, role) -> None:
-        """The other half: the gate is not simply closed.  Every answer is no-store."""
+        """The other half: the gate is not simply closed."""
         roles = (_USER, _ADMIN) if role is AccountRole.ADMIN else (_USER,)
         for method, path in _http_routes(*roles):
             client = self._client(sweep_app)
@@ -240,6 +244,7 @@ class TestRouteAuthTierInventory:
             r = self._client(sweep_app).request(method, _concrete_path(path))
             assert r.status_code not in {403, 404, 405}, path
             assert "session_required" not in r.text, path
+            assert r.headers["cache-control"] == "no-store", path
 
     def test_a_route_missing_from_the_table_needs_an_admin(self, api_app) -> None:
         @api_app.get("/api/forgotten")
@@ -274,26 +279,42 @@ class TestRouteAuthTierInventory:
             assert len(asked) == expected
 
     def test_token_routes_refuse_the_api_and_admin_keys(self, api_client_factory) -> None:
-        """A token-gated route is 401 with no header, with both keys and for an admin."""
-        client = api_client_factory(
-            API_KEY=_SWEEP_API_KEY, API_ADMIN_KEY=_SWEEP_ADMIN_KEY, **_RELAXED_RATE_LIMITS
-        )
-        keys = {"X-API-Key": _SWEEP_API_KEY, "X-Admin-Key": _SWEEP_ADMIN_KEY}
+        """A token-gated route is 401 with no header, with the old keys and for an admin."""
+        client = api_client_factory(**_OLD_SETTINGS, **_RELAXED_RATE_LIMITS)
         for method, path in _TOKEN_ROUTES:
             assert client.request(method, path).status_code == 401
-            assert client.request(method, path, headers=keys).status_code == 401
+            assert client.request(method, path, headers=_OLD_HEADERS).status_code == 401
             sign_in(client, role=AccountRole.ADMIN)
-            assert client.request(method, path, headers=keys).status_code == 401
+            assert client.request(method, path, headers=_OLD_HEADERS).status_code == 401
 
-    def test_every_admin_route_runs_api_key_before_admin_key(self, api_client_factory) -> None:
-        """Whoever lacks the API key learns nothing else: not that a session or the
-        admin role is missing."""
-        client = api_client_factory(
-            API_KEY=_SWEEP_API_KEY, API_ADMIN_KEY=_SWEEP_ADMIN_KEY, **_RELAXED_RATE_LIMITS
-        )
+    @pytest.mark.decision("D1")
+    def test_the_old_shared_keys_open_nothing_and_are_asked_for_nowhere(
+        self, sweep_app, api_client_factory
+    ) -> None:
+        app = api_client_factory(**_OLD_SETTINGS, **_RELAXED_RATE_LIMITS).app
+        nobody, user = self._client(app), self._client(app)
+        sign_in(user)
         for method, path in _http_routes(_USER, _ADMIN):
-            r = client.request(method, _concrete_path(path))
-            assert (r.status_code, r.json()["error"]) == (401, "unauthorised"), path
+            r = nobody.request(method, _concrete_path(path), headers=_OLD_HEADERS)
+            assert (r.status_code, r.json()["error"]) == (401, "session_required"), path
+        for method, path in _http_routes(_ADMIN):
+            r = user.request(method, _concrete_path(path), headers=_OLD_HEADERS)
+            assert (r.status_code, r.json()["error"]) == (403, "admin_required"), path
+        for method, path in _http_routes(_USER, _ADMIN):
+            admin = self._client(app)
+            sign_in(admin, role=AccountRole.ADMIN)
+            r = admin.request(method, _concrete_path(path))
+            assert r.status_code not in {401, 403}, (method, path, r.text)
+
+    @pytest.mark.parametrize("name", ["Cookie", "Authorization"])
+    def test_a_non_ascii_credential_is_refused_and_never_an_error(self, sweep_app, name) -> None:
+        """A bare ``hmac.compare_digest`` on ``str`` raised here: an unaudited 500."""
+        scheme = f"{SESSION_COOKIE_NAME}=" if name == "Cookie" else "Bearer "
+        # Starlette decodes header bytes as latin-1, so each byte arrives as "é".
+        headers = {name: scheme.encode() + b"\xe9" * 24}
+        for method, path in _http_routes(_USER, _ADMIN):
+            r = self._client(sweep_app).request(method, _concrete_path(path), headers=headers)
+            assert r.status_code == 401, (method, path)
 
 
 # ---------------------------------------------------------------------------
@@ -301,71 +322,8 @@ class TestRouteAuthTierInventory:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.security
-class TestAdminKeyOnlyProbe:
-    """With both keys configured, an admin-key-only request is ``401``.
-
-    The structural sweep proves the *wiring*; this proves the *behaviour*
-    so the two cannot silently diverge. Routes chosen carry no required
-    body, so the auth dependency is the only gate and the status is an
-    unambiguous 401/403 (never a 422 from body validation).
-    """
-
-    _API_KEY = "shared-team-key-PROBE"  # pragma: allowlist secret
-    _ADMIN_KEY = "secret-admin-key-PROBE"  # pragma: allowlist secret
-
-    # (method, path) — body-free admin routes spanning metrics,
-    # provider-health, filings, and users.
-    _PROBE_ROUTES = (
-        ("GET", "/api/metrics/"),
-        ("GET", "/api/providers/health"),
-        ("DELETE", "/api/filings/0000320193-23-000077"),
-        ("POST", "/api/admin/users/some-user-id/unlock"),
-    )
-
-    @pytest.fixture
-    def client(self, api_client_factory):
-        return api_client_factory(API_KEY=self._API_KEY, API_ADMIN_KEY=self._ADMIN_KEY)
-
-    @pytest.mark.parametrize(("method", "path"), _PROBE_ROUTES)
-    def test_no_header_returns_401_not_403(self, client, method: str, path: str) -> None:
-        # Neither header supplied.  The API tier runs first and rejects
-        # with 401 — the caller must never learn the admin gate even
-        # exists until they clear the read tier.  This is the case whose
-        # status code *flips* (401 -> 403) if the admin gate is ever
-        # ordered ahead of the API-key gate, so it is the behavioural
-        # mirror of the structural ordering lock above.
-        response = client.request(method, path)
-        assert response.status_code == 401, (
-            f"{method} {path}: no-header request must surface 401 (API tier first), "
-            f"got {response.status_code}"
-        )
-        assert response.json()["error"] == "unauthorised"
-
-    @pytest.mark.parametrize(("method", "path"), _PROBE_ROUTES)
-    def test_admin_key_only_returns_401_not_403(self, client, method: str, path: str) -> None:
-        # X-Admin-Key supplied, X-API-Key omitted.
-        response = client.request(method, path, headers={"X-Admin-Key": self._ADMIN_KEY})
-        assert response.status_code == 401, (
-            f"{method} {path}: admin-key-only must surface 401 (API tier first), "
-            f"got {response.status_code}"
-        )
-        assert response.json()["error"] == "unauthorised"
-
-    @pytest.mark.parametrize(("method", "path"), _PROBE_ROUTES)
-    def test_api_key_only_returns_403_admin_required(self, client, method: str, path: str) -> None:
-        # X-API-Key supplied, X-Admin-Key omitted, by an admin account.
-        sign_in(client, role=AccountRole.ADMIN)
-        response = client.request(method, path, headers={"X-API-Key": self._API_KEY})
-        assert response.status_code == 403, (
-            f"{method} {path}: api-key-only must surface 403 admin_required, "
-            f"got {response.status_code}"
-        )
-        assert response.json()["error"] == "admin_required"
-
-
 # ---------------------------------------------------------------------------
-# 3. Secret handling
+# 2. Secret handling
 # ---------------------------------------------------------------------------
 
 
@@ -373,13 +331,11 @@ class TestAdminKeyOnlyProbe:
 class TestConfiguredSecretNeverInResponseBody:
     """No configured infrastructure secret is ever echoed to the wire.
 
-    A denial or validation envelope must never carry the server's
-    configured ``API_KEY`` / ``API_ADMIN_KEY``, nor the wrong credential
-    the caller supplied.
+    A denial or validation envelope must never carry a secret the server is
+    configured with, nor the wrong credential the caller supplied.
     """
 
-    _API_KEY = "configured-api-key-SENTINEL-A"  # pragma: allowlist secret
-    _ADMIN_KEY = "configured-admin-key-SENTINEL-B"  # pragma: allowlist secret
+    _PEPPER = "configured-pepper-SENTINEL-A"  # pragma: allowlist secret
     _WRONG_KEY = "supplied-wrong-key-SENTINEL-C"  # pragma: allowlist secret
     _PROVIDER_KEY = "sk-supplied-provider-SENTINEL-D"  # pragma: allowlist secret
     _RESET_TOKEN = "configured-demo-reset-token-SENTINEL-E"  # pragma: allowlist secret
@@ -387,8 +343,7 @@ class TestConfiguredSecretNeverInResponseBody:
     @pytest.fixture
     def client(self, api_client_factory):
         return api_client_factory(
-            API_KEY=self._API_KEY,
-            API_ADMIN_KEY=self._ADMIN_KEY,
+            API_AUTH_PEPPER=self._PEPPER,
             API_DEMO_MODE="true",
             API_DEMO_RESET_TOKEN=self._RESET_TOKEN,
         )
@@ -396,51 +351,32 @@ class TestConfiguredSecretNeverInResponseBody:
     def test_no_configured_or_supplied_secret_appears_in_any_body(self, client) -> None:
         bodies: list[str] = []
 
-        # 401: missing key on a read-tier route.
+        # 401: nobody is signed in, without and with a credential that is none.
         bodies.append(client.get("/api/status/").text)
-        # 401: wrong key on a read-tier route.
-        bodies.append(client.get("/api/status/", headers={"X-API-Key": self._WRONG_KEY}).text)
-        sign_in(client, role=AccountRole.ADMIN)
-        # 403: api-key valid, admin key missing on a destructive route.
-        bodies.append(
-            client.delete(
-                "/api/filings/0000320193-23-000077",
-                headers={"X-API-Key": self._API_KEY},
-            ).text
-        )
-        # 403: api-key valid, admin key wrong on a destructive route.
-        bodies.append(
-            client.delete(
-                "/api/filings/0000320193-23-000077",
-                headers={"X-API-Key": self._API_KEY, "X-Admin-Key": self._WRONG_KEY},
-            ).text
-        )
+        bearer = {"Authorization": f"Bearer {self._WRONG_KEY}"}
+        bodies.append(client.get("/api/status/", headers=bearer).text)
+        bodies.append(client.get("/api/metrics", headers=bearer).text)
+        # 403: signed in without the admin role.
+        sign_in(client)
+        bodies.append(client.delete("/api/filings/0000320193-23-000077", headers=bearer).text)
         # Validate route: a supplied provider key must never be echoed back.
         bodies.append(
             client.post(
                 "/api/providers/validate",
-                headers={"X-API-Key": self._API_KEY},
                 json={"provider": "openai", "api_key": self._PROVIDER_KEY},
             ).text
         )
 
-        # 401: the demo-reset route with a wrong / admin credential.
+        # 401: the demo-reset route with a wrong credential.
         bodies.append(
             client.post(
                 "/api/admin/demo-reset", headers={"X-Demo-Reset-Token": self._WRONG_KEY}
             ).text
         )
-        bodies.append(
-            client.post(
-                "/api/admin/demo-reset",
-                headers={"X-API-Key": self._API_KEY, "X-Admin-Key": self._ADMIN_KEY},
-            ).text
-        )
 
         joined = "\n".join(bodies)
         for secret in (
-            self._API_KEY,
-            self._ADMIN_KEY,
+            self._PEPPER,
             self._WRONG_KEY,
             self._PROVIDER_KEY,
             self._RESET_TOKEN,

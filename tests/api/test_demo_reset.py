@@ -20,8 +20,6 @@ from sec_generative_search.core.exceptions import DatabaseError
 
 _TOKEN = "demo-reset-token-SENTINEL-0123456789abcdef"  # pragma: allowlist secret
 _WRONG = "demo-reset-token-WRONG-0123456789abcdefghi"  # pragma: allowlist secret
-_API_KEY = "configured-api-key-for-demo-tests"  # pragma: allowlist secret
-_ADMIN_KEY = "configured-admin-key-for-demo-tests"  # pragma: allowlist secret
 _PATH = "/api/admin/demo-reset"
 _HEADER = "X-Demo-Reset-Token"
 
@@ -111,8 +109,8 @@ class TestTokenGate:
     def test_api_and_admin_keys_do_not_open_it(self, reset_client) -> None:
         """Least privilege both ways: the admin credentials cannot reset the
         demo, and the token is not an admin credential."""
-        client, store, _ = reset_client(API_KEY=_API_KEY, API_ADMIN_KEY=_ADMIN_KEY)
-        response = client.post(_PATH, headers={"X-API-Key": _API_KEY, "X-Admin-Key": _ADMIN_KEY})
+        client, store, _ = reset_client()
+        response = client.post(_PATH, headers={"X-API-Key": "any", "X-Admin-Key": "any"})
         assert response.status_code == 401
         assert store.cleared == 0
         # …and the token does not pass the admin tier elsewhere.

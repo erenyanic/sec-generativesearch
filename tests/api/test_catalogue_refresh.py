@@ -6,8 +6,7 @@ The refresh *engine* (bounded fetch + untrusted-input validation + overlay
 write) is exercised exhaustively in ``tests/providers/test_refresh.py``; here
 we own only the route's contract:
 
-    - the admin gate (rule A): no keys → 401, API-key only → 403, admin-key
-      only → 401 (read tier rejects first), both → 200;
+    - the admin gate (rule A): nobody → 401, a user → 403, an admin → 200;
     - the success body is a content-free, allow-list lift of
       :class:`CatalogueRefreshReport` (source + counts only — never the
       overlay filesystem path) behind ``Cache-Control: no-store``;
@@ -29,8 +28,6 @@ from fastapi.testclient import TestClient
 
 from sec_generative_search.core.exceptions import CatalogueRefreshError
 from sec_generative_search.core.types import CatalogueRefreshReport
-from sec_generative_search.core.user_auth import AccountRole
-from tests.conftest import sign_in
 
 _ROUTE = "/api/providers/catalogue/refresh"
 
@@ -211,44 +208,6 @@ class TestRefreshPrivacy:
 
 @pytest.mark.security
 class TestRefreshAuthGate:
-    _API_KEY = "shared-team-key"  # pragma: allowlist secret
-    _ADMIN_KEY = "secret-admin-key"  # pragma: allowlist secret
-
-    @pytest.fixture
-    def client(self, api_client_factory, monkeypatch: pytest.MonkeyPatch) -> TestClient:
-        # Patch the engine on the module so even an authorised request never
-        # reaches the network. The gate tests below never get that far, but a
-        # both-keys request would.
-        import sec_generative_search.api.routes.catalogue as route
-
-        monkeypatch.setattr(route, "refresh_overlay", lambda **_: _report())
-        return api_client_factory(API_KEY=self._API_KEY, API_ADMIN_KEY=self._ADMIN_KEY)
-
-    def test_no_keys_rejected(self, client: TestClient) -> None:
-        response = client.post(_ROUTE)
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_api_key_only_is_forbidden(self, client: TestClient) -> None:
-        sign_in(client, role=AccountRole.ADMIN)
-        response = client.post(_ROUTE, headers={"X-API-Key": self._API_KEY})
-        assert response.status_code == 403
-        assert response.json()["error"] == "admin_required"
-
-    def test_admin_key_only_surfaces_401_not_403(self, client: TestClient) -> None:
-        response = client.post(_ROUTE, headers={"X-Admin-Key": self._ADMIN_KEY})
-        assert response.status_code == 401
-        assert response.json()["error"] == "unauthorised"
-
-    def test_both_keys_pass(self, client: TestClient) -> None:
-        sign_in(client, role=AccountRole.ADMIN)
-        response = client.post(
-            _ROUTE,
-            headers={"X-API-Key": self._API_KEY, "X-Admin-Key": self._ADMIN_KEY},
-        )
-        assert response.status_code == 200
-        assert response.headers["cache-control"] == "no-store"
-
     @pytest.mark.decision("D28")
     def test_without_shared_keys_the_role_still_decides(
         self, api_client: TestClient, user_client: TestClient, admin_client: TestClient, monkeypatch

@@ -4,8 +4,8 @@
     python tests/openapi_schema.py check  # CI job "test"
 
 ``frontend/openapi.json`` is the contract between the API and the frontend. This script
-exports it from the app object, never over HTTP: the ``/openapi.json`` route is off
-whenever ``API_KEY`` is set. The frontend's types are generated from the file
+exports it from the app object, never over HTTP: the ``/api/openapi.json`` route needs a
+signed-in admin. The frontend's types are generated from the file
 (``pnpm generate:api-types``), and CI checks both links: file against app here, types
 against file in the ``frontend`` job. So neither job needs the other's toolchain, and a
 change to the API shows up as a reviewed diff.

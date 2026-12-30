@@ -816,15 +816,16 @@ class TestProviderCredentialPersistenceToggle:
 
 @pytest.mark.security
 class TestApiSettings:
-    def test_empty_string_api_key_becomes_none(
-        self,
-        clean_env: pytest.MonkeyPatch,
-    ) -> None:
-        """An empty API_KEY must NOT accidentally enable a zero-length credential."""
-        clean_env.setenv("API_KEY", "")
-        s = Settings()
-        assert s.api.key is None
-        assert s.api.admin_key is None
+    def test_an_empty_secret_is_no_secret(self, clean_env: pytest.MonkeyPatch) -> None:
+        """An empty value must never become a zero-length credential."""
+        clean_env.setenv("API_AUTH_PEPPER", "")
+        assert Settings().api.auth_pepper is None
+
+    @pytest.mark.decision("D1")
+    def test_the_shared_keys_are_no_settings(self) -> None:
+        old = {"API_KEY", "API_ADMIN_KEY", "API_KEY_FILE", "API_ADMIN_KEY_FILE"}
+        assert not old & set(cat.BY_KEY)
+        assert not {"key", "admin_key"} & set(ApiSettings.model_fields)
 
 
 @pytest.mark.security
@@ -950,7 +951,7 @@ class TestCorsWildcardRejection:
     """
 
     def test_default_origins_are_not_wildcard(self, clean_env: pytest.MonkeyPatch) -> None:
-        assert ApiSettings().cors_origins == ["http://localhost:3000"]
+        assert ApiSettings().cors_origins == []  # one origin serves everything (D31)
 
     def test_wildcard_only_list_rejected(self, clean_env: pytest.MonkeyPatch) -> None:
         clean_env.setenv("API_CORS_ORIGINS", '["*"]')
@@ -1219,10 +1220,9 @@ class TestValidationErrorsNeverEchoConfiguredValues:
     log.  Pydantic renders the model input in it (``input_value={...}``) —
     in full for a small input, middle-truncated to its *tail* for a large one
     — so without ``hide_input_in_errors`` a misconfigured deployment wrote
-    its API / admin keys or pepper into the log."""
+    its secrets into the log."""
 
     # Random-looking so no 5-character window can occur in an English error.
-    _API_KEY = "Zq7rXv9Lm2Wn4Pk8Rt6Yh3Gd5Fs1Jb0Qc"  # pragma: allowlist secret
     _PEPPER = "Hx4Tq9Vb2Nm7Kw3Rj8Pf5Ld1Gz6Yc0Sa"  # pragma: allowlist secret
 
     @staticmethod
@@ -1240,13 +1240,13 @@ class TestValidationErrorsNeverEchoConfiguredValues:
             assert model.model_config.get("hide_input_in_errors") is True, model.__name__
 
     def test_api_error_carries_no_piece_of_a_key(self, clean_env: pytest.MonkeyPatch) -> None:
-        clean_env.setenv("API_KEY", self._API_KEY)
+        clean_env.setenv("API_AUTH_PEPPER", self._PEPPER)
         clean_env.setenv("API_CORS_ORIGINS", '["*"]')
         with pytest.raises(ValueError) as excinfo:
             ApiSettings()
         rendered = str(excinfo.value)
         assert "API_CORS_ORIGINS" in rendered  # the useful part survives
-        assert not any(piece in rendered for piece in self._pieces(self._API_KEY))
+        assert not any(piece in rendered for piece in self._pieces(self._PEPPER))
 
     def test_value_and_file_error_carries_no_piece_of_the_value(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path

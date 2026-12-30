@@ -19,7 +19,7 @@ Rewritten against the current package seams:
             than ``403`` so the route never confirms that a foreign task
             exists (information-leak prophylaxis).
 
-Routes (every one read-tier — ``verify_api_key`` only):
+Routes (for every signed-in account):
 
     - ``POST   /api/ingest/add``           — single-ticker ingest
     - ``POST   /api/ingest/batch``         — multi-ticker ingest
@@ -58,7 +58,6 @@ from sec_generative_search.api.dependencies import (
     get_task_manager,
     may_reach_task,
     require_session,
-    verify_api_key,
 )
 from sec_generative_search.api.errors import http_error
 from sec_generative_search.api.schemas import (
@@ -96,8 +95,7 @@ logger = get_logger(__name__)
 _TASK_ID_PATH_PATTERN = r"^[0-9a-f]{32}$"
 
 
-# Read-tier router: every ingest endpoint is gated by ``verify_api_key`` only.
-router = APIRouter(dependencies=[Depends(verify_api_key)])
+router = APIRouter()
 
 
 def _enforce_request_caps(body: IngestRequest) -> None:

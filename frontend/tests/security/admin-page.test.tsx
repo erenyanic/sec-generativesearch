@@ -41,7 +41,7 @@ let refuse: Record<string, { status: number; error: string; message: string }>;
 let user: UserEvent;
 
 function handle(url: string, init: RequestInit = {}): Response {
-  const route = `${init.method ?? "GET"} ${url.replace("/api/admin/", "")}`;
+  const route = `${init.method ?? "GET"} ${url.replace("/api/", "")}`;
   sent.push({ route, body: JSON.parse((init.body as string | undefined) ?? "null") });
   const refusal = refuse[route];
   if (refusal !== undefined) {

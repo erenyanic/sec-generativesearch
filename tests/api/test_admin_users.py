@@ -2,8 +2,7 @@
 
 Coverage:
 
-- Two-tier guard: every route refuses without both ``X-API-Key`` AND
-  ``X-Admin-Key``.
+- Admins only, by the account's role as PostgreSQL has it now.
 - ``POST /api/admin/users`` mints a single-use enrolment token bound
   to the requested username; refuses ``409 username_exists`` for an
   already-enrolled user.
@@ -37,8 +36,6 @@ from sec_generative_search.database.users import UserStore
 from tests.conftest import KEY_RING, PostgresDatabase, enrol_account
 
 _PEPPER = "pepper-not-a-secret"
-_API_KEY = "test-api-key-not-a-secret"  # pragma: allowlist secret
-_ADMIN_KEY = "test-admin-key-not-a-secret"  # pragma: allowlist secret
 
 
 def _b64(value: bytes) -> str:
@@ -55,8 +52,6 @@ def admin_env(
     for key in list(os.environ.keys()):
         if key.startswith(("API_", "DB_")):
             monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("API_KEY", _API_KEY)
-    monkeypatch.setenv("API_ADMIN_KEY", _ADMIN_KEY)
     monkeypatch.setenv("API_AUTH_PEPPER", _PEPPER)
     monkeypatch.setenv("DB_CHROMA_PATH", "./chroma")
     reload_settings()
@@ -94,7 +89,7 @@ def admin_id(admin_app) -> int:
 
 @pytest.fixture
 def admin_client(admin_app, admin_id: int) -> TestClient:
-    """Signed in as ``root``; the shared keys are each test's to send."""
+    """Signed in as ``root``."""
     return _client_of(admin_app, admin_id)
 
 
@@ -104,49 +99,9 @@ def _client_of(admin_app, user_id: int) -> TestClient:
     return client
 
 
-def _admin_headers() -> dict[str, str]:
-    return {"X-API-Key": _API_KEY, "X-Admin-Key": _ADMIN_KEY}
-
-
 def _seed_user(admin_app, *, username: str = "alice", role: AccountRole = AccountRole.USER) -> int:
     store: UserStore = admin_app.state.user_store
     return enrol_account(store, username=username, role=role)
-
-
-# ---------------------------------------------------------------------------
-# Two-tier auth guard
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-class TestAdminTierGuard:
-    def test_create_user_without_admin_key_rejected(self, admin_client: TestClient) -> None:
-        r = admin_client.post(
-            "/api/admin/users",
-            json={"username": "alice"},
-            headers={"X-API-Key": _API_KEY},
-        )
-        # Either 401 (no admin key) or 403 (admin key validation). Both
-        # are valid refusals; the wire MUST reject without both keys.
-        assert r.status_code in {401, 403}
-
-    def test_create_user_without_any_key_rejected(self, admin_client: TestClient) -> None:
-        r = admin_client.post(
-            "/api/admin/users",
-            json={"username": "alice"},
-        )
-        assert r.status_code == 401
-
-    def test_create_user_with_only_admin_key_returns_401(self, admin_client: TestClient) -> None:
-        """The two-tier order matters: api-key-missing should land BEFORE
-        admin-key-validation so a leaked admin key alone cannot probe
-        the destructive surface for shape information."""
-        r = admin_client.post(
-            "/api/admin/users",
-            json={"username": "alice"},
-            headers={"X-Admin-Key": _ADMIN_KEY},
-        )
-        assert r.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +115,6 @@ class TestCreateUserRoute:
         r = admin_client.post(
             "/api/admin/users",
             json={"username": "alice"},
-            headers=_admin_headers(),
         )
         assert r.status_code == 201
         body = r.json()
@@ -179,7 +133,6 @@ class TestCreateUserRoute:
         r = admin_client.post(
             "/api/admin/users",
             json={"username": "alice"},
-            headers=_admin_headers(),
         )
         assert r.status_code == 409
         assert r.json()["error"] == "username_exists"
@@ -197,7 +150,6 @@ class TestRoles:
         r = admin_client.post(
             "/api/admin/users",
             json={"username": "alice", "role": "admin"},
-            headers=_admin_headers(),
         )
         assert (r.status_code, r.json()["role"]) == (201, "admin")
         payload = verify_enrolment_token(r.json()["enrolment_token"], _PEPPER)
@@ -209,15 +161,13 @@ class TestRoles:
             ("/api/admin/users", {"username": "alice", "role": role}),
             ("/api/admin/users/1/role", {"role": role}),
         ):
-            assert admin_client.post(path, json=body, headers=_admin_headers()).status_code == 422
+            assert admin_client.post(path, json=body).status_code == 422
 
     def test_promote_and_demote(self, admin_app, admin_client: TestClient) -> None:
         store: UserStore = admin_app.state.user_store
         user_id = _seed_user(admin_app)
         for role in ("admin", "user"):
-            r = admin_client.post(
-                f"/api/admin/users/{user_id}/role", json={"role": role}, headers=_admin_headers()
-            )
+            r = admin_client.post(f"/api/admin/users/{user_id}/role", json={"role": role})
             assert (r.status_code, r.json()) == (200, {"user_id": user_id, "role": role})
             record = store.get_by_id(user_id)
             assert record is not None and record.role == role
@@ -225,19 +175,15 @@ class TestRoles:
     def test_the_last_admin_stays(self, admin_app, admin_client: TestClient, admin_id: int) -> None:
         user_id = admin_id
         for r in (
-            admin_client.post(
-                f"/api/admin/users/{user_id}/role", json={"role": "user"}, headers=_admin_headers()
-            ),
-            admin_client.delete(f"/api/admin/users/{user_id}", headers=_admin_headers()),
+            admin_client.post(f"/api/admin/users/{user_id}/role", json={"role": "user"}),
+            admin_client.delete(f"/api/admin/users/{user_id}"),
         ):
             assert (r.status_code, r.json()["error"]) == (409, "last_admin")
         record = admin_app.state.user_store.get_by_id(user_id)
         assert record is not None and record.role is AccountRole.ADMIN
 
     def test_an_unknown_account_is_404(self, admin_client: TestClient) -> None:
-        r = admin_client.post(
-            "/api/admin/users/99999/role", json={"role": "user"}, headers=_admin_headers()
-        )
+        r = admin_client.post("/api/admin/users/99999/role", json={"role": "user"})
         assert (r.status_code, r.json()["error"]) == (404, "user_not_found")
 
 
@@ -253,7 +199,7 @@ class TestTheRoleIsReadOnEveryRequest:
         client = _client_of(admin_app, user_id)
 
         def unlock() -> tuple[int, str | None]:
-            r = client.post(f"/api/admin/users/{user_id}/unlock", headers=_admin_headers())
+            r = client.post(f"/api/admin/users/{user_id}/unlock")
             return r.status_code, r.json().get("error")
 
         assert unlock() == (200, None)
@@ -264,12 +210,12 @@ class TestTheRoleIsReadOnEveryRequest:
         store.delete_user(user_id)
         assert unlock() == (401, "session_required")
 
-    def test_both_shared_keys_do_not_make_a_user_an_admin(self, admin_app) -> None:
+    def test_nobody_but_an_admin_invites(self, admin_app) -> None:
         user = _client_of(admin_app, _seed_user(admin_app))
-        r = user.post("/api/admin/users", json={"username": "eve"}, headers=_admin_headers())
+        r = user.post("/api/admin/users", json={"username": "eve"})
         assert (r.status_code, r.json()["error"]) == (403, "admin_required")
         nobody = TestClient(admin_app, base_url="https://testserver")
-        r = nobody.post("/api/admin/users", json={"username": "eve"}, headers=_admin_headers())
+        r = nobody.post("/api/admin/users", json={"username": "eve"})
         assert (r.status_code, r.json()["error"]) == (401, "session_required")
 
 
@@ -284,7 +230,6 @@ class TestDeleteUserRoute:
         user_id = _seed_user(admin_app)
         r = admin_client.delete(
             f"/api/admin/users/{user_id}",
-            headers=_admin_headers(),
         )
         assert r.status_code == 200
         body = r.json()
@@ -294,7 +239,6 @@ class TestDeleteUserRoute:
     def test_delete_unknown_returns_404(self, admin_client: TestClient) -> None:
         r = admin_client.delete(
             "/api/admin/users/99999",
-            headers=_admin_headers(),
         )
         assert r.status_code == 404
         assert r.json()["error"] == "user_not_found"
@@ -318,7 +262,6 @@ class TestUnlockUserRoute:
         # Admin unlock clears the state.
         r = admin_client.post(
             f"/api/admin/users/{user_id}/unlock",
-            headers=_admin_headers(),
         )
         assert r.status_code == 200
         assert r.json()["unlocked"] is True
@@ -328,7 +271,6 @@ class TestUnlockUserRoute:
     def test_unlock_unknown_returns_404(self, admin_client: TestClient) -> None:
         r = admin_client.post(
             "/api/admin/users/99999/unlock",
-            headers=_admin_headers(),
         )
         assert r.status_code == 404
 
@@ -347,7 +289,6 @@ class TestAdminTierDisabled:
         r = admin_client.post(
             "/api/admin/users",
             json={"username": "alice"},
-            headers=_admin_headers(),
         )
         assert r.status_code == 503
         assert r.json()["error"] == "user_tier_disabled"

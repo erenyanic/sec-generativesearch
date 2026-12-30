@@ -8,8 +8,7 @@ The :class:`TaskManager` itself is covered exhaustively in
 route's *contract* over a stub manager:
 
     - Origin allow-list: missing / unknown origins close pre-accept.
-    - API-key handshake: header path, first-message fallback, both
-      failure modes, all timing-safe.
+    - The session cookie is the only way in: no header, no first message.
     - Session ownership: foreign / missing tasks surface as the same
       ``4404 not_found`` so the route never confirms existence.
     - Snapshot-on-connect: current state delivered as a ``snapshot``
@@ -20,8 +19,8 @@ route's *contract* over a stub manager:
     - Heartbeat: idle connection receives a ``heartbeat`` frame so
       proxy idle-timeouts cannot half-close the channel.
     - Audit-log: connect / disconnect emit ``SECURITY_AUDIT:`` lines
-      carrying only the masked task-id tail — never the raw cookie,
-      API key, or any name / email.
+      carrying only the masked task-id tail — never the raw cookie
+      or any name / email.
 
 All tests skip the production lifespan and inject a stub
 ``TaskManager`` onto ``app.state`` — same pattern as ``test_ingest.py``.
@@ -42,6 +41,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from sec_generative_search.api.app import create_app
+from sec_generative_search.api.dependencies import SESSION_COOKIE_NAME
 from sec_generative_search.api.tasks import (
     _MESSAGE_QUEUE_MAXSIZE,
     FilingResult,
@@ -222,136 +222,66 @@ class TestPreAcceptRejection:
 
 
 # ---------------------------------------------------------------------------
-# API-key handshake
+# The session cookie is the credential
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.security
-class TestApiKeyHandshake:
-    def test_no_api_key_configured_passes_through(self, ws_app_factory) -> None:
+@pytest.mark.decision("D1")
+class TestSessionIsTheOnlyCredential:
+    def test_an_old_key_in_a_header_or_a_message_opens_nothing(self, ws_app_factory) -> None:
+        old = "the-old-shared-key"  # pragma: allowlist secret
+        app, manager = ws_app_factory(env={"API_KEY": old})
+        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
+        client = TestClient(app, base_url="https://testserver")
+        with (
+            pytest.raises(WebSocketDisconnect) as exc,
+            _connect(client, "a" * 32, headers={"X-API-Key": old}) as ws,
+        ):
+            ws.send_json({"type": "auth", "api_key": old})
+            assert ws.receive_json()["error"] == "session_required"
+            ws.receive_json()
+        assert exc.value.code == 4001
+
+    def test_a_signed_in_person_is_asked_for_nothing_else(self, ws_app_factory) -> None:
+        app, manager = ws_app_factory(env={"API_KEY": "the-old-shared-key"})
+        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
+        with _connect(signed_in(app), "a" * 32) as ws:
+            assert ws.receive_json()["type"] == "snapshot"
+            assert ws.receive_json()["type"] == "completed"
+
+    def test_a_non_ascii_cookie_is_refused_and_never_an_error(self, ws_app_factory) -> None:
+        app, _ = ws_app_factory()
+        client = TestClient(app, base_url="https://testserver")
+        cookie = {"Cookie": f"{SESSION_COOKIE_NAME}=".encode() + b"\xe9" * 24}
+        with (
+            pytest.raises(WebSocketDisconnect) as exc,
+            _connect(client, "a" * 32, headers=cookie) as ws,
+        ):
+            assert ws.receive_json()["error"] == "session_required"
+            ws.receive_json()
+        assert exc.value.code == 4001
+
+    def test_the_cookie_never_reaches_the_audit_log(
+        self, ws_app_factory, caplog: pytest.LogCaptureFixture
+    ) -> None:
         app, manager = ws_app_factory()
         manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
         client = signed_in(app)
-        with _connect(client, "a" * 32) as ws:
-            snapshot = ws.receive_json()
-            assert snapshot["type"] == "snapshot"
-            terminal = ws.receive_json()
-            assert terminal["type"] == "completed"
-
-    def test_header_key_accepted(self, ws_app_factory) -> None:
-        app, manager = ws_app_factory(env={"API_KEY": "secret"})
-        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = signed_in(app)
-        with _connect(
-            client,
-            "a" * 32,
-            headers={"X-API-Key": "secret"},
-        ) as ws:
-            snapshot = ws.receive_json()
-            assert snapshot["type"] == "snapshot"
-
-    def test_wrong_header_falls_through_to_message_then_closes(self, ws_app_factory) -> None:
-        app, _ = ws_app_factory(env={"API_KEY": "secret"})
-        client = signed_in(app)
-        with (
-            pytest.raises(WebSocketDisconnect) as exc,
-            _connect(
-                client,
-                "a" * 32,
-                headers={"X-API-Key": "wrong"},
-            ) as ws,
-        ):
-            # Header is wrong → route waits for the auth message.
-            ws.send_json({"type": "auth", "api_key": "wrong"})  # pragma:allowlist secret
-            ws.receive_json()  # never arrives — close instead
-        assert exc.value.code == 4001
-
-    def test_non_ascii_header_is_a_plain_mismatch(self, ws_app_factory) -> None:
-        """A non-ASCII header falls through to the auth message like any wrong
-        key — a bare ``compare_digest`` on ``str`` raised ``TypeError`` here."""
-        app, manager = ws_app_factory(env={"API_KEY": "secret"})
-        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = signed_in(app)
-        with _connect(client, "a" * 32, headers={"X-API-Key": b"\xe9" * 24}) as ws:
-            ws.send_json({"type": "auth", "api_key": "secret"})  # pragma:allowlist secret
-            assert ws.receive_json()["type"] == "snapshot"
-
-    def test_non_ascii_message_key_closes_4001(self, ws_app_factory) -> None:
-        """A JSON ``auth`` frame carries any Unicode trivially; it must close
-        with the auth code, not crash the handler."""
-        app, _ = ws_app_factory(env={"API_KEY": "secret"})
-        client = signed_in(app)
-        with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
-            ws.send_json({"type": "auth", "api_key": "éécrêt\U0001f511"})  # pragma:allowlist secret
-            ws.receive_json()
-        assert exc.value.code == 4001
-
-    def test_both_paths_compare_through_secure_compare(
-        self, ws_app_factory, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Header and message paths both use the constant-time primitive."""
-        import sec_generative_search.api.websocket as ws_module
-
-        seen: list[object] = []
-        real = ws_module.secure_compare
-
-        def _spy(a: object, b: object) -> bool:
-            seen.append(a)
-            return real(a, b)  # type: ignore[arg-type]
-
-        monkeypatch.setattr(ws_module, "secure_compare", _spy)
-        app, manager = ws_app_factory(env={"API_KEY": "secret"})
-        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = signed_in(app)
-        with _connect(client, "a" * 32, headers={"X-API-Key": "header-guess"}) as ws:
-            ws.send_json({"type": "auth", "api_key": "secret"})  # pragma:allowlist secret
-            assert ws.receive_json()["type"] == "snapshot"
-        assert seen == ["header-guess", "secret"]
-
-    def test_first_message_auth_accepted(self, ws_app_factory) -> None:
-        app, manager = ws_app_factory(env={"API_KEY": "secret"})
-        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = signed_in(app)
-        with _connect(client, "a" * 32) as ws:
-            ws.send_json({"type": "auth", "api_key": "secret"})  # pragma:allowlist secret
-            snapshot = ws.receive_json()
-            assert snapshot["type"] == "snapshot"
-
-    def test_malformed_first_message_closes_4001(self, ws_app_factory) -> None:
-        app, _ = ws_app_factory(env={"API_KEY": "secret"})
-        client = signed_in(app)
-        with pytest.raises(WebSocketDisconnect) as exc, _connect(client, "a" * 32) as ws:
-            ws.send_json({"hello": "world"})
-            ws.receive_json()
-        assert exc.value.code == 4001
-
-    def test_api_key_never_reaches_audit_log(
-        self, ws_app_factory, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A correctly-presented key must not appear in any SECURITY_AUDIT line."""
-        app, manager = ws_app_factory(env={"API_KEY": "topsecret123"})
-        manager.tasks["a" * 32] = _build_task(state=TaskState.COMPLETED)
-        client = signed_in(app)
-
+        raw_id = client.cookies[SESSION_COOKIE_NAME]
         with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
             logger = logging.getLogger(LOGGER_NAME)
             previous_propagate = logger.propagate
             logger.propagate = True
             try:
-                with _connect(
-                    client,
-                    "a" * 32,
-                    headers={"X-API-Key": "topsecret123"},
-                ) as ws:
+                with _connect(client, "a" * 32) as ws:
                     ws.receive_json()  # snapshot
                     ws.receive_json()  # terminal
             finally:
                 logger.propagate = previous_propagate
-
-        audit_lines = [r.message for r in caplog.records if "SECURITY_AUDIT" in r.message]
-        assert audit_lines, "expected at least one SECURITY_AUDIT line for the connect"
-        for line in audit_lines:
-            assert "topsecret123" not in line, line
+        lines = [r.getMessage() for r in caplog.records if "SECURITY_AUDIT" in r.getMessage()]
+        assert lines
+        assert not any(raw_id in line for line in lines)
 
 
 # ---------------------------------------------------------------------------

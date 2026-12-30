@@ -8,12 +8,10 @@ model across the process.
 
 Security contract:
 
-        - ``API_KEY`` and ``API_ADMIN_KEY`` comparisons go through
-            :func:`~sec_generative_search.core.security.secure_compare` —
-            never ``==``, never a bare ``hmac.compare_digest`` (which raises
-            ``TypeError`` on a non-ASCII ``str``: a 500 instead of a 401).
         - Every route's role comes from the route policy table and is enforced
             by one dependency on the whole app (:func:`enforce_route_role`).
+            Nothing but an account's session or a machine's token opens one:
+            there is no shared key (D1).
         - A machine's access token (D45) opens only a route whose policy entry
             names its permission; every other route ignores it.
         - The session cookie is worth only what the ``sessions`` table says of
@@ -36,9 +34,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
-from fastapi import Depends, HTTPException, Request, Response, Security
-from fastapi.params import Depends as DependsParam
-from fastapi.security import APIKeyHeader
+from fastapi import Depends, HTTPException, Request, Response
 from starlette.requests import HTTPConnection
 
 from sec_generative_search.api.errors import http_error
@@ -61,7 +57,6 @@ from sec_generative_search.core.security import (
     ChatHistoryMode,
     TokenPermission,
     mask_secret,
-    secure_compare,
 )
 from sec_generative_search.database.machine_tokens import MachineToken, MachineTokenStore
 from sec_generative_search.database.sessions import Session, SessionStore
@@ -89,7 +84,6 @@ __all__ = [
     "SESSION_COOKIE_NAME",
     "SESSION_SCOPE_KEY",
     "TOKEN_SCOPE_KEY",
-    "admin_route_dependencies",
     "clear_session_cookie",
     "client_ip",
     "enforce_route_role",
@@ -121,8 +115,6 @@ __all__ = [
     "require_user_store",
     "session_required",
     "set_session_cookie",
-    "verify_admin_key",
-    "verify_api_key",
 ]
 
 
@@ -277,133 +269,15 @@ def require_user_store(store: UserStore | None) -> UserStore:
 ADMIN_USER_ID = "__admin__"
 
 
-# ---------------------------------------------------------------------------
-# API key authentication
-# ---------------------------------------------------------------------------
-
-
-_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
-_admin_key_header = APIKeyHeader(name="X-Admin-Key", auto_error=False)
-
-
-def _secrets_match(provided: str | None, expected: str) -> bool:
-    """Constant-time secret comparison.  ``None`` always returns False.
-
-    :func:`secure_compare` compares UTF-8 bytes, so a non-ASCII header value
-    is a plain mismatch (``401`` + the denial audit line) — a bare
-    ``hmac.compare_digest`` on ``str`` raised ``TypeError`` there, which
-    surfaced as an unaudited ``500``.
-    """
-    return secure_compare(provided, expected)
-
-
-async def verify_api_key(
-    request: Request,
-    api_key: str | None = Security(_api_key_header),
-) -> None:
-    """Validate the ``X-API-Key`` header when authentication is enabled.
-
-    When ``API_KEY`` is unset (Scenario A — local dev) authentication is
-    disabled and every caller passes through.  When it is set, the
-    header MUST match (constant-time comparison) or the request is
-    rejected with 401.
-
-    Denials emit a ``SECURITY_AUDIT:`` line carrying the client IP and
-    endpoint so unauthorised probing is greppable in operator logs. The
-    key value itself is never logged.
-    """
-    _check_api_key(request, api_key)
-
-
-def _check_api_key(request: HTTPConnection, api_key: str | None) -> None:
-    expected = get_settings().api.key
-    # A machine has its token instead of the shared keys; the gate checked it.
-    if expected is None or _token_of(request) is not None:
-        return
-    if not _secrets_match(api_key, expected):
-        peer = client_ip(request)
-        audit_log(
-            "api_key_denied",
-            detail=(f"client_ip={peer} endpoint={request.scope['method']} {request.url.path}"),
-        )
-        raise http_error(
-            status_code=401,
-            error="unauthorised",
-            message="Invalid or missing API key.",
-            hint="Provide a valid key via the X-API-Key header.",
-        )
-
-
-async def verify_admin_key(
-    request: Request,
-    admin_key: str | None = Security(_admin_key_header),
-) -> None:
-    """Validate the ``X-Admin-Key`` header for destructive operations.
-
-    Two-tier access control:
-
-    - ``API_ADMIN_KEY`` unset → unrestricted (Scenario A).
-    - ``API_ADMIN_KEY`` set → caller MUST supply a matching
-      ``X-Admin-Key`` header; mismatches log an audit-log entry and
-      return 403.
-
-    Wire this with ``Depends(verify_admin_key)`` on routes that mutate
-    or destroy filings, drop credentials, or unload provider caches.
-    """
-    expected = get_settings().api.admin_key
-    if expected is None or _token_of(request) is not None:
-        return
-    if not _secrets_match(admin_key, expected):
-        peer = client_ip(request)
-        audit_log(
-            "admin_denied",
-            detail=(f"client_ip={peer} endpoint={request.method} {request.url.path}"),
-        )
-        raise http_error(
-            status_code=403,
-            error="admin_required",
-            message="Admin access is required for this operation.",
-            hint="Provide a valid admin key via the X-Admin-Key header.",
-        )
-
-
 def is_admin_request(request: Request) -> bool:
-    """Return whether an admin is asking: the account's role, never a header alone.
+    """Return whether an admin is asking: the account's role and nothing else.
 
     This does *not* raise — used by the status endpoint to surface
     ``is_admin`` without blocking non-admin callers, and by the resolver
-    factory to gate the installation's stored keys.  While ``API_ADMIN_KEY``
-    exists (until WI-2.9) a configured one must match as well.
+    factory to gate the installation's stored keys.
     """
     session = _session_of(request)
-    if session is None or not session.is_admin:
-        return False
-    expected = get_settings().api.admin_key
-    if expected is None:
-        return True
-    return _secrets_match(request.headers.get("X-Admin-Key"), expected)
-
-
-def admin_route_dependencies() -> list[DependsParam]:
-    """Canonical dependency list for routes that mutate or destroy state.
-
-    A destructive route must present both headers. Wiring both
-    dependencies on the route - rather than only ``verify_admin_key`` -
-    keeps the read tier load-bearing: when ``API_KEY`` is configured but
-    ``API_ADMIN_KEY`` is not, a non-admin caller still cannot reach the
-    destructive route because the read check rejects first; when both
-    are unset, every caller passes through.
-
-    Usage::
-
-        router = APIRouter(dependencies=admin_route_dependencies())
-        # or per-route: ``@router.delete("/x", dependencies=admin_route_dependencies())``
-
-    Returned as a fresh list on each call so a router that mutates the
-    list (FastAPI does not, but downstream code might) cannot poison the
-    canonical wiring for other routers.
-    """
-    return [Depends(verify_api_key), Depends(verify_admin_key)]
+    return session is not None and session.is_admin
 
 
 # ---------------------------------------------------------------------------
@@ -561,9 +435,6 @@ async def enforce_route_role(connection: HTTPConnection) -> None:
     nothing.  Everywhere else the token is ignored, so it is worth no more than no
     credential.
 
-    Until WI-2.9 the shared ``API_KEY`` is checked first for an account, and
-    :func:`admin_route_dependencies` still asks for the admin key after this.
-
     A WebSocket passes: this runs before its route, which must check the origin
     before anything else and asks for the session itself.
     """
@@ -577,7 +448,6 @@ async def enforce_route_role(connection: HTTPConnection) -> None:
     if policy.permission is not None and read_bearer_token(request) is not None:
         _check_machine_token(request, policy.permission)
         return
-    _check_api_key(request, request.headers.get("X-API-Key"))
     session = _session_of(request)
     if session is None:
         raise session_required()

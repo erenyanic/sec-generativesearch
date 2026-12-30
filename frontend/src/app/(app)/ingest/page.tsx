@@ -2,15 +2,8 @@
 
 // Ingest — submit an EDGAR ingestion task and follow its progress.
 //
-// Why polling, not WebSocket
-// --------------------------
-// The backend WebSocket `/ws/ingest/{task_id}` requires either an
-// `X-API-Key` header or a first-message JSON auth carrying the API key.
-// The browser holds NEITHER — both keys live in the Next.js
-// server-side session map and are injected on every proxy hop. There is
-// no browser path to reach `/ws/...` without leaking the API key into
-// page JS. Polling `GET /api/ingest/tasks/{id}` through the existing
-// admin proxy keeps the key server-side.
+// It polls `GET /api/ingest/tasks/{id}` and leaves the backend's WebSocket
+// alone: live progress comes as server-sent events at step 6 (D32).
 //
 // The `_evict_stale_locked` sweep that `TaskManager.get_task` runs on
 // every poll already serves the operator-UI use case.

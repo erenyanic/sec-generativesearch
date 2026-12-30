@@ -18,8 +18,6 @@ Coverage focuses on:
       and the elapsed-idle scalar.
     - Privacy contract: response NEVER carries a file path, a token /
       key value, or the internal monotonic ``_last_used`` timestamp.
-    - Read-tier auth gate (401 without ``X-API-Key`` when configured)
-      and admin-key independence (admin alone MUST NOT pass).
     - The route MUST NOT trigger a model load — reading
       ``is_loaded`` is a pure property and reaching the route on an
       unloaded provider keeps it unloaded.
@@ -278,53 +276,6 @@ class TestLocalEmbedderShape:
             assert response.status_code == 200
         assert load_calls == 0
         assert local.is_loaded is False
-
-
-# ---------------------------------------------------------------------------
-# Auth tier — read-tier only
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.security
-class TestResourcesAuthGate:
-    def test_api_key_required_when_configured(self, resources_app_factory) -> None:
-        app = resources_app_factory(
-            embedder=_HostedEmbedderStub(),
-            env={"API_KEY": "shared-team-key"},  # pragma: allowlist secret
-        )
-        client = signed_in(app)
-
-        unauthed = client.get("/api/resources/gpu")
-        assert unauthed.status_code == 401
-        assert unauthed.json()["error"] == "unauthorised"
-
-        ok = client.get(
-            "/api/resources/gpu",
-            headers={"X-API-Key": "shared-team-key"},  # pragma: allowlist secret
-        )
-        assert ok.status_code == 200
-
-    def test_admin_key_alone_is_not_sufficient(self, resources_app_factory) -> None:
-        # Mirrors the search-route guarantee: the route is read-tier,
-        # so the read-tier gate alone allows the request; an admin-key
-        # alone (without ``X-API-Key``) MUST still be rejected as
-        # ``401 unauthorised`` — not ``403 admin_required`` — because
-        # the read-tier dependency is what runs first.
-        app = resources_app_factory(
-            embedder=_HostedEmbedderStub(),
-            env={
-                "API_KEY": "shared-team-key",  # pragma: allowlist secret
-                "API_ADMIN_KEY": "secret-admin-key",  # pragma: allowlist secret
-            },
-        )
-        client = signed_in(app)
-
-        admin_only = client.get(
-            "/api/resources/gpu",
-            headers={"X-Admin-Key": "secret-admin-key"},  # pragma: allowlist secret
-        )
-        assert admin_only.status_code == 401
-        assert admin_only.json()["error"] == "unauthorised"
 
 
 # ---------------------------------------------------------------------------

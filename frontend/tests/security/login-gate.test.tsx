@@ -16,6 +16,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import AuthenticatedLayout from "@/app/(app)/layout";
 import { LoginGate } from "@/components/login-gate";
 import * as apiModule from "@/lib/api";
 import * as vault from "@/lib/user-vault";
@@ -37,6 +38,21 @@ beforeEach(() => {
     salt_m: bytesToBase64Url(new Uint8Array(16)),
     kdf_algo: "pbkdf2-sha256",
     pbkdf2_iterations: TEST_ITERATIONS,
+  });
+});
+
+describe("the app's layout", () => {
+  it("[D1] shows no page and asks for no page's data before somebody signs in", async () => {
+    const asked = vi.spyOn(apiModule, "getStatus");
+    render(
+      <AuthenticatedLayout>
+        <div>dashboard-content</div>
+      </AuthenticatedLayout>,
+    );
+    expect(await screen.findByLabelText("User sign-in")).toBeInTheDocument();
+    expect(screen.queryByText("dashboard-content")).toBeNull();
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(asked).not.toHaveBeenCalled();
   });
 });
 

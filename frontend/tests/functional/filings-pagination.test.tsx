@@ -38,9 +38,17 @@ function page(count: number, start = 0, total = count): Response {
   return new Response(JSON.stringify({ total, filings }), { status: 200 });
 }
 
+/** Answers the role question itself, so *fetchMock* sees only the filings calls. */
+function serve(fetchMock: (...args: unknown[]) => Promise<Response>): void {
+  globalThis.fetch = ((url: string, init?: RequestInit) =>
+    url === "/api/status/"
+      ? Promise.resolve(new Response(JSON.stringify({ is_admin: true })))
+      : fetchMock(url, init)) as unknown as typeof fetch;
+}
+
 function listQuery(fetchMock: ReturnType<typeof vi.fn>, call: number): URLSearchParams {
   const [url] = fetchMock.mock.calls[call] as unknown as [string, RequestInit];
-  expect(url.startsWith("/api/admin/filings/?")).toBe(true);
+  expect(url.startsWith("/api/filings/?")).toBe(true);
   return new URLSearchParams(url.slice(url.indexOf("?") + 1));
 }
 
@@ -57,7 +65,7 @@ describe("FilingsPage pagination", () => {
   it("shows an exact count when the result set fits one page", async () => {
     // A server `total` that disagrees with the rows must not leak into the heading.
     const fetchMock = vi.fn(async () => page(3, 0, 9999));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    serve(fetchMock);
 
     render(<FilingsPage />);
     expect(await screen.findByRole("heading", { name: "3 filings" })).toBeInTheDocument();
@@ -72,12 +80,12 @@ describe("FilingsPage pagination", () => {
     const user = userEvent.setup();
     const responses = [page(101, 0), page(5, 100), page(101, 0)];
     const fetchMock = vi.fn(async () => responses.shift() ?? page(0));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    serve(fetchMock);
 
     render(<FilingsPage />);
     expect(await screen.findByRole("heading", { name: "Showing 1–100" })).toBeInTheDocument();
     // The probe row is never rendered.
-    expect(screen.getAllByRole("button", { name: /^Delete$/i })).toHaveLength(100);
+    expect(await screen.findAllByRole("button", { name: /^Delete$/i })).toHaveLength(100);
     const nav = screen.getByRole("navigation", { name: /filings pages/i });
     expect(within(nav).getByRole("button", { name: "Previous" })).toBeDisabled();
 
@@ -95,7 +103,7 @@ describe("FilingsPage pagination", () => {
     const user = userEvent.setup();
     const responses = [page(101, 0), page(101, 100), page(2, 0)];
     const fetchMock = vi.fn(async () => responses.shift() ?? page(0));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    serve(fetchMock);
 
     render(<FilingsPage />);
     await screen.findByRole("heading", { name: "Showing 1–100" });
@@ -123,7 +131,7 @@ describe("FilingsPage pagination", () => {
       page(100, 0),
     ];
     const fetchMock = vi.fn(async () => responses.shift() ?? page(0));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    serve(fetchMock);
 
     render(<FilingsPage />);
     await screen.findByRole("heading", { name: "Showing 1–100" });
@@ -131,7 +139,7 @@ describe("FilingsPage pagination", () => {
     await screen.findByRole("heading", { name: "Showing 101–101" });
 
     await user.click(screen.getByRole("button", { name: /^Delete$/i }));
-    const dialog = screen.getByRole("dialog", { name: /confirm filing deletion/i });
+    const dialog = screen.getByRole("dialog", { name: "Delete this filing?" });
     await user.click(within(dialog).getByRole("button", { name: /^Delete$/i }));
 
     // The emptied page 2 is replaced by page 1, never rendered empty.

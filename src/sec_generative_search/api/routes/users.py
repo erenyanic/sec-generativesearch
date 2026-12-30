@@ -26,8 +26,7 @@ process's memory until step 4.
 
 Wire contract:
 
-- An admin account (the route policy table).  Until WI-2.9 both shared keys
-  (``admin_route_dependencies``) must validate as well, where they are set.
+- An admin account (the route policy table).
 - Routes refuse with a ``503 user_tier_disabled`` envelope when
   ``app.state.user_store`` is ``None`` (users enrolled, no pepper).
 - The enrolment-token response carries the token and an opaque
@@ -41,7 +40,6 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Path
 
 from sec_generative_search.api.dependencies import (
-    admin_route_dependencies,
     get_edgar_identity_store,
     get_task_manager,
     get_user_store,
@@ -77,10 +75,7 @@ from sec_generative_search.database.users import EnrolmentLink, UserStore
 __all__ = ["router"]
 
 
-# ``admin_route_dependencies`` returns ``[verify_api_key, verify_admin_key]``
-# — both must hit. Attached at router-level so every route on this
-# router carries the same two-tier gate.
-router = APIRouter(dependencies=admin_route_dependencies())
+router = APIRouter()
 
 
 def _last_admin() -> HTTPException:
