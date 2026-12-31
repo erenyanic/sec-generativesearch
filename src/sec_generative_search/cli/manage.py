@@ -18,9 +18,8 @@ Operator trust model:
    direct :class:`ChromaDBClient` / :class:`MetadataRegistry` mutation
    from this surface.  The store owns the ChromaDB-first ordering and
    the best-effort rollback semantics.
-3. The CLI does **not** honour ``API_DEMO_MODE`` — it is an
-   operator-scope tool that bypasses every API control.  ``--yes`` is a "skip prompt"
-   ergonomic knob, never a demo-mode bypass.
+3. It is an operator-scope tool that bypasses every API control.  ``--yes``
+   only skips the prompt.
 4. Like the other adapted CLIs, every user-facing string flows through
    :func:`rich.markup.escape` so accession numbers / ticker lists with
    incidental square brackets render verbatim.
@@ -565,11 +564,8 @@ def clear(
     row of the PostgreSQL ``filings`` table (the schema is untouched) and
     re-seals the ChromaDB ``sec_filings`` collection.
 
-    The CLI is operator-scope and does **not** honour
-    ``API_DEMO_MODE`` — that flag exists to lock the API surface against
-    web users in cloud / demo profiles, not to gate an admin's local
-    tooling.  ``--yes`` is a "skip prompt" ergonomic knob, never a
-    demo-mode bypass.
+    It runs in its own process, so it does not see the API's ingest tasks:
+    run it while none is active.  ``--yes`` only skips the prompt.
 
     Examples:
 

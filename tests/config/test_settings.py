@@ -1042,7 +1042,6 @@ class TestRemovedKnobsAreIgnored:
 _READER_ALLOW_LIST = {
     ("api", "auth_pepper_file"): "resolved into auth_pepper by a validator",
     ("local_llm", "allow_non_local"): "read by the catalogue's loopback cross-check",
-    ("api", "demo_reset_token_file"): "resolved into demo_reset_token by a validator",
 }
 
 
@@ -1165,56 +1164,6 @@ def test_env_example_advertises_only_real_knobs() -> None:
 
 
 @pytest.mark.security
-class TestDemoResetToken:
-    """F27: ``API_DEMO_RESET_TOKEN`` gates the in-API demo reset.  Fail-closed
-    at load: never outside demo mode, never short, one source only — and no
-    error message ever carries the value."""
-
-    _TOKEN = "demo-reset-token-0123456789abcdefghij"  # pragma: allowlist secret
-
-    def test_token_with_demo_mode_loads(self, clean_env: pytest.MonkeyPatch) -> None:
-        clean_env.setenv("API_DEMO_MODE", "true")
-        clean_env.setenv("API_DEMO_RESET_TOKEN", self._TOKEN)
-        assert ApiSettings().demo_reset_token == self._TOKEN
-
-    def test_unset_and_empty_mean_disabled(self, clean_env: pytest.MonkeyPatch) -> None:
-        assert ApiSettings().demo_reset_token is None
-        clean_env.setenv("API_DEMO_RESET_TOKEN", "")
-        assert ApiSettings().demo_reset_token is None
-
-    def test_token_without_demo_mode_is_refused(self, clean_env: pytest.MonkeyPatch) -> None:
-        clean_env.setenv("API_DEMO_RESET_TOKEN", self._TOKEN)
-        with pytest.raises(ValueError, match="API_DEMO_MODE") as excinfo:
-            ApiSettings()
-        assert self._TOKEN not in str(excinfo.value)
-
-    def test_short_token_is_refused(self, clean_env: pytest.MonkeyPatch) -> None:
-        clean_env.setenv("API_DEMO_MODE", "true")
-        clean_env.setenv("API_DEMO_RESET_TOKEN", "too-short-token")
-        with pytest.raises(ValueError, match="at least 32") as excinfo:
-            ApiSettings()
-        assert "too-short-token" not in str(excinfo.value)
-
-    def test_value_and_file_are_mutually_exclusive(
-        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        token_file = tmp_path / "token"
-        token_file.write_text(self._TOKEN)
-        clean_env.setenv("API_DEMO_MODE", "true")
-        clean_env.setenv("API_DEMO_RESET_TOKEN", self._TOKEN)
-        clean_env.setenv("API_DEMO_RESET_TOKEN_FILE", str(token_file))
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            ApiSettings()
-
-    def test_file_form_resolves(self, clean_env: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        token_file = tmp_path / "token"
-        token_file.write_text(self._TOKEN + "\n")
-        clean_env.setenv("API_DEMO_MODE", "true")
-        clean_env.setenv("API_DEMO_RESET_TOKEN_FILE", str(token_file))
-        assert ApiSettings().demo_reset_token == self._TOKEN
-
-
-@pytest.mark.security
 class TestValidationErrorsNeverEchoConfiguredValues:
     """A settings validation error is a boot failure, printed to the container
     log.  Pydantic renders the model input in it (``input_value={...}``) —
@@ -1324,6 +1273,14 @@ class TestValidationErrorsNeverEchoConfiguredValues:
             assert str(tmp_path) not in rendered
 
 
+_FILE_SECRETS = (
+    "API_AUTH_PEPPER_FILE",
+    "DB_PASSWORD_FILE",
+    "DB_COLUMN_MASTER_KEY_FILE",
+    "API_RECOVERY_PUBLIC_KEY_FILE",
+)
+
+
 @pytest.mark.security
 @pytest.mark.decision("D005", "D014")
 class TestRootLoadAcceptsFileSecrets:
@@ -1334,7 +1291,6 @@ class TestRootLoadAcceptsFileSecrets:
     "mutually exclusive" with its own file."""
 
     _PEPPER = "Bq3Nz7Kx1Vm5Rt9Lc2Hw6Pj0Gd4Sf8Ye"  # pragma: allowlist secret
-    _TOKEN = "root-load-demo-reset-token-0123456789abcdef"  # pragma: allowlist secret
 
     def _write(self, tmp_path: Path, name: str, value: str) -> str:
         path = tmp_path / name
@@ -1345,20 +1301,15 @@ class TestRootLoadAcceptsFileSecrets:
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         clean_env.setenv("API_AUTH_PEPPER_FILE", self._write(tmp_path, "pepper", self._PEPPER))
-        clean_env.setenv("API_DEMO_MODE", "true")
-        clean_env.setenv(
-            "API_DEMO_RESET_TOKEN_FILE", self._write(tmp_path, "demo.token", self._TOKEN)
-        )
-        settings = reload_settings()
-        assert settings.api.auth_pepper == self._PEPPER
-        assert settings.api.demo_reset_token == self._TOKEN
+        for name in _FILE_SECRETS[1:]:
+            clean_env.setenv(name, self._write(tmp_path, name, "a-file-secret"))
+        assert reload_settings().api.auth_pepper == self._PEPPER
 
-    @pytest.mark.parametrize("env", ["API_AUTH_PEPPER_FILE", "API_DEMO_RESET_TOKEN_FILE"])
+    @pytest.mark.parametrize("env", _FILE_SECRETS)
     def test_each_file_secret_alone_loads_at_the_root(
         self, clean_env: pytest.MonkeyPatch, tmp_path: Path, env: str
     ) -> None:
-        clean_env.setenv("API_DEMO_MODE", "true")
-        clean_env.setenv(env, self._write(tmp_path, "secret", self._TOKEN))
+        clean_env.setenv(env, self._write(tmp_path, "secret", self._PEPPER))
         Settings()
 
     def test_value_and_file_together_are_still_refused_at_the_root(

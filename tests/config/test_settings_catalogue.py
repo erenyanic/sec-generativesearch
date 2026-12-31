@@ -24,13 +24,6 @@ pytestmark = pytest.mark.decision("D108")
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "sec_generative_search"
 
-# Values that make every in-bounds case load: a demo-reset token needs demo
-# mode.  It is not bounded, so it hides no bound refusal.
-_BASELINE_ENV = {
-    "API_DEMO_MODE": "true",
-}
-
-
 # Out of every bound, and a digit run no bound's wording can contain.
 _FAR_BELOW = "-987654321"
 _FAR_ABOVE = "987654321"
@@ -58,8 +51,6 @@ def _accepted_cases() -> list[tuple[str, str]]:
             cases.append((entry.key, str(bounds.minimum)))
         if bounds.maximum is not None:
             cases.append((entry.key, str(bounds.maximum)))
-        if bounds.min_length is not None:
-            cases.append((entry.key, "k" * bounds.min_length))
     return cases
 
 
@@ -81,8 +72,6 @@ def _refused_cases() -> list[tuple[str, str]]:
             bounds.minimum is not None or bounds.maximum is not None
         ):
             cases.extend((entry.key, value) for value in ("nan", "inf", "-inf"))
-        if bounds.min_length is not None:
-            cases.append((entry.key, "q" * (bounds.min_length - 1)))
     return cases
 
 
@@ -188,8 +177,6 @@ class TestEveryBound:
     def test_in_bounds_value_loads(
         self, clean_env: pytest.MonkeyPatch, key: str, value: str
     ) -> None:
-        for name, baseline in _BASELINE_ENV.items():
-            clean_env.setenv(name, baseline)
         clean_env.setenv(key, value)
         entry = cat.BY_KEY[key]
         loaded = getattr(_section_model(entry.section)(), entry.field)
@@ -206,8 +193,6 @@ class TestEveryBound:
     def test_out_of_bounds_value_is_refused_naming_the_key_not_the_value(
         self, clean_env: pytest.MonkeyPatch, key: str, value: str
     ) -> None:
-        for name, baseline in _BASELINE_ENV.items():
-            clean_env.setenv(name, baseline)
         clean_env.setenv(key, value)
         entry = cat.BY_KEY[key]
         for build in (_section_model(entry.section), Settings):
@@ -233,7 +218,6 @@ class TestEveryBound:
 # ---------------------------------------------------------------------------
 
 _LOOPBACK_DECOY_HOST = "198.51.100.23"
-_DEMO_TOKEN = "demo-reset-token-for-the-catalogue-0123456789"  # pragma: allowlist secret
 
 # rule_id → (env that breaks the rule, extra env that satisfies it, values
 # that must never appear in the refusal).
@@ -256,11 +240,6 @@ _CROSS_CHECK_CASES: dict[str, tuple[dict[str, str], dict[str, str], tuple[str, .
         {"LOCAL_LLM_BASE_URL": f"http://{_LOOPBACK_DECOY_HOST}:11434/v1"},
         {"LOCAL_LLM_ALLOW_NON_LOCAL": "true"},
         (_LOOPBACK_DECOY_HOST,),
-    ),
-    "demo-reset-token-needs-demo-mode": (
-        {"API_DEMO_RESET_TOKEN": _DEMO_TOKEN},
-        {"API_DEMO_MODE": "true"},
-        (_DEMO_TOKEN,),
     ),
 }
 
@@ -296,18 +275,6 @@ class TestEveryCrossCheck:
             clean_env.setenv(name, value)
         _section_model(check.section)()
         Settings()
-
-    def test_demo_rule_applies_to_the_token_read_from_its_file(
-        self, clean_env: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        token_file = tmp_path / "demo.token"
-        token_file.write_text(_DEMO_TOKEN + "\n")
-        clean_env.setenv("API_DEMO_RESET_TOKEN_FILE", str(token_file))
-        for build in (_section_model("api"), Settings):
-            with pytest.raises(ValidationError) as exc_info:
-                build()
-            assert _DEMO_TOKEN not in str(exc_info.value)
-            assert "API_DEMO_MODE=true" in str(exc_info.value)
 
 
 # ---------------------------------------------------------------------------

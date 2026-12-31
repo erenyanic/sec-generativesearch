@@ -53,6 +53,7 @@ from sec_generative_search.api.dependencies import (
     client_ip,
     get_filing_store,
     get_registry,
+    get_task_manager,
 )
 from sec_generative_search.api.errors import database_error, http_error
 from sec_generative_search.api.schemas import (
@@ -65,7 +66,7 @@ from sec_generative_search.api.schemas import (
     FilingListResponse,
     FilingSchema,
 )
-from sec_generative_search.config.settings import get_settings
+from sec_generative_search.api.tasks import IngestActiveError, TaskManager
 from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.core.logging import audit_log, get_logger, redact_for_log
 from sec_generative_search.database import FilingRecord, FilingStore, MetadataRegistry
@@ -431,6 +432,7 @@ def clear_all(
         description="Safety flag — must be true to proceed.",
     ),
     store: FilingStore = Depends(get_filing_store),
+    manager: TaskManager = Depends(get_task_manager),
 ) -> ClearAllResponse:
     """Wipe every filing across both stores.
 
@@ -439,20 +441,11 @@ def clear_all(
     1. ``confirm=true`` MUST be present.  Without it the route returns
        400 — preventing a stray ``curl -X DELETE`` from emptying the
        corpus.
-    2. ``API_DEMO_MODE=true`` returns 403 unconditionally — the demo is
-       wiped only by the scheduled, token-gated ``POST
-       /api/admin/demo-reset`` (F27), which holds ingest off while it
-       clears; a human-driven clear-all bypassing that schedule has
-       historically caused contention.
+    2. No ingest runs beside it (:meth:`TaskManager.exclusive_maintenance`):
+       ``409`` while a task is pending or running, and a task submitted
+       during the clear is refused.  A filing stored between the two stores'
+       clears would keep its chunks in the index with no row to delete it by.
     """
-    if get_settings().api.demo_mode:
-        raise http_error(
-            status_code=403,
-            error="demo_mode",
-            message="Clear-all is disabled while the deployment is in demo mode.",
-            hint="Demo data resets automatically on the nightly schedule.",
-        )
-
     if not confirm:
         raise http_error(
             status_code=400,
@@ -462,7 +455,16 @@ def clear_all(
         )
 
     try:
-        chunks_deleted, filings_deleted = store.clear_all()
+        with manager.exclusive_maintenance():
+            chunks_deleted, filings_deleted = store.clear_all()
+    except IngestActiveError as exc:
+        raise http_error(
+            status_code=409,
+            error="ingest_in_progress",
+            message="Filings are being ingested; nothing was deleted.",
+            details=exc.details,  # type: ignore[arg-type]
+            hint="Wait for the ingest tasks to finish or cancel them, then try again.",
+        ) from exc
     except DatabaseError as exc:
         logger.error("clear_all failed: %s", exc.details)
         raise database_error(exc) from exc

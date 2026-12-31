@@ -33,7 +33,6 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     # Signing out also clears the cookie of a session that has ended.
     ("DELETE", "/api/auth/session"): _ANYONE,
     # Its own token instead of an account, until WI-2.10 deletes it.
-    ("POST", "/api/admin/demo-reset"): _ANYONE,
     # One's own account.
     ("DELETE", "/api/auth/sessions"): _USER,
     ("POST", "/api/auth/password"): _USER,
@@ -99,9 +98,6 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
 _REVIEWED_PERMISSIONS: dict[tuple[str, str], TokenPermission] = {
     ("GET", "/api/metrics/"): TokenPermission.METRICS_READ,
 }
-
-# Routes that check a secret of their own instead of an account (WI-2.10 empties it).
-_TOKEN_ROUTES = (("POST", "/api/admin/demo-reset"),)
 
 # So that sweeping every route never trips a limiter.
 _RELAXED_RATE_LIMITS = {
@@ -278,14 +274,24 @@ class TestRouteAuthTierInventory:
             assert client.delete("/api/session/edgar").status_code == 200
             assert len(asked) == expected
 
-    def test_token_routes_refuse_the_api_and_admin_keys(self, api_client_factory) -> None:
-        """A token-gated route is 401 with no header, with the old keys and for an admin."""
-        client = api_client_factory(**_OLD_SETTINGS, **_RELAXED_RATE_LIMITS)
-        for method, path in _TOKEN_ROUTES:
-            assert client.request(method, path).status_code == 401
-            assert client.request(method, path, headers=_OLD_HEADERS).status_code == 401
-            sign_in(client, role=AccountRole.ADMIN)
-            assert client.request(method, path, headers=_OLD_HEADERS).status_code == 401
+    @pytest.mark.decision("D128")
+    def test_the_old_demo_mode_opens_nothing(self, api_client_factory) -> None:
+        """Its reset route is gone for everybody, and no route checks a secret of its own."""
+        token = "old-demo-reset-token-0123456789abcdef"  # pragma: allowlist secret
+        client = api_client_factory(
+            API_DEMO_MODE="true",
+            API_DEMO_RESET_TOKEN=token,
+            **_OLD_SETTINGS,
+            **_RELAXED_RATE_LIMITS,
+        )
+        headers = {"X-Demo-Reset-Token": token, **_OLD_HEADERS}
+        path = "/api/admin/demo-reset"
+        assert client.post(path, headers=headers).status_code == 404
+        assert client.delete("/api/filings/?confirm=true", headers=headers).status_code == 401
+        sign_in(client, role=AccountRole.ADMIN)
+        assert client.post(path, headers=headers).status_code == 404
+        components = client.get("/api/openapi.json").json()["components"]
+        assert "securitySchemes" not in components
 
     @pytest.mark.decision("D1")
     def test_the_old_shared_keys_open_nothing_and_are_asked_for_nowhere(
@@ -338,15 +344,10 @@ class TestConfiguredSecretNeverInResponseBody:
     _PEPPER = "configured-pepper-SENTINEL-A"  # pragma: allowlist secret
     _WRONG_KEY = "supplied-wrong-key-SENTINEL-C"  # pragma: allowlist secret
     _PROVIDER_KEY = "sk-supplied-provider-SENTINEL-D"  # pragma: allowlist secret
-    _RESET_TOKEN = "configured-demo-reset-token-SENTINEL-E"  # pragma: allowlist secret
 
     @pytest.fixture
     def client(self, api_client_factory):
-        return api_client_factory(
-            API_AUTH_PEPPER=self._PEPPER,
-            API_DEMO_MODE="true",
-            API_DEMO_RESET_TOKEN=self._RESET_TOKEN,
-        )
+        return api_client_factory(API_AUTH_PEPPER=self._PEPPER)
 
     def test_no_configured_or_supplied_secret_appears_in_any_body(self, client) -> None:
         bodies: list[str] = []
@@ -367,18 +368,10 @@ class TestConfiguredSecretNeverInResponseBody:
             ).text
         )
 
-        # 401: the demo-reset route with a wrong credential.
-        bodies.append(
-            client.post(
-                "/api/admin/demo-reset", headers={"X-Demo-Reset-Token": self._WRONG_KEY}
-            ).text
-        )
-
         joined = "\n".join(bodies)
         for secret in (
             self._PEPPER,
             self._WRONG_KEY,
             self._PROVIDER_KEY,
-            self._RESET_TOKEN,
         ):
             assert secret not in joined, f"secret leaked into a response body: {secret!r}"

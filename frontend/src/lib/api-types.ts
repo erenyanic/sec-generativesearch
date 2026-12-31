@@ -4,30 +4,6 @@
  */
 
 export interface paths {
-    "/api/admin/demo-reset": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reset the demo corpus (scheduler-triggered, token-gated)
-         * @description Clear every filing from both stores, with ingest held off.
-         *
-         *     A sync ``def`` (F1): the clear is blocking storage work and runs in the
-         *     threadpool.  Refuses with ``409`` while an ingest task is pending or
-         *     running (the scheduler retries later) rather than clearing under it.
-         */
-        post: operations["demo_reset_api_admin_demo_reset_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/admin/tokens": {
         parameters: {
             query?: never;
@@ -628,11 +604,10 @@ export interface paths {
          *     1. ``confirm=true`` MUST be present.  Without it the route returns
          *        400 — preventing a stray ``curl -X DELETE`` from emptying the
          *        corpus.
-         *     2. ``API_DEMO_MODE=true`` returns 403 unconditionally — the demo is
-         *        wiped only by the scheduled, token-gated ``POST
-         *        /api/admin/demo-reset`` (F27), which holds ingest off while it
-         *        clears; a human-driven clear-all bypassing that schedule has
-         *        historically caused contention.
+         *     2. No ingest runs beside it (:meth:`TaskManager.exclusive_maintenance`):
+         *        ``409`` while a task is pending or running, and a task submitted
+         *        during the clear is refused.  A filing stored between the two stores'
+         *        clears would keep its chunks in the index with no row to delete it by.
          */
         delete: operations["clear_all_api_filings__delete"];
         options?: never;
@@ -1692,18 +1667,6 @@ export interface components {
             accession_number: string;
             /** Chunks Deleted */
             chunks_deleted: number;
-        };
-        /**
-         * DemoResetResponse
-         * @description Result of ``POST /api/admin/demo-reset`` — counts only (rule L).
-         */
-        DemoResetResponse: {
-            /** Chunks Removed */
-            chunks_removed: number;
-            /** Filings Removed */
-            filings_removed: number;
-            /** Reset */
-            reset: boolean;
         };
         /**
          * EdgarIdentityClearResponse
@@ -3294,7 +3257,6 @@ export type ConversationTurnSchema = components['schemas']['ConversationTurnSche
 export type DeleteByIdsRequest = components['schemas']['DeleteByIdsRequest'];
 export type DeleteByIdsResponse = components['schemas']['DeleteByIdsResponse'];
 export type DeleteResponse = components['schemas']['DeleteResponse'];
-export type DemoResetResponse = components['schemas']['DemoResetResponse'];
 export type EdgarIdentityClearResponse = components['schemas']['EdgarIdentityClearResponse'];
 export type EdgarIdentityRegisterResponse = components['schemas']['EdgarIdentityRegisterResponse'];
 export type EdgarIdentityRequest = components['schemas']['EdgarIdentityRequest'];
@@ -3360,26 +3322,6 @@ export type VaultUpdateRequest = components['schemas']['VaultUpdateRequest'];
 export type VaultUpdateResponse = components['schemas']['VaultUpdateResponse'];
 export type $defs = Record<string, never>;
 export interface operations {
-    demo_reset_api_admin_demo_reset_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DemoResetResponse"];
-                };
-            };
-        };
-    };
     list_tokens_api_admin_tokens_get: {
         parameters: {
             query?: never;

@@ -22,7 +22,7 @@ from __future__ import annotations
 import copy
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +30,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from sec_generative_search.api.app import create_app
+from sec_generative_search.api.tasks import IngestPausedError, TaskManager
 from sec_generative_search.config.settings import reload_settings
 from sec_generative_search.core.exceptions import DatabaseError
 from sec_generative_search.core.logging import LOGGER_NAME
@@ -111,6 +112,7 @@ class _StubStore:
     raise_on_clear: bool = False
     cleared_chunks: int = 0
     cleared_filings: int = 0
+    during_clear: Callable[[], None] | None = None
 
     def delete_filing(self, accession_number: str) -> bool:
         if self.raise_on_delete:
@@ -127,6 +129,8 @@ class _StubStore:
     def clear_all(self) -> tuple[int, int]:
         if self.raise_on_clear:
             raise DatabaseError("simulated", details="stub")
+        if self.during_clear is not None:
+            self.during_clear()
         self.cleared_calls += 1
         return self.cleared_chunks, self.cleared_filings
 
@@ -193,6 +197,12 @@ def filings_app_factory(monkeypatch: pytest.MonkeyPatch):
         )
         app.state.registry = registry
         app.state.filing_store = store
+        app.state.task_manager = TaskManager(
+            filing_store=store,  # type: ignore[arg-type]
+            registry=registry,  # type: ignore[arg-type]
+            fetcher=object(),  # type: ignore[arg-type]
+            orchestrator=object(),  # type: ignore[arg-type]
+        )
         app.state.session_store = MemorySessions()
         app.state.rate_counters = MemoryRateCounters()
         app.state.encrypted_credential_store = None
@@ -647,23 +657,47 @@ class TestClearAll:
         assert store.cleared_calls == 0
 
     @pytest.mark.security
-    def test_demo_mode_blocks_even_with_confirm(self, filings_app_factory) -> None:
-        """Demo mode (Scenario C) disables operator clear-all unconditionally.
-
-        On a public demo the corpus is reset by the nightly Cloud Run
-        ``Job`` (which drives the operator-only CLI, bypassing demo
-        mode). A human-driven ``DELETE /api/filings/?confirm=true`` MUST
-        be refused with ``403 demo_mode`` even with the confirm flag, so
-        a leaked admin key cannot wipe the shared demo corpus out of band.
-        """
-        app, _registry, store = filings_app_factory(env={"API_DEMO_MODE": "true"})
+    @pytest.mark.decision("D29", "D128")
+    def test_refused_while_an_ingest_is_active(self, filings_app_factory) -> None:
+        """A filing stored between the two clears would stay searchable with no row."""
+        app, _registry, store = filings_app_factory()
+        manager: TaskManager = app.state.task_manager
         client = signed_in(app, AccountRole.ADMIN)
-        response = client.delete("/api/filings/?confirm=true")
-        assert response.status_code == 403
+        manager._gpu_semaphore.acquire()  # keep the task PENDING, never running
+        try:
+            manager.create_task(tickers=["AAPL"], form_types=["10-K"])
+            response = client.delete("/api/filings/?confirm=true")
+        finally:
+            for info in manager._tasks.values():
+                info.cancel_event.set()
+            manager._gpu_semaphore.release()
+        assert response.status_code == 409
         body = response.json()
-        assert body["error"] == "demo_mode"
-        # The store is never reached — the gate fires before any write.
+        assert body["error"] == "ingest_in_progress"
+        assert body["details"] == {"active": 1}
+        assert "AAPL" not in response.text
         assert store.cleared_calls == 0
+
+    @pytest.mark.security
+    @pytest.mark.decision("D29", "D128")
+    @pytest.mark.parametrize("clear_fails", [False, True])
+    def test_no_ingest_starts_during_the_clear(self, filings_app_factory, clear_fails) -> None:
+        app, _registry, store = filings_app_factory()
+        manager: TaskManager = app.state.task_manager
+        refused: list[bool] = []
+
+        def submit() -> None:
+            with pytest.raises(IngestPausedError):
+                manager.create_task(tickers=["AAPL"], form_types=["10-K"])
+            refused.append(True)
+            if clear_fails:
+                raise DatabaseError("simulated", details="stub")
+
+        store.during_clear = submit
+        response = signed_in(app, AccountRole.ADMIN).delete("/api/filings/?confirm=true")
+        assert response.status_code == (500 if clear_fails else 200)
+        assert refused == [True]
+        assert manager._maintenance is False  # ingest goes on, after a failure too
 
     def test_clears_through_filing_store(self, filings_app_factory) -> None:
         app, _registry, store = filings_app_factory(cleared_chunks=99, cleared_filings=7)

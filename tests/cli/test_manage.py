@@ -18,8 +18,6 @@ Goals:
   accession numbers, mutually-exclusive flags, ``--yes`` skip-prompt vs
   interactive confirm / decline, failure paths.
 - Validate the security stance:
-    - The CLI does NOT honour ``API_DEMO_MODE`` for ``clear`` — that
-      flag is API-tier.  An operator with ``-y`` always proceeds.
     - API keys / EDGAR identity never leak into stdout.
 """
 
@@ -691,29 +689,6 @@ class TestClear:
 
 @pytest.mark.security
 class TestSecurity:
-    def test_cli_does_not_honour_api_demo_mode(
-        self,
-        runner: CliRunner,
-        app: typer.Typer,
-        patched_storage: dict[str, Any],
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """``API_DEMO_MODE=true`` MUST NOT block ``manage clear -y``.
-
-        That flag locks the API surface against web users in cloud
-        deployments; it has no operator-tier effect.  An admin running
-        ``sec-rag manage clear -y`` on the host must always proceed —
-        anything else would surprise an operator trying to reset a
-        demo environment from the box.
-        """
-        monkeypatch.setenv("API_DEMO_MODE", "true")
-        _seed_registry([_make_record()])
-
-        result = runner.invoke(app, ["manage", "clear", "-y"])
-        assert result.exit_code == 0, result.output
-        store = _FakeStore.instances[-1]
-        assert store.clear_calls == 1
-
     def test_writes_never_touch_registry_or_chroma_mutation(
         self,
         runner: CliRunner,

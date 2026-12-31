@@ -327,19 +327,6 @@ class TestListFilings:
             registry.list_filings(offset=-1)
 
 
-class TestListOldestFilings:
-    def test_orders_by_ingested_at_ascending(self, registry: MetadataRegistry) -> None:
-        fid_a = FilingIdentifier("AAPL", "10-K", date(2024, 1, 1), "ACC-A")
-        fid_b = FilingIdentifier("AAPL", "10-K", date(2024, 2, 1), "ACC-B")
-        fid_c = FilingIdentifier("AAPL", "10-K", date(2024, 3, 1), "ACC-C")
-        registry.register_filing(fid_a, chunk_count=1)
-        registry.register_filing(fid_b, chunk_count=1)
-        registry.register_filing(fid_c, chunk_count=1)
-
-        oldest = registry.list_oldest_filings(limit=2)
-        assert [r.accession_number for r in oldest] == ["ACC-A", "ACC-B"]
-
-
 def _backdate_ingested_at(
     registry: MetadataRegistry,
     accession_number: str,

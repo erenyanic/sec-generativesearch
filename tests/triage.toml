@@ -263,7 +263,7 @@ reason = "The vault's formats against the shared known-answer vectors (WI-2.6)."
 class = "rewrite"
 step = "2"
 decisions = ["D001", "D083"]
-reason = "Access-log header masking; the masked header set changes when the demo-reset header goes (WI-2.10); the old shared-key headers stay masked."
+reason = "Access-log header masking; the demo-reset header went at WI-2.10; the old shared-key headers stay masked."
 
 [files."tests/api/test_admin_users.py"]
 class = "rewrite"
@@ -294,12 +294,6 @@ step = "6"
 decisions = ["D083"]
 reason = "Correlation-ID middleware; reworded as a target rule at step 6."
 
-[files."tests/api/test_demo_reset.py"]
-class = "retire"
-step = "2"
-decisions = ["D128"]
-reason = "Demo-reset route and token; today's demo mode retires at WI-2.10."
-
 [files."tests/api/test_dependencies.py"]
 class = "rewrite"
 step = "2"
@@ -322,7 +316,7 @@ reason = "Embedder warm-up at boot; replaced by the embedding service and the he
 class = "rewrite"
 step = "1"
 decisions = ["D126", "D128"]
-reason = "Filings routes on the SQLite registry; reworded at WI-1.4; the demo-mode test retires at WI-2.10 (retire list)."
+reason = "Filings routes on the SQLite registry; reworded at WI-1.4; the demo-mode test retired at WI-2.10 (retire list)."
 
 [files."tests/api/test_ingest.py"]
 class = "rewrite"
@@ -500,7 +494,7 @@ reason = "sec-rag migrate, the migrate job's command (WI-1.2)."
 class = "rewrite"
 step = "1, 2, 5"
 decisions = ["D029", "D056", "D126", "D128"]
-reason = "manage commands on SQLite and ChromaDB; reworded at steps 1 and 5; the demo-mode test retires at WI-2.10 (retire list)."
+reason = "manage commands on SQLite and ChromaDB; reworded at steps 1 and 5; the demo-mode test retired at WI-2.10 (retire list)."
 
 [files."tests/cli/test_output_json.py"]
 class = "rewrite"
@@ -518,7 +512,7 @@ reason = "Portable import; reworded as a target rule at step 5."
 class = "rewrite"
 step = "1, 2, 6a"
 decisions = ["D084", "D126", "D128"]
-reason = "provider commands; the demo-mode test at WI-2.10 (retire list), the command at step 6a."
+reason = "provider commands; the demo-mode test retired at WI-2.10 (retire list), the command goes at step 6a."
 
 [files."tests/cli/test_rag.py"]
 class = "rewrite"
@@ -547,7 +541,7 @@ reason = "Constants; unchanged by the rebuild."
 class = "rewrite"
 step = "0, 1, 2, 3"
 decisions = ["D014", "D047", "D108"]
-reason = "Settings models; the reader lock and the moved bound and cross-check refusals rewritten for the catalogue at WI-0.7; the old database key's settings retired at WI-1.5, the demo-reset settings retire at step 2 (retire list); the catalogue replaces the reader rule at step 3."
+reason = "Settings models; the reader lock and the moved bound and cross-check refusals rewritten for the catalogue at WI-0.7; the old database key's settings retired at WI-1.5, the demo-reset settings at WI-2.10 (retire list); the catalogue replaces the reader rule at step 3."
 
 [files."tests/config/test_settings_catalogue.py"]
 class = "keep"

@@ -597,33 +597,6 @@ class MetadataRegistry:
             raise database_error("Failed to list filings", e) from None
         return [self._row_to_record(row) for row in rows]
 
-    def list_oldest_filings(self, limit: int) -> list[FilingRecord]:
-        """
-        Return the oldest filings ordered by ingestion time (ascending).
-
-        Used by FIFO eviction in demo mode to identify which filings
-        to delete when the database approaches its capacity limit.
-
-        Args:
-            limit: Maximum number of filings to return.
-
-        Returns:
-            List of FilingRecord objects, ordered by ``ingested_at`` ASC.
-
-        Raises:
-            DatabaseError: If the query fails.
-        """
-        try:
-            with self._pool.connection() as conn:
-                rows = conn.execute(
-                    f"SELECT {_FILING_COLUMNS} FROM filings "  # noqa: S608 — constant columns
-                    "ORDER BY ingested_at ASC, id ASC LIMIT %s",
-                    (limit,),
-                ).fetchall()
-        except psycopg.Error as e:
-            raise database_error("Failed to list oldest filings", e) from None
-        return [self._row_to_record(row) for row in rows]
-
     def list_expired_filings(self, max_age_days: int) -> list[FilingRecord]:
         """
         Return filings whose ``ingested_at`` is older than the cutoff.

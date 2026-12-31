@@ -41,7 +41,6 @@ Server → client (all framed as JSON text frames):
 - ``filing_skipped`` — duplicate or late-duplicate.
 - ``filing_failed`` — per-filing fetch / parse / store error
                        (worker continues).
-- ``eviction``       — demo-mode FIFO eviction notice.
 - ``heartbeat``      — emitted every ``_HEARTBEAT_SECONDS`` of inter-
                        event silence so a proxy idle-timeout does not
                        half-close the connection.

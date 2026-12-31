@@ -721,21 +721,6 @@ class ApiSettings(BaseSettings):
     session_idle_seconds: int = cat.API_SESSION_IDLE_SECONDS.default
     session_absolute_seconds: int = cat.API_SESSION_ABSOLUTE_SECONDS.default
 
-    # Demo mode — FIFO eviction, nightly reset banner, "clear all" disabled.
-    demo_mode: bool = cat.API_DEMO_MODE.default
-    demo_eviction_buffer: int = cat.API_DEMO_EVICTION_BUFFER.default
-
-    # Bearer token for ``POST /api/admin/demo-reset`` (F27): the scheduled
-    # demo-corpus reset runs INSIDE the API — the single writer of the
-    # SQLite / ChromaDB files — instead of a second process on the shared
-    # volume.  The caller (Cloud Scheduler) holds a secret that can do
-    # nothing but this reset.
-    # Mutually exclusive with ``demo_reset_token_file``; only valid with
-    # ``demo_mode`` (the catalogue refuses it otherwise).  Unset = the route answers
-    # 401 to everyone.
-    demo_reset_token: str | None = cat.API_DEMO_RESET_TOKEN.default
-    demo_reset_token_file: str | None = cat.API_DEMO_RESET_TOKEN_FILE.default
-
     # Task queue size (maximum concurrent + pending ingest tasks).
     max_task_queue_size: int = cat.API_MAX_TASK_QUEUE_SIZE.default
 
@@ -744,7 +729,7 @@ class ApiSettings(BaseSettings):
     max_filings_per_request: int = cat.API_MAX_FILINGS_PER_REQUEST.default
     max_task_duration_minutes: int = cat.API_MAX_TASK_DURATION_MINUTES.default
 
-    @field_validator("auth_pepper", "demo_reset_token", mode="before")
+    @field_validator("auth_pepper", mode="before")
     @classmethod
     def _empty_str_to_none(cls, v: str | None) -> str | None:
         return v or None
@@ -806,24 +791,6 @@ class ApiSettings(BaseSettings):
     def peppers(self) -> Peppers | None:
         """Every login pepper by version (D61); ``None`` when none is configured."""
         return None if self.auth_pepper is None else parse_peppers(self.auth_pepper)
-
-    @model_validator(mode="after")
-    def _resolve_demo_reset_token(self) -> "ApiSettings":
-        """Resolve the demo-reset token from its value or its file.
-
-        Fail-closed at load, from the catalogue, after this resolution: a
-        token shorter than the catalogue's bound, or one configured while
-        ``API_DEMO_MODE`` is off (the route wipes the corpus — it exists
-        only for a public demo), refuses the boot.  The refusal names the
-        variable, never the value.
-        """
-        self.demo_reset_token = resolve_secret_from_value_or_file(
-            self.demo_reset_token,
-            self.demo_reset_token_file,
-            value_env_name="API_DEMO_RESET_TOKEN",
-            file_env_name="API_DEMO_RESET_TOKEN_FILE",
-        )
-        return self
 
     @model_validator(mode="after")
     def _validate_from_catalogue(self) -> "ApiSettings":

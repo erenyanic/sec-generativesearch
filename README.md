@@ -194,7 +194,7 @@ sec-rag account recover <username>       # unlock one account and set its passwo
 sec-rag manage list
 sec-rag manage status
 sec-rag manage remove AAPL
-sec-rag manage clear -y          # always proceeds; not subject to API_DEMO_MODE
+sec-rag manage clear -y          # deletes every filing without asking; run it while no ingest is active
 
 # Semantic search (retrieval only, no LLM call)
 sec-rag search "capital expenditure trends" --ticker AAPL
@@ -372,7 +372,7 @@ tests/e2e/stack.sh test
 tests/e2e/stack.sh down
 ```
 
-**Backend:** 3164 tests, of which 1440 are security-regression locks (`@pytest.mark.security`), and 582 more that need PostgreSQL, 469 of them security locks. **Frontend:** 395 tests across security and functional trees. A security-tree failure is a release blocker.
+**Backend:** 3137 tests, of which 1415 are security-regression locks (`@pytest.mark.security`), and 581 more that need PostgreSQL, 469 of them security locks. **Frontend:** 395 tests across security and functional trees. A security-tree failure is a release blocker.
 
 ---
 

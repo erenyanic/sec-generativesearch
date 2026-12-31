@@ -94,7 +94,6 @@ class Bounds:
     # Choices that come from elsewhere at validation time (the provider
     # registry); called lazily so this module imports no provider code.
     choices_from: Callable[[], frozenset[str]] | None = None
-    min_length: int | None = None
     # Static guidance appended to the refusal.  Never a value.
     hint: str | None = None
 
@@ -116,10 +115,6 @@ class Bounds:
             message = f"{key} must be one of: {', '.join(allowed)}."
         elif isinstance(value, int | float) and not isinstance(value, bool):
             message = self._numeric_refusal(key, value)
-        elif (
-            self.min_length is not None and isinstance(value, str) and len(value) < self.min_length
-        ):
-            message = f"{key} must be at least {self.min_length} characters."
         if message is None:
             return None
         return f"{message} {self.hint}" if self.hint else message
@@ -501,23 +496,6 @@ API_SESSION_IDLE_SECONDS: Final = _terminal(
 API_SESSION_ABSOLUTE_SECONDS: Final = _terminal(
     "API_SESSION_ABSOLUTE_SECONDS", "api", Kind.INT, 0, bounds=Bounds(minimum=0)
 )
-API_DEMO_MODE: Final = _terminal("API_DEMO_MODE", "api", Kind.BOOL, False)
-API_DEMO_EVICTION_BUFFER: Final = _terminal("API_DEMO_EVICTION_BUFFER", "api", Kind.INT, 500)
-# ``secrets.token_urlsafe(24)`` is 32 characters (192 bits).
-API_DEMO_RESET_TOKEN: Final = _terminal(
-    "API_DEMO_RESET_TOKEN",
-    "api",
-    Kind.OPTIONAL_STR,
-    None,
-    bounds=Bounds(
-        min_length=32,
-        hint="Mint one with `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.",
-    ),
-    secret=True,
-)
-API_DEMO_RESET_TOKEN_FILE: Final = _terminal(
-    "API_DEMO_RESET_TOKEN_FILE", "api", Kind.OPTIONAL_STR, None
-)
 API_MAX_TASK_QUEUE_SIZE: Final = _terminal("API_MAX_TASK_QUEUE_SIZE", "api", Kind.INT, 5)
 API_MAX_TICKERS_PER_REQUEST: Final = _terminal("API_MAX_TICKERS_PER_REQUEST", "api", Kind.INT, 0)
 API_MAX_FILINGS_PER_REQUEST: Final = _terminal("API_MAX_FILINGS_PER_REQUEST", "api", Kind.INT, 0)
@@ -607,10 +585,6 @@ def _loopback_holds(values: Mapping[str, object]) -> bool:
     return host is not None and _is_loopback_host(host)
 
 
-def _demo_token_holds(values: Mapping[str, object]) -> bool:
-    return values[API_DEMO_RESET_TOKEN.key] is None or values[API_DEMO_MODE.key] is True
-
-
 CROSS_CHECKS: Final[tuple[CrossCheck, ...]] = (
     CrossCheck(
         rule_id="embedding-local-only-knobs",
@@ -645,17 +619,6 @@ CROSS_CHECKS: Final[tuple[CrossCheck, ...]] = (
             "will be sent off-box."
         ),
         holds=_loopback_holds,
-    ),
-    CrossCheck(
-        rule_id="demo-reset-token-needs-demo-mode",
-        section="api",
-        keys=(API_DEMO_RESET_TOKEN.key, API_DEMO_MODE.key),
-        rule=(
-            "API_DEMO_RESET_TOKEN (or API_DEMO_RESET_TOKEN_FILE) may be set only with "
-            "API_DEMO_MODE=true: the demo reset route wipes the corpus and exists only for a "
-            "demo deployment. Unset the token or enable demo mode."
-        ),
-        holds=_demo_token_holds,
     ),
 )
 

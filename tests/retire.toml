@@ -352,6 +352,42 @@ step = "2"
 work_item = "WI-2.10"
 
 [[retire]]
+test = "tests/api/test_task_manager.py::TestDemoModeFifoEviction::test_eviction_buffer_widens_the_delete"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/api/test_task_manager.py::TestDemoModeFifoEviction::test_eviction_count_bounded_by_corpus_size"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/api/test_task_manager.py::TestDemoModeFifoEviction::test_eviction_emits_event_with_affected_tickers"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/api/test_task_manager.py::TestDemoModeFifoEviction::test_no_eviction_when_room_available"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/api/test_task_manager.py::TestDemoModeFifoEviction::test_overflow_evicts_oldest_filing"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
+test = "tests/config/test_settings_catalogue.py::TestEveryCrossCheck::test_demo_rule_applies_to_the_token_read_from_its_file"
+decision = "D128"
+step = "2"
+work_item = "WI-2.10"
+
+[[retire]]
 test = "tests/config/test_settings.py::TestDemoResetToken"
 decision = "D128"
 step = "2"
@@ -974,3 +1010,38 @@ work_item = "WI-2.9"
 from = "frontend/tests/security/app-shell.test.tsx > AppShell sign-out > [D130] says so when the server did not confirm, and lets the person retry"
 to = "frontend/tests/security/sign-out.test.tsx > signing out > [D130] Sign out says when it failed, and tries the same again"
 work_item = "WI-2.9"
+
+[[moved]]
+from = "tests/api/test_demo_reset.py::TestExclusiveMaintenance::test_a_task_racing_the_reset_never_starts_inside_it"
+to = "tests/api/test_task_manager.py::TestExclusiveMaintenance::test_a_task_racing_the_clear_never_starts_inside_it"
+work_item = "WI-2.10"
+
+[[moved]]
+from = "tests/api/test_demo_reset.py::TestExclusiveMaintenance::test_active_task_blocks_the_reset"
+to = "tests/api/test_task_manager.py::TestExclusiveMaintenance::test_active_task_blocks_the_clear"
+work_item = "WI-2.10"
+
+[[moved]]
+from = "tests/api/test_demo_reset.py::TestExclusiveMaintenance::test_concurrent_resets_are_refused"
+to = "tests/api/test_task_manager.py::TestExclusiveMaintenance::test_concurrent_clears_are_refused"
+work_item = "WI-2.10"
+
+[[moved]]
+from = "tests/api/test_demo_reset.py::TestExclusiveMaintenance::test_create_task_is_refused_during_the_reset"
+to = "tests/api/test_task_manager.py::TestExclusiveMaintenance::test_create_task_is_refused_during_the_clear"
+work_item = "WI-2.10"
+
+[[moved]]
+from = "tests/api/test_demo_reset.py::TestExclusiveMaintenance::test_flag_clears_when_the_reset_fails"
+to = "tests/api/test_task_manager.py::TestExclusiveMaintenance::test_flag_clears_when_the_clear_fails"
+work_item = "WI-2.10"
+
+[[moved]]
+from = "tests/api/test_task_manager.py::TestDemoModeFifoEviction::test_non_demo_overflow_fails_without_eviction"
+to = "tests/api/test_task_manager.py::TestFilingLimit::test_a_full_corpus_refuses_and_deletes_nothing"
+work_item = "WI-2.10"
+
+[[moved]]
+from = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_token_routes_refuse_the_api_and_admin_keys"
+to = "tests/api/test_security_route_inventory.py::TestRouteAuthTierInventory::test_the_old_demo_mode_opens_nothing"
+work_item = "WI-2.10"

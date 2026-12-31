@@ -180,8 +180,7 @@ def _create_task(
             hint="Wait for existing tasks to complete before submitting new ones.",
         ) from exc
     except IngestPausedError as exc:
-        # The scheduled demo reset (F27) holds ingest off for the seconds
-        # it takes to clear the corpus.
+        # An admin's "clear all" holds ingest off for the seconds it takes.
         raise http_error(
             status_code=503,
             error="ingest_paused",

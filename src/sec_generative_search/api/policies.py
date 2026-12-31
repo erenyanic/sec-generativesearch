@@ -220,15 +220,6 @@ ROUTE_POLICIES: tuple[tuple[str, str | None, RoutePolicy], ...] = (
         None,
         RoutePolicy(RouteRole.ADMIN, rate_category="delete", max_body_bytes=4 * _KIB),
     ),
-    # Scheduled demo reset (F27): no account, because the route checks its own
-    # token (``verify_demo_reset_token``) until WI-2.10 deletes it. Rides the
-    # destructive ``delete`` bucket like every other corpus-wide write; a
-    # 1 KiB cap refuses a body the route never reads.
-    (
-        "/api/admin/demo-reset",
-        "POST",
-        RoutePolicy(RouteRole.ANONYMOUS, rate_category="delete", max_body_bytes=1 * _KIB),
-    ),
     # Provider-key validation: bound generously above the worst-case
     # envelope (provider slug + bearer key + optional model name).
     (

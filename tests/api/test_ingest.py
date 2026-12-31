@@ -38,6 +38,7 @@ from fastapi.testclient import TestClient
 from sec_generative_search.api.app import create_app
 from sec_generative_search.api.tasks import (
     FilingResult,
+    IngestPausedError,
     TaskInfo,
     TaskProgress,
     TaskQueueFullError,
@@ -71,6 +72,7 @@ class _StubTaskManager:
     create_calls: list[dict[str, Any]] = field(default_factory=list)
     cancel_calls: list[str] = field(default_factory=list)
     raise_queue_full: bool = False
+    raise_paused: bool = False
     cancel_succeeds: bool = True
 
     def create_task(self, **kwargs: Any) -> str:
@@ -82,6 +84,8 @@ class _StubTaskManager:
 
         if self.raise_queue_full:
             raise TaskQueueFullError(active=5, maximum=5)
+        if self.raise_paused:
+            raise IngestPausedError
 
         task_id = f"{len(self.create_calls):032x}"
         info = TaskInfo(
@@ -311,6 +315,16 @@ class TestIngestCreate:
         )
         assert response.status_code == 400
         assert response.json()["error"] == "request_cap_exceeded"
+
+    def test_a_submit_during_a_clear_is_told_to_come_back(self, ingest_app_factory) -> None:
+        app, manager = ingest_app_factory()
+        manager.raise_paused = True
+        response = signed_in(app).post(
+            "/api/ingest/add", json={"tickers": ["AAPL"], "form_types": ["10-K"]}
+        )
+        assert response.status_code == 503
+        assert response.json()["error"] == "ingest_paused"
+        assert response.headers["retry-after"] == "5"
 
     def test_queue_full_surfaces_429(self, ingest_app_factory) -> None:
         app, manager = ingest_app_factory()

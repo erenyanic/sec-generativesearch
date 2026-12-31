@@ -719,31 +719,6 @@
         "title": "DeleteResponse",
         "type": "object"
       },
-      "DemoResetResponse": {
-        "additionalProperties": false,
-        "description": "Result of ``POST /api/admin/demo-reset`` — counts only (rule L).",
-        "properties": {
-          "chunks_removed": {
-            "title": "Chunks Removed",
-            "type": "integer"
-          },
-          "filings_removed": {
-            "title": "Filings Removed",
-            "type": "integer"
-          },
-          "reset": {
-            "title": "Reset",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "reset",
-          "filings_removed",
-          "chunks_removed"
-        ],
-        "title": "DemoResetResponse",
-        "type": "object"
-      },
       "EdgarIdentityClearResponse": {
         "additionalProperties": false,
         "description": "Result of a successful ``DELETE /api/session/edgar``.",
@@ -3317,13 +3292,6 @@
         "title": "VaultUpdateResponse",
         "type": "object"
       }
-    },
-    "securitySchemes": {
-      "APIKeyHeader": {
-        "in": "header",
-        "name": "X-Demo-Reset-Token",
-        "type": "apiKey"
-      }
     }
   },
   "info": {
@@ -3333,33 +3301,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/admin/demo-reset": {
-      "post": {
-        "description": "Clear every filing from both stores, with ingest held off.\n\nA sync ``def`` (F1): the clear is blocking storage work and runs in the\nthreadpool.  Refuses with ``409`` while an ingest task is pending or\nrunning (the scheduler retries later) rather than clearing under it.",
-        "operationId": "demo_reset_api_admin_demo_reset_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DemoResetResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "security": [
-          {
-            "APIKeyHeader": []
-          }
-        ],
-        "summary": "Reset the demo corpus (scheduler-triggered, token-gated)",
-        "tags": [
-          "admin-demo"
-        ]
-      }
-    },
     "/api/admin/tokens": {
       "get": {
         "description": "Every token ever made, newest first, revoked and expired ones included.",
@@ -4621,7 +4562,7 @@
     },
     "/api/filings/": {
       "delete": {
-        "description": "Wipe every filing across both stores.\n\nTwo safety gates:\n\n1. ``confirm=true`` MUST be present.  Without it the route returns\n   400 — preventing a stray ``curl -X DELETE`` from emptying the\n   corpus.\n2. ``API_DEMO_MODE=true`` returns 403 unconditionally — the demo is\n   wiped only by the scheduled, token-gated ``POST\n   /api/admin/demo-reset`` (F27), which holds ingest off while it\n   clears; a human-driven clear-all bypassing that schedule has\n   historically caused contention.",
+        "description": "Wipe every filing across both stores.\n\nTwo safety gates:\n\n1. ``confirm=true`` MUST be present.  Without it the route returns\n   400 — preventing a stray ``curl -X DELETE`` from emptying the\n   corpus.\n2. No ingest runs beside it (:meth:`TaskManager.exclusive_maintenance`):\n   ``409`` while a task is pending or running, and a task submitted\n   during the clear is refused.  A filing stored between the two stores'\n   clears would keep its chunks in the index with no row to delete it by.",
         "operationId": "clear_all_api_filings__delete",
         "parameters": [
           {

@@ -732,31 +732,6 @@ class TestProviderSecurity:
         assert "DB_PERSIST_PROVIDER_CREDENTIALS" in flat
         assert "DB_COLUMN_MASTER_KEY_FILE" in flat
 
-    def test_provider_cli_does_not_honour_demo_mode(
-        self,
-        runner: CliRunner,
-        app: typer.Typer,
-        patch_registry: None,
-        patch_settings_persist_on: None,
-        patch_store: None,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """``API_DEMO_MODE`` is an API-tier control; the operator CLI
-        does not consult it (mirrors ``cli.manage``'s same discipline)."""
-        _FakeRegistry.master_key_default = True
-        monkeypatch.setenv("API_DEMO_MODE", "true")
-        monkeypatch.setattr(
-            provider_module,
-            "validate_credential",
-            lambda provider, surface, api_key, model=None: True,
-        )
-        result = runner.invoke(
-            app,
-            ["provider", "set", "openai"],
-            input="sk-paste\n",  # pragma: allowlist secret
-        )
-        assert result.exit_code == 0, result.output
-
 
 # ---------------------------------------------------------------------------
 # Registry-table consistency

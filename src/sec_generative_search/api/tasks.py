@@ -411,7 +411,7 @@ class IngestPausedError(SECGenerativeSearchError):
     """``create_task`` refused while an exclusive maintenance operation runs."""
 
     def __init__(self) -> None:
-        super().__init__("Ingest is paused while the corpus is being reset; retry shortly.")
+        super().__init__("Ingest is paused while every filing is being deleted; retry shortly.")
 
 
 class _CancelledError(Exception):
@@ -450,12 +450,12 @@ class TaskManager:
           new tasks; called from the lifespan teardown.
 
     Construction takes a :class:`FilingStore` (the dual-store seam) plus
-    a :class:`MetadataRegistry` (for batch duplicate checks, FIFO
-    eviction reads, and ``task_history`` persistence). The registry
+    a :class:`MetadataRegistry` (for batch duplicate checks, the filing
+    count, and ``task_history`` persistence). The registry
     *must not* be used for filing writes from this module — those go
     through ``filing_store``. The split keeps the write path isolated
     while letting the worker do read-side queries
-    (``count``, ``list_oldest_filings``, ``get_existing_accessions``)
+    (``count``, ``get_existing_accessions``)
     that don't belong on :class:`FilingStore`.
     """
 
@@ -682,9 +682,9 @@ class TaskManager:
         later) and, until the block exits, makes :meth:`create_task` refuse
         with :class:`IngestPausedError`.  Both decisions are taken under
         ``self._lock``, the lock ``create_task`` inserts under, so no task
-        can start between the check and the operation.  Backs the in-API
-        demo reset (F27), which must be the only writer of the store while
-        it clears it.
+        can start between the check and the operation.  Backs ``DELETE
+        /api/filings/?confirm=true``, which must be the only writer of the
+        store while it clears it.
         """
         with self._lock:
             active = self._active_count_locked()
@@ -809,9 +809,6 @@ class TaskManager:
         existing = self._registry.get_existing_accessions(all_accessions)
 
         settings = get_settings()
-        if settings.api.demo_mode:
-            new_count = sum(1 for fi in work if fi.accession_number not in existing)
-            self._maybe_evict(info, new_count)
 
         # One-ahead prefetch over the new filings only — a duplicate is
         # never fetched. Every fetch, inline or ahead, applies this task's
@@ -880,20 +877,10 @@ class TaskManager:
                 )
                 continue
 
-            # Filing-count ceiling. Demo mode tries one more eviction
-            # round before failing so a steady-state demo never blows
-            # the limit; non-demo deployments rely on operator policy
-            # and surface ``FilingLimitExceededError`` instead.
+            # Filing-count ceiling: fail, never delete a filing to make room.
             if cached_count >= max_filings:
-                if settings.api.demo_mode:
-                    self._maybe_evict(info, 1)
-                    cached_count = self._registry.count()
-                    if cached_count >= max_filings:
-                        self._fail_with_limit(info, cached_count, max_filings)
-                        return
-                else:
-                    self._fail_with_limit(info, cached_count, max_filings)
-                    return
+                self._fail_with_limit(info, cached_count, max_filings)
+                return
 
             info.progress.step_label = "Fetching"
             info.progress.step_index = 0
@@ -962,9 +949,9 @@ class TaskManager:
 
             # Fetch the next new filing while this one is parsed, chunked
             # and embedded (F21).  Skipped when storing this filing would
-            # leave no room for it outside demo mode — the loop would stop
-            # at the ceiling and the fetch would be thrown away.
-            if settings.api.demo_mode or cached_count + 1 < max_filings:
+            # leave no room for it — the loop would stop at the ceiling and
+            # the fetch would be thrown away.
+            if cached_count + 1 < max_filings:
                 fetches.start_after(filing_info)
 
             def _progress_cb(
@@ -1454,58 +1441,6 @@ class TaskManager:
             )
 
         info._stored_accessions.clear()
-
-    # ------------------------------------------------------------------
-    # FIFO eviction (demo mode)
-    # ------------------------------------------------------------------
-
-    def _maybe_evict(self, info: TaskInfo, new_filings: int) -> None:
-        """Drop the oldest filings when demo mode would overflow.
-
-        No-op when there is room. The eviction count adds a small
-        buffer so a steady-state demo does not churn on every ingest —
-        the buffer comes from ``API_DEMO_EVICTION_BUFFER``.
-        """
-        settings = get_settings()
-        max_filings = settings.database.max_filings
-        current_count = self._registry.count()
-        available = max_filings - current_count
-
-        if new_filings <= available:
-            return
-
-        slots_needed = new_filings - available
-        eviction_count = slots_needed + settings.api.demo_eviction_buffer
-        eviction_count = min(eviction_count, current_count)
-        if eviction_count <= 0:
-            return
-
-        oldest = self._registry.list_oldest_filings(eviction_count)
-        if not oldest:
-            return
-
-        evicted_tickers = sorted({f.ticker for f in oldest})
-        accessions = [f.accession_number for f in oldest]
-        chunks_deleted = self._filing_store.delete_filings_batch(accessions)
-
-        logger.info(
-            "Task %s: FIFO eviction — deleted %d filing(s) (%d chunks) "
-            "to make room for %d new filing(s)",
-            info.task_id[:8],
-            len(oldest),
-            chunks_deleted,
-            new_filings,
-        )
-
-        self._push(
-            info,
-            {
-                "type": "eviction",
-                "filings_evicted": len(oldest),
-                "chunks_evicted": chunks_deleted,
-                "tickers_affected": evicted_tickers,
-            },
-        )
 
     def _fail_with_limit(self, info: TaskInfo, current: int, maximum: int) -> None:
         """Centralise the filing-limit-exceeded terminal path.
