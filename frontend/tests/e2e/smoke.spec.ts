@@ -1,8 +1,8 @@
 // The end-to-end smoke test on the Compose stack (D34, D129; WI-0.11).
 //
 // The first admin follows the link the server command printed, chooses a password,
-// signs in, searches an empty store and signs out. It grows with the build steps:
-// the reload with the vault unlocked at WI-2.11, ingest at WI-4.11, live progress at
+// signs in, searches an empty store, reloads the page with the vault still open and
+// signs out. It grows with the build steps: ingest at WI-4.11, live progress at
 // WI-6.14. It asks no LLM question.
 
 import { randomBytes } from "node:crypto";
@@ -45,7 +45,7 @@ async function search(page: Page): Promise<{ status: number; body: unknown }> {
   }, request);
 }
 
-test("[D34] [D28] the first admin enrols, signs in, searches and signs out", async ({
+test("[D34] [D28] [D8] the first admin enrols, signs in, searches, reloads and signs out", async ({
   page,
 }) => {
   const faults = watch(page);
@@ -91,6 +91,28 @@ test("[D34] [D28] the first admin enrols, signs in, searches and signs out", asy
 
   const empty: SearchResponse = { hits: [], total: 0 };
   expect(await search(page)).toEqual({ status: 200, body: empty });
+
+  // Something in the vault that only its data key can show again. The address is
+  // invented, and saving it contacts nobody: only an ingest would.
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  const identity = page.getByRole("form", { name: "EDGAR identity registration" });
+  await identity.getByLabel("Full name").fill("E2E Test");
+  await identity.getByLabel("Email").fill("e2e@example.com");
+  await identity.getByRole("button", { name: "Save to vault" }).click();
+  const saved = page.getByText("EDGAR identity saved to your vault.");
+  await expect(saved).toBeVisible();
+
+  // A reload empties the tab's memory. The vault opens again by itself, with the
+  // browser's locked copy and the session's piece: no password, no sign-in (D8).
+  const signIns: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/auth/login")) signIns.push(request.url());
+  });
+  await page.reload();
+  await expect(saved).toBeVisible();
+  await expect(page.locator('dt:text-is("Admin tier") + dd')).toHaveText("yes");
+  expect(signIns).toEqual([]);
+  expect((await search(page)).status).toBe(200);
 
   // The sign-in form is the server's confirmation: nothing shows it before (SV-F20).
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
