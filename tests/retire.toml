@@ -419,15 +419,15 @@ work_item = "WI-2.2"
 
 [[retire]]
 test = "tests/core/test_edgar_identity.py::TestEdgarIdentityStore"
-decision = "D002"
-step = "2"
-work_item = "WI-2.2"
+decision = "D018"
+step = "4"
+work_item = "WI-4.4"
 
 [[retire]]
 test = "tests/core/test_edgar_identity.py::TestInMemorySessionEdgarIdentityStoreGlobalSweep"
-decision = "D002"
-step = "2"
-work_item = "WI-2.2"
+decision = "D018"
+step = "4"
+work_item = "WI-4.4"
 
 [[retire]]
 test = "tests/ops/test_deployment_artifacts.py::test_nginx_admin_proxy_routes_to_frontend_before_api"

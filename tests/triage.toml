@@ -10,7 +10,7 @@
 
 [files."frontend/tests/e2e/smoke.spec.ts"]
 class = "rewrite"
-step = "4, 6"
+step = "2, 4, 6"
 decisions = ["D008", "D034", "D123", "D129"]
 reason = "The end-to-end smoke test (Playwright); grows at WI-4.11 and WI-6.14."
 

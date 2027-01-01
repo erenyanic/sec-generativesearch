@@ -32,7 +32,6 @@ _REVIEWED_ROLES: dict[tuple[str, str], RouteRole] = {
     ("POST", "/api/auth/enrol"): _ANYONE,
     # Signing out also clears the cookie of a session that has ended.
     ("DELETE", "/api/auth/session"): _ANYONE,
-    # Its own token instead of an account, until WI-2.10 deletes it.
     # One's own account.
     ("DELETE", "/api/auth/sessions"): _USER,
     ("POST", "/api/auth/password"): _USER,
